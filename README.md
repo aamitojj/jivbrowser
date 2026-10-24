@@ -140,6 +140,15 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - To sign any installer, run `npm run sign:update -- <installer.exe>`.
 - Publish the installer, `latest.yml` and `.sig.json` to your feed yourself. Then set the feed in the app's **Updates** panel.
 
+## CI / CD (GitHub Actions)
+[![CI](https://github.com/aamitojj/jivbrowser/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aamitojj/jivbrowser/actions/workflows/ci.yml)
+
+- **`.github/workflows/ci.yml`** runs on every push to `main`, on pull requests and on manual dispatch. A quick Ubuntu job runs `npm run lint` and `npm test` (the headless unit tests in `tests/unit/`). Only if that passes, a `windows-latest` job runs lint and tests again, then builds the portable exe, zip and NSIS installer (`npm run dist:win` + `npm run dist:installer`, never publishing). It uploads the exe, zip, `.sha256`, `latest.yml` (and `.sig.json` when signed) as a workflow artifact kept for 7 days. Superseded runs on the same branch are cancelled.
+- **`.github/workflows/release.yml`** runs only when a new tag `vX.Y.Z` is pushed. The tag must match the `package.json` version. It builds on Windows and attaches the installers to the GitHub Release for that tag, creating the release if it doesn't exist yet. It does not touch existing releases.
+- `npm run smoke` is **not** run in CI. It launches the Electron GUI against local fixture pages; run it locally before a release.
+- Builds are **not code-signed** for Windows (`CSC_IDENTITY_AUTO_DISCOVERY=false`). No certificate is needed.
+- **Optional update signing:** add a repository secret named `UPDATE_SIGNING_KEY` (Settings → Secrets and variables → Actions) containing the full PEM text of the Ed25519 private key (`keys/update_signing_ed25519.pem`). Its public key must be listed in `src/main/update-public-keys.json`. With the secret set, CI/release write `Jiv-Browser-Setup-<v>.exe.sig.json`. Without it, signing is skipped and the build still passes.
+
 ## Known limitations
 - **v0.4 browser features:**
   - Ctrl+N opens a new tab, not a second normal window (Incognito does open its own window and process).

@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  # Windows code signing is not used: never look for a certificate.
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+  ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+
+jobs:
+  test:
+    # Fast, cheap (1x minutes) lint + unit tests. The Windows build only starts if this passes.
+    name: Lint & unit tests (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+
+  build-windows:
+    name: Test & build (windows)
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Cache Electron / electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: electron-${{ runner.os }}-
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - name: Find or install NSIS (makensis)
+        shell: pwsh
+        run: ./.github/scripts/ensure-makensis.ps1
+      - name: Write optional update-signing key
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: ./.github/scripts/signing-key.ps1
+      - name: Build portable + zip (electron-builder)
+        run: npm run dist:win
+      - name: Build NSIS installer + latest.yml (+ .sig.json if key)
+        run: npm run dist:installer
+      - name: Remove signing key
+        if: always()
+        shell: pwsh
+        run: if ($env:JIV_SIGNING_KEY) { Remove-Item -Force -ErrorAction SilentlyContinue $env:JIV_SIGNING_KEY }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jiv-browser-windows-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.sha256
+            dist/*.sig.json
+            dist/latest.yml
