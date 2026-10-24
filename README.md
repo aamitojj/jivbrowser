@@ -1,2 +1,171 @@
-# jivbrowser
-Browser
+# Jiv Browser (v0.4.0)
+
+Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
+
+- **Fills visa application forms for you to review.** It never submits, signs or pays; you do that yourself.
+- **Reads your documents.** It handles PDF, DOCX, images with OCR and passport MRZ, TXT, CSV, JSON and YAML.
+- **Builds your applicant profile.** It can import a details file written by any AI, or interview you. You review everything before it's saved.
+- **Updates itself in three ways.** Each one is verified, and the assistant can help.
+
+The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.4.0 — a full everyday browser
+See [CHANGELOG.md](CHANGELOG.md) and `research/Browser_Guide.docx` for details.
+- **Search engines:** DuckDuckGo (default), Google, Bing, Brave, Yahoo, Ecosia, Startpage, plus your own `%s` engines with keywords (type the keyword, then Space or Tab). Address-bar suggestions come from bookmarks, history and open tabs; remote suggestions are optional. The Jiv Agent's web search uses the same engine, with DuckDuckGo HTML as the fallback.
+- **Bookmarks:** star button (Ctrl+D), bookmarks bar (Ctrl+Shift+B) with folders, a bookmark manager (`jiv://bookmarks`, Ctrl+Shift+O), and Netscape HTML import/export that works with every browser.
+- **History** (`jiv://history`, Ctrl+H): search, delete entries, recently closed tabs, and clear browsing data by time range.
+- **Downloads** (`jiv://downloads`, Ctrl+J) and a toolbar bubble: pause, resume, cancel, retry, show in folder. Dangerous file types (.exe, .msi, .bat, …) are kept as `.unconfirmed` until you choose Keep or Discard.
+- **Incognito window** (Ctrl+Shift+N): a separate process with an in-memory session; no history, cookies or cache are saved; your Jiv profile is hidden from the agent unless you turn it on for that window; bookmarks are read-only.
+- **Page tools:** find in page (Ctrl+F, F3), per-site zoom, print, full screen (F11), view source (Ctrl+U), developer tools (F12), reload and hard reload, save page, reader mode.
+- **Tabs:** pin, mute, duplicate, reopen closed (Ctrl+Shift+T), drag to reorder, tab groups with names and colours, tab search (Ctrl+Shift+A), session restore, startup pages and a home button.
+- **Also:** right-click menus for pages, links, images and text; spell check; Chromium's PDF viewer; per-site permissions (camera, mic, location, notifications, pop-ups…); pop-up blocker; clear browsing data and cookie settings.
+- **Security:** HTTPS-first, warnings for look-alike domains of visa/government sites, and an encrypted password manager (safeStorage). Address autofill only after you turn it on.
+- **Import** bookmarks and history from Chrome, Edge and Firefox. Set Jiv as your default browser. Chrome keyboard shortcuts. A `jiv://settings` page laid out like `chrome://settings`. The user agent reports the real Chromium version.
+- **Optional, all off by default:** unpacked extensions, an EasyList/EasyPrivacy ad & tracker blocker (lists bundled), dark theme.
+
+### Browser safety rules added in v0.4
+- The Jiv Agent can never read, type, or receive a password. Page scans blank password values, the planner rejects password fields, saved passwords are only released to the matching origin by the password manager itself, and no IPC route exposes them to the AI.
+- The agent does not read or act on `jiv://` pages, and each `jiv://` page can only call its own allow-listed channels.
+- Incognito keeps your Jiv profile away from the agent unless you switch it on for that window.
+- The ad blocker, extensions and address autofill are off until you turn them on.
+
+## What's new in v0.3.1
+See [CHANGELOG.md](CHANGELOG.md) for details.
+- **The Jiv mascot shows in screenshots now, and they include the page.** The bot was always drawn above the page (it's its own transparent view on top of the tab). Screenshots came out blank because they captured only the UI layer: each tab and the bot are separate compositor surfaces. Screenshots now combine the UI, the tab and the bot, and the smoke test checks pixels to prove both are there.
+- **Scanned PDFs are OCR'd offline.** Pages with no text layer are rendered with pdf.js and read with tesseract.js, in English or English + Hindi, with a progress bar. This works for chat attachments, document analysis and profile import.
+- **Custom form controls are supported:**
+  - select2, react-select, ARIA comboboxes and Angular Material `mat-select`;
+  - calendar date pickers, split day/month/year fields, and typed dates in the format the page or portal expects.
+- **Guided file uploads.** Jiv highlights the field and checks the type and size. You choose the file and approve each upload. Only then does Jiv put the file in the field, using Chromium's DevTools protocol (`DOM.setFileInputFiles`). Executables are never uploaded, every attempt is logged in the audit log, and nothing is submitted.
+- **New look.**
+  - A new app icon made from the Jiv logo is used for the exe, the installer, the shortcuts and the window/taskbar.
+  - An animated 3D logo appears on the splash, the new-tab page, the toolbar and the About dialog. It stays still if you turn on reduced motion.
+  - The mascot is restyled in the logo's teal.
+  - There's an optional animated taskbar icon (off by default). Windows exe and shortcut icons can't be animated.
+
+## What's new in v0.3 — US & Canada, slot finder, capture, Jiv Agent
+- **US & Canada home.** Wizards and field maps for:
+  - DS-160: page-by-page autofill, a reminder to note the Application ID, and a timeout warning. It never clicks Sign and Submit.
+  - ESTA (not for Indian passports).
+  - IRCC visitor visa, study and work permits, and Super Visa. It never submits or pays.
+  - VFS India biometrics preparation, checklists and letter templates.
+- **US visa slot finder (India).**
+  - It only reads the calendar page you opened and logged into yourself. It's **off by default**, with a Terms of Use warning: the scheduling site prohibits bots and limits logins, and the US Mission in India cancelled about 2,000 bot-made appointments in March 2025.
+  - Passive mode doesn't reload anything. Optional auto-refresh needs your acknowledgement and uses a 15-minute minimum interval, jitter, backoff and a daily cap.
+  - It stops on any captcha, "Access limitation" or account warning.
+  - On a match you get a notification and a sound, the window comes to the front, and the date is pre-selected. **You** click confirm.
+  - It never auto-books, never solves captchas, and uses no hidden APIs, multiple accounts or proxies. An optional webhook or Telegram alert (encrypted token) carries no personal data.
+- **Page capture & analysis.**
+  - Full-page capture with the live values, including iframes and shadow DOM, built up into a multi-page application record.
+  - AI analysis lists what's missing, what doesn't match and what needs checking.
+  - Exports: PDF, PNG, MHTML, HTML, JSON, CSV, DOCX and XLSX, saved to a folder you choose (files are mode 600, never uploaded).
+  - You can import a capture to re-fill a form.
+- **Jiv Agent.**
+  - A tool-calling agent with the animated Jiv mascot. Each step is shown live, and you can pause or stop it (Esc).
+  - A guard layer enforces:
+    - an allowlist, with look-alike sites blocked;
+    - no submit, pay, sign or book;
+    - no passwords, cards or OTPs;
+    - approval before each use of a sensitive value;
+    - redaction before anything goes to a cloud AI;
+    - injection detection.
+  - Also: an encrypted audit log and PIN auto-lock.
+- **Research docs:** `research/US_Canada_Research.docx` and `research/Agent_Research.docx`. The other documents are updated too.
+
+## What's new in v0.2
+- **Chrome-like UI.** A light theme with:
+  - a tab strip
+  - a rounded omnibox with an official-domain badge
+  - subtle shadows and smooth animations
+  - a compact bottom chat dock that you can collapse and resize, but that's always present
+- **Updates.**
+  - **(a) From a feed.** Uses electron-updater with GitHub Releases or a generic HTTPS URL. It checks on launch and asks you before downloading or installing.
+  - **(b) From a file.** You pick an installer, and it's verified before it can run. Verification accepts:
+    - an Ed25519 `.sig.json` signature
+    - the SHA-512 listed in the feed
+    - a checksum you paste in
+  - **(c) Reinstall.** A per-user NSIS installer installs over the top and keeps `%APPDATA%\Jiv Browser`.
+  - **AI help.** The assistant can check for updates, read the release notes and show the buttons. It can't install anything by itself, change the app's code, or bypass verification.
+- **File analysis in chat.**
+  - Attach files or drag them onto the dock.
+  - Extraction runs in a sandboxed utility process, using pdf.js, mammoth, tesseract.js (offline English model) and parsers for CSV, JSON and YAML.
+  - File content goes to a cloud AI only after you click "Allow once".
+- **Import details from any AI.** The input can be any shape (JSON, YAML, CSV, TXT, DOCX or PDF). The import process:
+  1. normalises the details into the 9-group profile schema
+  2. optionally runs an AI clean-up, with its output checked against the schema
+  3. shows a review screen
+  4. saves the reviewed result, encrypted
+- **Self-collection.**
+  - Passport OCR with MRZ check-digit validation.
+  - Data from bank statements, previous visas and itineraries.
+  - "Let the assistant ask me" interviews you for missing fields.
+- **More capabilities.**
+  - Automatic rescan after a confirmed "Next".
+  - Per-portal templates that store mappings, not values.
+  - "Look at the page", which sends a screenshot to a vision model.
+  - Page translation.
+  - A document checklist built from the KB, with auto-ticks and passport-validity checks.
+  - Reminders and alerts.
+
+The research documents are in `research/` (Research.docx, Architecture.docx, User_Guide.docx and, new in v0.4, Browser_Guide.docx). To regenerate them, run `npm run docs`.
+
+## Safety rules (enforced in code)
+- It never clicks submit, sign or pay, and it never fills passwords, card details or captchas. A file goes into an upload field only after you choose it and approve that upload. It doesn't try to bypass captchas.
+- Web pages, files and release notes are all untrusted data. The AI can only propose whitelisted actions, and you have to click each one.
+- API keys and the profile are encrypted with safeStorage (DPAPI). Nothing is sent or published by the app or by the build scripts.
+
+## Run from source
+```
+npm install
+npm start
+npm run lint && npm test && npm run smoke   # smoke needs xvfb on Linux
+npm run fixtures:widgets                    # rebuild the test-only widget libraries in tests/fixtures/vendor
+```
+
+## Build Windows artifacts
+```
+npm run dist:all
+```
+This command builds:
+- `dist/Jiv-Browser-Portable-0.4.0.exe`
+- `dist/Jiv-Browser-0.4.0-win-x64.zip`
+- `dist/win-unpacked/`
+- `dist/Jiv-Browser-Setup-0.4.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
+
+The installer is built with native `makensis` (3.x) from `build/installer.nsi`. The icon and version info are stamped into the exe by `scripts/after-pack.js`.
+
+## Update signing
+- Create a key with `node scripts/gen-update-key.js`. This writes the private key `keys/update_signing_ed25519.pem` (git-ignored; keep it offline) and adds the public key to `src/main/update-public-keys.json`.
+- The key in this build is a **development key**. Replace it before any real release.
+- To sign any installer, run `npm run sign:update -- <installer.exe>`.
+- Publish the installer, `latest.yml` and `.sig.json` to your feed yourself. Then set the feed in the app's **Updates** panel.
+
+## Known limitations
+- **v0.4 browser features:**
+  - Ctrl+N opens a new tab, not a second normal window (Incognito does open its own window and process).
+  - The pop-up blocker uses a user-gesture heuristic (a click or key press in that tab within the last 5 seconds), so a few legitimate pop-ups may be blocked; allow them from the infobar or per site.
+  - "Clear browsing data" removes history and downloads by time range, but cookies, site data, cache and saved passwords are cleared for all time.
+  - Windows makes you confirm the default browser in Windows Settings; the installer registers Jiv so it appears there.
+  - Extensions: unpacked folders only, Electron's partial Chrome extension API, no Chrome Web Store.
+  - The ad-block lists are bundled at build time (`node scripts/build_adblock.js`) and do not update on their own.
+  - Passwords are not imported from other browsers (bookmarks and history are).
+  - Find in page is a bar under the toolbar, not a floating box.
+  - The dark theme covers the browser UI, popovers, `jiv://` pages and the chat dock, but not every older panel.
+  - Spell check uses Electron's spell checker (the Windows spell checker on Windows); only the dictionaries Windows has installed are available.
+  - The Windows build and installer were built on Linux and not run on real Windows.
+- The exe files aren't Authenticode-signed, so SmartScreen will warn.
+- The NSIS installer hasn't been run on real Windows yet.
+- OCR accuracy depends on scan quality, so check the review screen. Hindi OCR is slower and less accurate than English.
+- Custom controls were tested on a local fixture (`tests/fixtures/widgets.html`):
+  - select2, react-select and the jQuery UI datepicker are the real libraries;
+  - `mat-select`, the ARIA combobox and the ARIA date dialog are hand-written copies of the same DOM and ARIA structure, not real Angular or real third-party widgets;
+  - live portals may use other widgets.
+- select2 is set through its underlying `<select>` plus a `change` event, which select2 listens to. Clicking through select2's own menu is only a fallback.
+- Uploads into cross-site embedded frames aren't supported. Choose the file on the page yourself.
+- Uploads need the DevTools protocol for a moment, so close F12 developer tools on that tab first.
+- Drag-and-drop works over the chat dock and UI, but not over the web page area.
+- Record/replay is recommended in the research doc but not implemented.
+- The DS-160, IRCC, ESTA and scheduling field maps and the calendar parser were tested only on local mock pages, not on the live sites. The live sites may differ.
+- Using the slot monitor's auto-refresh may still breach the scheduling site's Terms of Use. That's your decision; passive mode is the safer choice.
+- Auto-lock uses a PIN only. Windows Hello isn't implemented.
+- The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.
