@@ -76,37 +76,27 @@ jobs:
         if: always()
         shell: pwsh
         run: if ($env:JIV_SIGNING_KEY) { Remove-Item -Force -ErrorAction SilentlyContinue $env:JIV_SIGNING_KEY }
-      # Artifact uploads are best-effort: a full account storage quota (shared by all private repos)
-      # must not turn a good build red. A warning is shown instead.
-      - name: Upload installer artifact
-        id: up_installer
+      # Storage-friendly artifacts (private repo, shared Actions storage quota). Uploads never fail the build.
+      # push / pull_request: only the small update-feed files (latest.yml, .sha256, .sig.json).
+      - name: Upload update-feed files (small)
+        continue-on-error: true
+        uses: actions/upload-artifact@v5
+        with:
+          name: jiv-browser-feed-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            dist/latest.yml
+            dist/*.sha256
+            dist/*.sig.json
+      # Manual runs (workflow_dispatch) only: the NSIS installer exe, kept for 1 day.
+      - name: Upload installer exe (manual runs only)
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         uses: actions/upload-artifact@v5
         with:
           name: jiv-browser-installer-${{ github.sha }}
-          retention-days: 7
-          if-no-files-found: error
+          retention-days: 1
           compression-level: 0
-          path: |
-            dist/Jiv-Browser-Setup-*.exe
-            dist/*.sha256
-            dist/*.sig.json
-            dist/latest.yml
-      - name: Upload portable + zip artifact
-        id: up_portable
-        continue-on-error: true
-        uses: actions/upload-artifact@v5
-        with:
-          name: jiv-browser-portable-zip-${{ github.sha }}
-          retention-days: 7
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            dist/Jiv-Browser-Portable-*.exe
-            dist/*.zip
-      - name: Warn if artifacts could not be uploaded
-        if: steps.up_installer.outcome == 'failure' || steps.up_portable.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::warning::Build succeeded but artifact upload failed (installer: ${{ steps.up_installer.outcome }}, portable/zip: ${{ steps.up_portable.outcome }}). Usually the account's Actions artifact storage quota is full; delete old artifacts or wait for usage to be recalculated."
-          ls -l dist
+          if-no-files-found: warn
+          path: dist/Jiv-Browser-Setup-*.exe
