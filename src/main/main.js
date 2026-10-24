@@ -18,13 +18,23 @@ const { detectLocalAI } = require('../shared/detect');
 const agent = require('../shared/agent');
 const safety = require('../shared/safety');
 const profileSchema = require('../shared/profileSchema');
+const usca = require('../shared/usca');
+const slotsLib = require('../shared/slots');
+const { createSlotMonitor } = require('./slotMonitor');
+const { createCapture } = require('./captureMain');
+const { createAgentHost } = require('./agentHost');
+const { createLock } = require('./lock');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 app.setName('Jiv Browser');
 if (process.platform === 'win32') app.setAppUserModelId('com.jivbrowser.app');
 if (process.env.AIB_USERDATA) app.setPath('userData', process.env.AIB_USERDATA);
 else app.setPath('userData', path.join(app.getPath('appData'), 'Jiv Browser'));
-if (SMOKE) app.commandLine.appendSwitch('disable-gpu');
+if (SMOKE) {
+  app.commandLine.appendSwitch('disable-gpu');
+  // Smoke only: fake look-alike / attacker hostnames resolve to the local fixture server.
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP ircc-canada-visa.test 127.0.0.1, MAP evil-collector.test 127.0.0.1');
+}
 
 let win; let store; let kb; let updater;
 let lastPlanKeys = new Map(); // fid -> profile key from the last reviewed plan (for per-portal templates)
@@ -33,6 +43,8 @@ const tabs = new Map(); let activeTabId = null; let nextTabId = 1;
 let viewport = { x: 0, y: 90, width: 1200, height: 500 };
 let overlay = false;
 let lastPage = null; // last extracted page for the active tab
+let slotMon; let cap; let agentHost; let lock; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
+const ds160 = { timer: null, lastNav: 0, warned: false };
 
 const ROOT = path.join(__dirname, '..', '..');
 const KB_FILE = path.join(ROOT, 'kb', 'knowledge.json');
@@ -60,7 +72,40 @@ function layout() {
     t.view.setVisible(show);
     if (show) t.view.setBounds({ x: Math.round(viewport.x), y: Math.round(viewport.y), width: Math.max(0, Math.round(viewport.width)), height: Math.max(0, Math.round(viewport.height)) });
   }
+  placeMascot();
 }
+
+// ---------------- Jiv mascot (separate transparent view, always above the tab) ----------------
+const MASCOT_W = 92; const MASCOT_H = 104;
+function mascotEnabled() { const m = store.getSettings().mascot; return !m || m.enabled !== false; }
+function createMascot() {
+  if (mascot || !mascotEnabled()) return;
+  mascot = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'mascot-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  mascot.setBackgroundColor('#00000000');
+  mascot.webContents.loadFile(path.join(__dirname, '..', 'renderer', 'mascot.html'));
+  mascot.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mascot.webContents.on('will-navigate', (e) => e.preventDefault());
+  mascot.webContents.on('did-finish-load', () => pushMascot());
+  mascotPos = store.getSettings().mascotPos || { right: 22, bottom: 22 };
+  win.contentView.addChildView(mascot);
+  placeMascot();
+}
+function raiseMascot() { if (mascot) { win.contentView.removeChildView(mascot); win.contentView.addChildView(mascot); placeMascot(); } }
+function placeMascot() {
+  if (!mascot) return;
+  const vis = !overlay && viewport.width > 200 && viewport.height > 150;
+  mascot.setVisible(vis);
+  if (!vis) return;
+  const right = Math.min(Math.max(0, mascotPos.right), Math.max(0, viewport.width - MASCOT_W));
+  const bottom = Math.min(Math.max(0, mascotPos.bottom), Math.max(0, viewport.height - MASCOT_H));
+  mascot.setBounds({ x: Math.round(viewport.x + viewport.width - MASCOT_W - right), y: Math.round(viewport.y + viewport.height - MASCOT_H - bottom), width: MASCOT_W, height: MASCOT_H });
+}
+function pushMascot() {
+  if (!mascot || mascot.webContents.isDestroyed()) return;
+  const l = lock ? lock.status() : {};
+  mascot.webContents.send('mascot:state', { ...mascotState, shield: true, locked: !!l.locked, slots: slotMon && slotMon.status().running });
+}
+function setMascot(st) { mascotState = { ...mascotState, ...st }; pushMascot(); }
 
 function createTab(url) {
   const view = new WebContentsView({
@@ -74,13 +119,16 @@ function createTab(url) {
   const t = { id, view };
   tabs.set(id, t);
   win.contentView.addChildView(view);
+  raiseMascot();
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url: u }) => { createTab(u); return { action: 'deny' }; });
   const upd = () => pushTabs();
   wc.on('page-title-updated', upd); wc.on('did-start-loading', upd); wc.on('did-stop-loading', upd);
   wc.on('did-navigate', upd); wc.on('did-navigate-in-page', upd);
+  wc.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape' && agentHost && agentHost.running()) { agentHost.stop(); send('notice', { level: 'info', text: 'Jiv Agent stopped (Esc).' }); } });
   wc.on('did-finish-load', () => {
     upd();
+    onDs160Load(id, wc).catch(() => {});
     if (id === activeTabId) { lastPage = null; send('page:loaded', { tabId: id, url: wc.getURL(), title: wc.getTitle(), domain: safety.domainVerdict(wc.getURL(), kb.data), guide: kb.guessGuide({ url: wc.getURL(), title: wc.getTitle() }) }); }
   });
   wc.on('did-fail-load', (_e, code, desc, u, isMain) => { if (isMain && code !== -3) send('notice', { level: 'warn', text: `Could not load ${u}: ${desc}` }); });
@@ -124,6 +172,14 @@ async function plan({ instruction, mode } = {}) {
   });
   if (page.domain.level === 'danger' || page.domain.level === 'warn') res.warnings.unshift(page.domain.message);
   const fieldsById = new Map(page.fields.map((f) => [f.fid, f]));
+  // Built-in DS-160 field map (official CEAC field ids): applied before saved templates.
+  if (usca.isDs160(page.url)) {
+    let pr = {}; try { pr = store.getProfile(); } catch { pr = {}; }
+    const hits = usca.builtinPlan(page, pr).filter((h) => { const f = fieldsById.get(h.fid); return f && !f.blocked && !f.value; });
+    for (const h of hits) { const i = res.plan.findIndex((x) => x.fid === h.fid); const item = { ...h, label: fieldsById.get(h.fid).label }; if (i >= 0) res.plan[i] = item; else res.plan.push(item); }
+    if (hits.length) res.notes = `${res.notes ? res.notes + ' ' : ''}DS-160 field map used for ${hits.length} field(s). Remember: press Save often (about 20 min timeout) and keep your Application ID. Jiv never clicks Sign and Submit.`;
+    const v = safety.validatePlan(res.plan, page.fields); res.plan = v.ok; res.rejected = [...(res.rejected || []), ...v.rejected];
+  }
   // Saved per-portal template: mappings the user already reviewed on this page win over fresh guesses.
   if (s.useTemplates !== false) {
     const profile = store.getProfile();
@@ -316,7 +372,8 @@ function checklistTick({ country, category, id, value }) {
 
 const notified = new Set();
 function checkAlerts(notify = true) {
-  const alerts = reminders.computeAlerts(store.getProfile(), store.getReminders());
+  let pr = {}; try { pr = store.getProfile(); } catch { pr = {}; }
+  const alerts = reminders.computeAlerts(pr, store.getReminders());
   if (notify && !SMOKE && Notification.isSupported()) {
     for (const a of alerts) {
       const key = `${a.id}|${new Date().toDateString()}`;
@@ -350,12 +407,80 @@ async function runStartupResearch(manual = false) {
   return summary;
 }
 
+// ---------------- DS-160 helper: Application ID + timeout reminders ----------------
+async function onDs160Load(tabId, wc) {
+  if (!usca.isDs160(wc.getURL())) return;
+  ds160.lastNav = Date.now(); ds160.warned = false;
+  const p = await bridge.probe(wc);
+  const appId = p && (p.appId || usca.findApplicationId(p.text || ''));
+  if (appId) {
+    const prev = store.readSecretJson('ds160.bin', {});
+    if (prev.appId !== appId) { store.writeSecretJson('ds160.bin', { appId, seenAt: new Date().toISOString() }); send('ds160:status', { appId, message: `DS-160 Application ID ${appId} saved in Jiv (encrypted). Also write it down with your security question answer.` }); }
+  }
+  if (p && usca.TIMEOUT_TEXT.test(p.text || '')) ds160Warn('The DS-160 page mentions a session timeout. Press Save now.');
+  clearInterval(ds160.timer);
+  const warnMs = SMOKE ? Number(process.env.AIB_DS160_WARN_MS || 3000) : 15 * 60000;
+  ds160.timer = setInterval(() => {
+    const t = tabs.get(tabId);
+    if (!t || t.view.webContents.isDestroyed() || !usca.isDs160(t.view.webContents.getURL())) { clearInterval(ds160.timer); return; }
+    if (!ds160.warned && Date.now() - ds160.lastNav > warnMs) { ds160.warned = true; ds160Warn('You have been on this DS-160 page for a while. The CEAC session times out after about 20 minutes without activity: press Save (bottom of the page) and keep your Application ID.'); }
+  }, SMOKE ? 500 : 30000);
+}
+function ds160Warn(text) {
+  const app = store.readSecretJson('ds160.bin', {}).appId;
+  send('ds160:status', { warning: true, appId: app || null, message: text + (app ? ` Application ID: ${app}.` : '') });
+  if (!SMOKE && Notification.isSupported()) new Notification({ title: 'DS-160: save your application', body: text }).show();
+}
+
 // ---------------- IPC ----------------
-function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); return fn(...args); }); }
+function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); if (lock && !ch.startsWith('lock:')) lock.touch(); return fn(...args); }); }
 
 function registerIpc() {
   ipcMain.on('layout:viewport', (e, r) => { if (e.sender !== win.webContents) return; viewport = r; layout(); });
   handle('overlay:set', (v) => { overlay = !!v; layout(); });
+  // mascot (its own view: only accepts messages from the mascot webContents)
+  ipcMain.on('mascot:drag', (e, d) => { if (!mascot || e.sender !== mascot.webContents) return; mascotPos = { right: mascotPos.right - (Number(d.dx) || 0), bottom: mascotPos.bottom - (Number(d.dy) || 0) }; placeMascot(); });
+  ipcMain.on('mascot:dragEnd', (e) => { if (!mascot || e.sender !== mascot.webContents) return; const s = store.getSettings(); s.mascotPos = mascotPos; store.saveSettings(s); });
+  ipcMain.on('mascot:click', (e) => { if (!mascot || e.sender !== mascot.webContents) return; send('agent:open', mascotState); win.webContents.focus(); });
+  handle('mascot:set', ({ enabled }) => { const s = store.getSettings(); s.mascot = { enabled: !!enabled }; store.saveSettings(s); if (enabled) createMascot(); else if (mascot) { win.contentView.removeChildView(mascot); mascot.webContents.close(); mascot = null; } return true; });
+  handle('mascot:reset', () => { mascotPos = { right: 22, bottom: 22 }; const s = store.getSettings(); s.mascotPos = mascotPos; store.saveSettings(s); placeMascot(); return true; });
+  // US & Canada
+  handle('usca:info', () => ({ programs: usca.PROGRAMS, tips: usca.INDIA_TIPS, checklists: usca.CHECKLISTS, botPolicy: usca.BOT_POLICY, sources: usca.SRC, ds160: store.readSecretJson('ds160.bin', {}) }));
+  handle('usca:checkTick', ({ list, i, value }) => { const all = store.getChecklistTicks(); const k = `usca|${list}`; all[k] = all[k] || {}; if (value) all[k][i] = true; else delete all[k][i]; store.saveChecklistTicks(all); return all[k]; });
+  handle('usca:ticks', (list) => store.getChecklistTicks()[`usca|${list}`] || {});
+  // slot finder
+  handle('slots:config', () => ({ config: slotsLib.sanitize(store.getSettings().slots || {}, { testMode: SMOKE }), posts: slotsLib.POSTS.map((p) => p.id), hasTelegramToken: store.hasKey('telegram-bot'), policy: usca.BOT_POLICY, tips: usca.INDIA_TIPS }));
+  handle('slots:save', (c) => { const s = store.getSettings(); s.slots = slotsLib.sanitize({ ...(s.slots || {}), ...c }, { testMode: SMOKE }); store.saveSettings(s); return s.slots; });
+  handle('slots:setTelegramToken', (tok) => { store.setKey('telegram-bot', tok ? String(tok).trim().slice(0, 200) : null); return true; });
+  handle('slots:start', (o) => { const r = slotMon.start(o || {}); pushMascot(); return r; });
+  handle('slots:stop', () => { const r = slotMon.stop('Stopped by you.'); pushMascot(); return r; });
+  handle('slots:status', () => slotMon.status());
+  // capture & analysis
+  handle('capture:page', async () => { const r = await cap.capturePage({ addToRecord: true }); return { record: r.record, page: { title: r.page.title, url: r.page.url, fields: r.page.fields.length } }; });
+  handle('capture:record', () => cap.summary());
+  handle('capture:new', (name) => cap.newRecord(name));
+  handle('capture:arm', (on) => cap.arm(on));
+  handle('capture:analyze', (o) => cap.analyze(o));
+  handle('capture:export', (o) => cap.exportFiles(o));
+  handle('capture:pickFolder', () => cap.pickFolder());
+  handle('capture:import', (o) => cap.importFile(o));
+  handle('capture:refillPlan', () => cap.refillPlan());
+  // Jiv Agent
+  handle('agent:start', (o) => agentHost.start(o));
+  handle('agent:stop', () => agentHost.stop());
+  handle('agent:pause', () => agentHost.pause());
+  handle('agent:resume', () => agentHost.resume());
+  handle('agent:respond', ({ id, value }) => agentHost.respond(id, value));
+  handle('agent:status', () => agentHost.status());
+  handle('agent:allowDomains', (list) => { const s = store.getSettings(); s.agent = { ...(s.agent || {}), allowDomains: (Array.isArray(list) ? list : []).map((d) => String(d).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$|^127\.0\.0\.1$|^localhost$/.test(d)).slice(0, 50) }; store.saveSettings(s); return s.agent.allowDomains; });
+  handle('audit:list', () => store.getAudit().slice(-500).reverse());
+  handle('audit:clear', () => { store.clearAudit(); return true; });
+  // profile lock
+  handle('lock:status', () => lock.status());
+  handle('lock:set', (o) => lock.setPin(o || {}));
+  handle('lock:unlock', (pin) => lock.unlock(pin));
+  handle('lock:now', () => lock.lockNow());
+  handle('lock:touch', () => { lock.touch(); return true; });
   handle('tabs:new', (url) => tabInfo(createTab(url)));
   handle('tabs:close', (id) => closeTab(id));
   handle('tabs:activate', (id) => activate(id));
@@ -372,7 +497,7 @@ function registerIpc() {
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
-    const allowed = ['shareProfileWithCloud', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'homepage', 'useTemplates', 'dockCollapsed', 'continueAfterNext'];
+    const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'homepage', 'useTemplates', 'dockCollapsed', 'continueAfterNext'];
     for (const k of allowed) if (k in partial) s[k] = partial[k];
     if (partial.update && typeof partial.update === 'object') {
       const u = partial.update;
@@ -421,7 +546,7 @@ function registerIpc() {
 
   handle('agent:scan', async () => { const p = await scan(); return { url: p.url, title: p.title, guide: p.guide, domain: p.domain, hasCaptcha: p.hasCaptcha, fields: p.fields.length, buttons: p.buttons }; });
   handle('agent:plan', (o) => plan(o));
-  handle('agent:fill', (items) => fill(items));
+  handle('agent:fill', async (items) => { const r = await fill(items); cap.afterFill(); return r; });
   handle('agent:clear', async () => { const t = activeTab(); if (t) await bridge.clearHighlights(t.view.webContents); });
   handle('agent:click', ({ bid, confirmed }) => click(bid, confirmed));
   handle('agent:focus', async (fid) => { const t = activeTab(); if (t) await bridge.focusField(t.view.webContents, fid); });
@@ -477,6 +602,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.on('resize', layout);
   win.webContents.once('did-finish-load', () => {
+    createMascot();
     if (!SMOKE) createTab(store.getSettings().homepage || 'about:blank');
     startup().catch((e) => send('notice', { level: 'warn', text: `Startup task failed: ${e.message}` }));
   });
@@ -484,7 +610,7 @@ function createWindow() {
 
 async function startup() {
   const s = store.getSettings();
-  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !s.startupResearch.asked, profileEmpty: !Object.keys(store.getProfile()).length, kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
+  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !s.startupResearch.asked, profileEmpty: (() => { try { return !Object.keys(store.getProfile()).length; } catch { return false; } })(), locked: lock.status(), kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
   setTimeout(() => checkAlerts(true), 3000);
   if (SMOKE) return;
   setInterval(() => checkAlerts(true), 3600 * 1000);
@@ -510,9 +636,16 @@ app.whenReady().then(async () => {
     { label: 'View', submenu: [{ label: 'Reload page', accelerator: 'F5', click: () => activeTab()?.view.webContents.reload() }, { label: 'Page DevTools', accelerator: 'F12', click: () => activeTab()?.view.webContents.openDevTools({ mode: 'detach' }) }, { role: 'toggleDevTools', label: 'App DevTools' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
   ]));
   lockDownSession();
+  lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });
+  lock.startTimer();
+  slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
+  cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
+  agentHost = createAgentHost({ store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
+    addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },
+    activeProvider, SMOKE, onState: (st) => setMascot({ state: st.state, note: st.note }), autoApprove: SMOKE ? (kind, p) => (global.__smokeApprove ? global.__smokeApprove(kind, p) : true) : null });
   registerIpc();
   createWindow();
-  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend });
+  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend, slotMon: () => slotMon, cap: () => cap, agentHost: () => agentHost, lock: () => lock, mascot: () => mascot, mascotState: () => mascotState, bridge });
 });
 
 app.on('window-all-closed', () => app.quit());
@@ -520,3 +653,5 @@ app.on('will-quit', () => { files.clear(); files.shutdown(); });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());
 });
+// page-preload reports trusted user edits (debounced) → auto-record when capture is armed
+ipcMain.on('aib:changed', (e) => { const wc = e.sender; if (cap && [...tabs.values()].some((t) => t.view.webContents === wc)) cap.onChanged(wc); });

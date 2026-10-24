@@ -91,32 +91,40 @@ function oaMessages(messages) {
     : { role: m.role, content: m.content }));
 }
 
+function oaToolCalls(msg) {
+  const calls = (msg && msg.tool_calls) || [];
+  return calls.map((c) => { const fn = c.function || {}; let args = fn.arguments; if (typeof args === 'string') { try { args = JSON.parse(args || '{}'); } catch { args = {}; } } return { name: fn.name, args: args || {} }; }).filter((c) => c.name);
+}
+
 const adapters = {
   async openai(p, key, messages, opts, f) {
     messages = oaMessages(messages);
     const body = { model: p.model, messages, temperature: opts.temperature ?? 0.1 };
     if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
     if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    if (opts.tools) { body.tools = require('./agentTools').toOpenAI(); body.tool_choice = 'auto'; delete body.response_format; }
     const headers = key ? { authorization: `Bearer ${key}` } : {};
     if (p.id === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/jiv-browser'; headers['X-Title'] = 'Jiv Browser'; }
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/chat/completions`, { method: 'POST', headers, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
-    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
+    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage, toolCalls: oaToolCalls(j.choices?.[0]?.message) };
   },
   async azure(p, key, messages, opts, f) {
     const url = `${trimSlash(p.baseUrl)}/openai/deployments/${encodeURIComponent(p.deployment || p.model)}/chat/completions?api-version=${encodeURIComponent(p.apiVersion || '2024-10-21')}`;
     const body = { messages: oaMessages(messages), temperature: opts.temperature ?? 0.1 };
     if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
+    if (opts.tools) { body.tools = require('./agentTools').toOpenAI(); body.tool_choice = 'auto'; delete body.response_format; }
     const j = await httpJson(f, url, { method: 'POST', headers: { 'api-key': key || '' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
-    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
+    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage, toolCalls: oaToolCalls(j.choices?.[0]?.message) };
   },
   async anthropic(p, key, messages, opts, f) {
     const { system, rest } = splitSystem(messages);
     const body = { model: p.model, max_tokens: opts.maxTokens || 4096, temperature: opts.temperature ?? 0.1, system: system || undefined,
       messages: rest.map((m) => (m.images && m.images.length ? { role: m.role, content: [...m.images.map((b) => ({ type: 'image', source: { type: 'base64', media_type: mime(b), data: b } })), { type: 'text', text: m.content }] } : { role: m.role, content: m.content })) };
+    if (opts.tools) body.tools = require('./agentTools').toAnthropic();
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1/messages`, {
       method: 'POST', headers: { 'x-api-key': key || '', 'anthropic-version': '2023-06-01' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal,
     });
-    return { text: (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''), usage: j.usage };
+    return { text: (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''), usage: j.usage, toolCalls: (j.content || []).filter((c) => c.type === 'tool_use').map((c) => ({ name: c.name, args: c.input || {} })) };
   },
   async gemini(p, key, messages, opts, f) {
     const { system, rest } = splitSystem(messages);
@@ -125,17 +133,20 @@ const adapters = {
       generationConfig: { temperature: opts.temperature ?? 0.1, ...(opts.json ? { responseMimeType: 'application/json' } : {}) },
     };
     if (system) body.systemInstruction = { parts: [{ text: system }] };
+    if (opts.tools) { body.tools = require('./agentTools').toGemini(); delete body.generationConfig.responseMimeType; }
     const model = String(p.model || '').replace(/^models\//, '');
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST', headers: { 'x-goog-api-key': key || '' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal,
     });
-    return { text: (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join(''), usage: j.usageMetadata };
+    const parts = j.candidates?.[0]?.content?.parts || [];
+    return { text: parts.map((x) => x.text || '').join(''), usage: j.usageMetadata, toolCalls: parts.filter((x) => x.functionCall).map((x) => ({ name: x.functionCall.name, args: x.functionCall.args || {} })) };
   },
   async ollama(p, key, messages, opts, f) {
     const body = { model: p.model, messages: messages.map((m) => (m.images && m.images.length ? { role: m.role, content: m.content, images: m.images } : { role: m.role, content: m.content })), stream: false, options: { temperature: opts.temperature ?? 0.1 } };
     if (opts.json) body.format = 'json';
+    if (opts.tools) { body.tools = require('./agentTools').toOpenAI(); delete body.format; }
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/api/chat`, { method: 'POST', headers: key ? { authorization: `Bearer ${key}` } : {}, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
-    return { text: j.message?.content ?? '', usage: { prompt_tokens: j.prompt_eval_count, completion_tokens: j.eval_count } };
+    return { text: j.message?.content ?? '', usage: { prompt_tokens: j.prompt_eval_count, completion_tokens: j.eval_count }, toolCalls: oaToolCalls(j.message) };
   },
   async mock(p, key, messages, opts) {
     // Offline deterministic behaviour: fill tasks are answered by the heuristic matcher,
@@ -151,6 +162,11 @@ const adapters = {
       const { proposeFromFile } = require('./importer');
       const r = proposeFromFile(opts.task.file || {});
       return { text: JSON.stringify({ fields: r.proposals.map((x) => ({ key: x.key, value: x.value, evidence: 'mock: heuristic' })) }) };
+    }
+    if (opts.task && opts.task.kind === 'agent') return require('./mockAgent').next(messages);
+    if (opts.task && opts.task.kind === 'analyze') {
+      const a = opts.task.analysis || {};
+      return { text: `(Mock AI) Summary: ${a.summary || 'no capture'} ${a.errors && a.errors.length ? 'Fix first: ' + a.errors.map((e) => e.text).join(' ') : 'No blocking problems found.'}` };
     }
     const last = [...messages].reverse().find((m) => m.role === 'user');
     const content = String(last?.content || '');

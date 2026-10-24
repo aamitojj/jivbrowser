@@ -22,7 +22,7 @@ def table(d, header, rows):
 def bullets(d, items, style='List Bullet'):
     for i in items: d.add_paragraph(i, style=style)
 
-V = '0.2.0'
+V = '0.3.0'
 
 def p(d, text, bold_prefix=None):
     para = d.add_paragraph()
@@ -148,11 +148,19 @@ bullets(d, [
     'Implemented in v0.2: Chrome-like light UI; three update paths + AI-assisted updates with Ed25519 verification; file analysis (PDF, DOCX, images with OCR, TXT, CSV, JSON, YAML); import of AI-made detail files with review; passport MRZ; self-collection interview; templates; vision "look at the page"; translation; checklist; reminders.',
     'Recommended next: record/replay with safety re-checks; set-of-marks vision; scanned-PDF OCR; Windows OCR; Authenticode signing; photo checker; more languages for OCR.',
 ])
+d.add_heading('13b. New in v0.3', 1)
+bullets(d, [
+    'US & Canada specialisation: see US_Canada_Research.docx (DS-160, fees, India scheduling, bot stance with official quotes, ESTA, F-1/SEVIS, renewals, IRCC/GCKey, TRV, eTA, study/work permits, Super Visa, VFS India biometrics, processing times).',
+    'US slot finder for India: reads only the user\'s own logged-in calendar page; passive by default; optional slow auto-refresh behind a ToS warning; stops on captcha/warnings; never books.',
+    'Page capture & analysis: full-page capture with live values (iframes, shadow DOM), multi-page application record, AI analysis, exports (PDF, PNG, MHTML, HTML, JSON, CSV, DOCX, XLSX), import to re-fill.',
+    'Jiv Agent: tool-calling agent with a guard layer and the Jiv mascot; see Agent_Research.docx.',
+])
 d.add_heading('14. Legal and policy notes', 1)
 bullets(d, [
     'Applicants remain responsible for every answer. Some portals forbid third-party automation in their terms; the app only fills fields the user could type and never submits.',
     'Fees must only be paid on official portals.',
     'Identity documents are highly sensitive: by default they are processed on the PC only.',
+    'The US visa scheduling site prohibits automated access (bots, crawlers, scripts) and limits daily logins; the US Mission in India cancelled ~2,000 bot-made appointments in March 2025. The slot monitor is therefore off by default and never books (details and URLs in US_Canada_Research.docx).',
 ])
 d.save(os.path.join(OUT, 'Research.docx'))
 
@@ -203,11 +211,18 @@ d.add_heading('6. Provider plug-in contract', 1)
 d.add_paragraph('A provider is {id, name, type, baseUrl, model, local, needsKey, jsonMode, vision?}. To add an API type, add an adapter and a model lister in providers.js. Keys are read from the encrypted store only inside the main process at call time.')
 d.add_heading('7. Data at rest (Windows)', 1)
 d.add_paragraph('%APPDATA%\\Jiv Browser\\aib\\: settings.json (no secrets), secrets.bin and profile.bin (DPAPI-encrypted), templates, reminders, checklist ticks, research cache. update-config.yml (feed URL only). Program files: %LOCALAPPDATA%\\Programs\\Jiv Browser (installer) or wherever the portable/zip copy is. On first start v0.2 copies data from the v0.1 folder "%APPDATA%\\Visa AI Browser" (the old copy is not deleted).')
+d.add_heading('7b. v0.3 modules', 1)
+bullets(d, [
+    'src/shared/usca.js - US/Canada programmes, DS-160 page map, checklists, India tips, bot policy (single source for the UI and US_Canada_Research.docx).',
+    'src/shared/slots.js + src/main/slotMonitor.js - settings sanitising (15-min floor, jitter, backoff, daily cap), challenge classification, date parsing and matching; the monitor only reloads the user\'s own tab in "auto" mode after ToS acknowledgement; notifications (system, sound, focus, optional webhook/Telegram with no personal data; token encrypted under key telegram-bot).',
+    'src/shared/capture.js + src/main/captureMain.js - capture, record, analysis, exports with mode 600 files in a user-chosen folder, import/refill.',
+    'src/shared/guard.js, agentTools.js, jivAgent.js + src/main/agentHost.js - agent loop, tool schemas (OpenAI/Anthropic/Gemini/JSON fallback), guard checks, audit log; src/main/lock.js - PIN auto-lock; mascot.html/js - transparent WebContentsView overlay.',
+])
 d.add_heading('8. Testing', 1)
 bullets(d, [
     'npm run lint - ESLint.',
-    'npm test - 55 node:test unit tests: matcher, safety, providers (mock HTTP, vision formats), detection, KB/agent, store, MRZ, all document fixtures (passport OCR, bank PDF, previous visa PDF, itinerary PDF, DOCX, CSV, YAML, TXT, AI JSON), AI normalisation, update verification (valid, tampered, wrong key, downgrade, non-exe), checklist, templates, reminders.',
-    'npm run smoke - real Electron under xvfb: 44 checks covering form filling, refusal of submit, UI clicks, file ingest/OCR/MRZ, import review, interview, chat with files, checklist, templates, AI-proposed update check, update from a local signed feed (download + verification + declined install), install-from-file (valid and tampered).',
+    'npm test - 73 node:test unit tests (v0.3 adds usca, slots, capture, guard, agent tools, Jiv Agent with a fake browser, OpenAI tool-call parsing, lock) plus the earlier unit tests: matcher, safety, providers (mock HTTP, vision formats), detection, KB/agent, store, MRZ, all document fixtures (passport OCR, bank PDF, previous visa PDF, itinerary PDF, DOCX, CSV, YAML, TXT, AI JSON), AI normalisation, update verification (valid, tampered, wrong key, downgrade, non-exe), checklist, templates, reminders.',
+    'npm run smoke - real Electron under xvfb: 82 checks. v0.3 adds DS-160 mock fill and refusal of Sign and Submit, capture/export/PDF text checks/import-refill, slot finder found/captcha/passive, Jiv Agent on a 3-page mock IRCC (stops at submit, blocks injection and look-alike, audit), mascot shield, PIN lock. Earlier checks cover form filling, refusal of submit, UI clicks, file ingest/OCR/MRZ, import review, interview, chat with files, checklist, templates, AI-proposed update check, update from a local signed feed (download + verification + declined install), install-from-file (valid and tampered).',
     'npm run smoke:packaged - same against the packaged app.asar.',
 ])
 d.save(os.path.join(OUT, 'Architecture.docx'))
@@ -265,6 +280,13 @@ bullets(d, [
     'From a file: Updates > "Choose installer & verify". Keep the .sig.json file next to the installer, or paste the SHA-256/512 from the official release page. Unverified files are refused.',
     'Reinstall: run a newer Jiv-Browser-Setup-<version>.exe; your data is kept.',
     'Ask the assistant "Is there an update?": it can check and show you the buttons, but it cannot install anything by itself or change the program.',
+])
+d.add_heading('8b. US & Canada (new in v0.3)', 1)
+bullets(d, [
+    'Home > US & Canada: wizards for DS-160 (fills page by page, reminds you to note the Application ID, warns before the ~20-minute timeout; you click Sign and Submit), ESTA (not for Indian passports), IRCC visitor visa / study / work / Super Visa (you submit and pay), VFS biometrics preparation, checklists and letter templates.',
+    'US slot finder (India): off by default. Read the warning: the scheduling site forbids bots and limits logins. Log in yourself, open the calendar, choose posts and a date range, then Start. Passive mode only reads pages you open; Auto mode reloads your tab slowly (at least every 15 minutes) and stops at any captcha or warning. On a match you get a notification and sound, the window comes forward and the date is pre-selected: you click the site\'s confirm button yourself. Optional webhook/Telegram alerts carry no personal data.',
+    'Capture: Capture page saves the page with its typed values; add pages to an application record; Analyse finds missing or inconsistent answers; export PDF/PNG/MHTML/HTML/JSON/CSV/DOCX/XLSX to a folder you choose. Files contain personal data: keep them private. Import a capture to re-fill a form.',
+    'Jiv Agent: ask in the chat, e.g. "fill this IRCC application from my profile". Jiv shows each step; press Esc or Stop anytime. It never submits, pays, signs or books, never types passwords, cards or codes, and asks before using passport numbers and similar. Security shows the audit log, allowed sites and the PIN auto-lock.',
 ])
 d.add_heading('9. Troubleshooting', 1)
 bullets(d, [

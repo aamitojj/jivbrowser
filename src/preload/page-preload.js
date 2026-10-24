@@ -268,6 +268,134 @@ function focusField(fid) {
   el.scrollIntoView({ block: 'center' }); highlight(el, 'focus'); return { ok: true };
 }
 
+
+// ---------- v0.3: page capture (live values), attribute sync for PDF, probes, slot calendars ----------
+const SENSITIVE = /(password|passcode|\bpin\b|otp|one[- ]?time|cvv|cvc|card.?number|cc-?(number|csc)|security.?code)/i;
+function displayOf(el, kind) {
+  if (kind === 'select') { const o = el.selectedOptions && el.selectedOptions[0]; return o ? clean(o.textContent) : ''; }
+  if (kind === 'checkbox') return el.checked ? 'Yes' : 'No';
+  if (kind === 'contenteditable') return clean(el.textContent);
+  return String(el.value || '');
+}
+function capture() {
+  const fields = []; const radios = new Map();
+  for (const el of walk(document)) {
+    const tag = el.tagName;
+    if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) && !(el.isContentEditable && el.getAttribute('contenteditable') !== null)) continue;
+    if (tag === 'INPUT' && SKIP_TYPES.has((el.type || '').toLowerCase())) continue;
+    const kind = kindOf(el); if (!kind) continue;
+    if (kind !== 'radio' && kind !== 'checkbox' && !isVisible(el)) continue;
+    const ac = el.getAttribute('autocomplete') || '';
+    const sens = kind === 'password' || /cc-|one-time-code/.test(ac) || SENSITIVE.test(`${el.name} ${el.id} ${labelFor(el)}`);
+    if (kind === 'radio') {
+      const key = el.name || idFor(el, 'r');
+      let g = radios.get(key);
+      if (!g) {
+        const grp = el.closest('[role=radiogroup],fieldset'); const lg = grp && grp.tagName === 'FIELDSET' ? grp.querySelector(':scope > legend') : null;
+        g = { kind: 'radio', name: el.name, id: '', label: clean((grp && grp.getAttribute('aria-label')) || (lg && lg.textContent) || sectionFor(el) || el.name), section: sectionFor(el), value: '', display: '', required: el.required };
+        radios.set(key, g); fields.push(g);
+      }
+      if (el.checked) { g.value = el.value; g.display = labelFor(el) || el.value; }
+      continue;
+    }
+    fields.push({ kind, type: (el.type || '').toLowerCase(), label: labelFor(el), name: el.getAttribute('name') || '', id: el.id || '', section: sectionFor(el), required: !!el.required || el.getAttribute('aria-required') === 'true',
+      value: sens ? '' : kind === 'checkbox' ? String(el.checked) : kind === 'contenteditable' ? clean(el.textContent) : String(el.value || '').slice(0, 4000),
+      display: sens ? '' : displayOf(el, kind).slice(0, 4000), masked: sens || undefined });
+  }
+  // read-only label/value pairs (review / confirmation pages)
+  const pairs = [];
+  for (const dt of document.querySelectorAll('dl > dt')) { const dd = dt.nextElementSibling; if (dd && dd.tagName === 'DD') pairs.push({ section: sectionFor(dt), label: clean(dt.textContent), value: clean(dd.textContent) }); }
+  for (const tr of document.querySelectorAll('table tr')) {
+    const c = tr.children; if (c.length !== 2 || tr.querySelector('input,select,textarea,button')) continue;
+    const l = clean(c[0].textContent); const v = clean(c[1].textContent);
+    if (l && v && l.length < 120) pairs.push({ section: sectionFor(tr.closest('table')), label: l, value: v });
+  }
+  const headings = [...document.querySelectorAll('h1,h2,h3')].map((h) => clean(h.textContent)).filter(Boolean).slice(0, 20);
+  return { url: location.href, title: document.title, headings, fields, pairs: pairs.filter((p) => !SENSITIVE.test(p.label)).slice(0, 400), capturedAt: new Date().toISOString(), frame: window === window.top ? 'top' : location.href };
+}
+/** Copy live values into attributes so printToPDF / saved HTML show what the user typed. */
+function syncAttrs() {
+  let n = 0;
+  for (const el of walk(document)) {
+    const kind = kindOf(el);
+    if (!kind || kind === 'password' || kind === 'file') continue;
+    if (SENSITIVE.test(`${el.name} ${el.id}`)) continue;
+    if (kind === 'checkbox' || kind === 'radio') { if (el.checked) el.setAttribute('checked', ''); else el.removeAttribute('checked'); n++; } else if (kind === 'select') { for (const o of el.options) { if (o.selected) o.setAttribute('selected', ''); else o.removeAttribute('selected'); } n++; } else if (el.tagName === 'TEXTAREA') { el.textContent = el.value; n++; } else if (el.tagName === 'INPUT') { el.setAttribute('value', el.value); n++; }
+  }
+  return { synced: n };
+}
+const APP_ID = /\b(AA00[A-Z0-9]{6})\b/;
+function probe() {
+  const text = clean(document.body ? document.body.innerText : '').slice(0, 5000);
+  const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],.g-recaptcha,.h-captcha,.cf-turnstile,[data-sitekey],img[id*="captcha" i],input[name*="captcha" i]');
+  const pw = [...document.querySelectorAll('input[type=password]')].some(isVisible);
+  const m = APP_ID.exec(text);
+  return { url: location.href, title: document.title, text, hasCaptcha, hasLogin: pw, appId: m ? m[1] : null, isTop: window === window.top };
+}
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+function isoOf(y, m0, d) { return `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
+function calKind(box) {
+  let t = '';
+  for (let n = box, i = 0; n && i < 6 && !t; n = n.parentElement, i++) { const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend,label,[data-kind]'); if (h) t = (n.getAttribute('data-kind') || '') + ' ' + h.textContent; }
+  t = t.toLowerCase();
+  if (/\bofc\b|biometric|applicant service|asc\b/.test(t)) return 'ofc';
+  if (/consular|interview|consulate|embassy/.test(t)) return 'interview';
+  return 'unknown';
+}
+function calLocation(box) {
+  for (let n = box, i = 0; n && i < 6; n = n.parentElement, i++) {
+    const sel = n.querySelector && n.querySelector('select');
+    if (sel && sel.selectedOptions && sel.selectedOptions[0] && sel.value) return clean(sel.selectedOptions[0].textContent);
+  }
+  const m = /(new delhi|mumbai|chennai|hyderabad|kolkata)/i.exec(document.body.innerText || ''); return m ? m[1] : '';
+}
+/** Read visible, selectable dates from date-picker calendars on the page (read-only). */
+function slotScan() {
+  const cals = new Map();
+  const add = (cell, iso) => {
+    const box = cell.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]') || document.body;
+    let c = cals.get(box); if (!c) { c = { id: idFor(box, 'c'), kind: calKind(box), location: calLocation(box), dates: [] }; cals.set(box, c); }
+    if (!c.dates.some((d) => d.date === iso)) c.dates.push({ date: iso, ref: idFor(cell, 's') });
+  };
+  for (const td of document.querySelectorAll('td[data-handler="selectDay"]')) {
+    if (td.classList.contains('ui-state-disabled') || td.classList.contains('ui-datepicker-unselectable')) continue;
+    const y = Number(td.getAttribute('data-year')); const m = Number(td.getAttribute('data-month')); const d = Number(clean(td.textContent));
+    if (y && m >= 0 && d) add(td.querySelector('a') || td, isoOf(y, m, d));
+  }
+  for (const g of document.querySelectorAll('[role=gridcell][data-date],[data-date].available,button[data-date]')) {
+    if (g.getAttribute('aria-disabled') === 'true' || g.disabled) continue;
+    const v = g.getAttribute('data-date'); if (/^\d{4}-\d{2}-\d{2}$/.test(v)) add(g, v);
+  }
+  for (const g of document.querySelectorAll('[role=gridcell][aria-label]')) {
+    if (g.getAttribute('aria-disabled') === 'true' || g.getAttribute('data-date')) continue;
+    const m = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/.exec(g.getAttribute('aria-label'));
+    if (!m) continue;
+    const mon = MONTHS.indexOf(String(m[2] || m[4]).toLowerCase()); if (mon < 0) continue;
+    add(g, isoOf(Number(m[3] || m[6]), mon, Number(m[1] || m[5])));
+  }
+  const noSlots = /no (available )?appointments? (are )?available|there are no available|currently no (dates|appointments)/i.test(document.body ? document.body.innerText : '');
+  return { url: location.href, calendars: [...cals.values()], noSlots };
+}
+/** Pre-select a date (and the first time option nearby) so the user only has to confirm. Never clicks a final button. */
+async function slotSelect(ref) {
+  const el = idToEl.get(ref);
+  if (!el || !el.isConnected) return { ok: false, error: 'slot cell not found - rescan' };
+  el.scrollIntoView({ block: 'center' }); el.click(); highlight(el, 'review');
+  await sleep(600);
+  let time = null;
+  const sels = [...document.querySelectorAll('select')].filter((s) => isVisible(s) && /time/i.test(`${s.id} ${s.name} ${labelFor(s)}`));
+  for (const s of sels) {
+    const o = [...s.options].find((x) => x.value && !x.disabled);
+    if (o) { nativeSet(s, o.value); fire(s, 'input'); fire(s, 'change'); highlight(s, 'review'); time = clean(o.textContent); break; }
+  }
+  return { ok: true, time };
+}
+function scrollBy(dy) { window.scrollBy({ top: Number(dy) || 600, behavior: 'instant' }); return { y: window.scrollY, max: document.documentElement.scrollHeight - innerHeight }; }
+
+// Tell the main process (debounced) that the user changed a field, for "auto-record" capture.
+let changeTimer = null;
+window.addEventListener('change', (e) => { if (!e.isTrusted || filling) return; clearTimeout(changeTimer); changeTimer = setTimeout(() => ipcRenderer.send('aib:changed', { url: location.href }), 1500); }, true);
+
 ipcRenderer.on('aib:cmd', async (_e, msg) => {
   let result; let error;
   try {
@@ -277,6 +405,12 @@ ipcRenderer.on('aib:cmd', async (_e, msg) => {
       case 'clear': clearHighlights(); result = true; break;
       case 'click': result = msg.args.bid.startsWith(FRAME_TOKEN + ':') ? clickNav(msg.args.bid) : null; break;
       case 'focus': result = msg.args.fid.startsWith(FRAME_TOKEN + ':') ? focusField(msg.args.fid) : null; break;
+      case 'capture': result = capture(); break;
+      case 'syncAttrs': result = syncAttrs(); break;
+      case 'probe': result = probe(); break;
+      case 'slotScan': result = slotScan(); break;
+      case 'slotSelect': result = msg.args.ref.startsWith(FRAME_TOKEN + ':') ? await slotSelect(msg.args.ref) : null; break;
+      case 'scroll': result = window === window.top ? scrollBy(msg.args && msg.args.dy) : null; break;
       case 'ping': result = { frameToken: FRAME_TOKEN, url: location.href }; break;
       default: error = 'unknown command';
     }

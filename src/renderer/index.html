@@ -21,6 +21,9 @@
       <input id="address" spellcheck="false" placeholder="Search or type a web address">
     </div>
     <button id="btn-fill" class="pill primary" title="Scan this page and propose values">&#10024; Fill form</button>
+    <button id="btn-agent" class="pill" title="Jiv Agent: let Jiv do the steps (you approve sensitive actions)">&#129302; Agent</button>
+    <button id="btn-usca" class="icon" title="US &amp; Canada visas" aria-label="US and Canada">&#127482;&#127480;</button>
+    <button id="btn-capture" class="icon" title="Capture &amp; analyse this page" aria-label="Capture">&#128196;</button>
     <button id="btn-guides" class="icon" title="Official visa portals" aria-label="Portals">&#127760;</button>
     <button id="btn-checklist" class="icon" title="Document checklist" aria-label="Checklist">&#9745;</button>
     <button id="btn-profile" class="icon" title="My profile" aria-label="Profile">&#128100;</button>
@@ -28,12 +31,19 @@
     <div class="menuwrap">
       <button id="btn-menu" class="icon" title="Menu" aria-label="Menu">&#8942;</button>
       <div id="menu" class="menu" hidden>
+        <button data-m="usca">US &amp; Canada visas</button>
+        <button data-m="slots">US visa slot finder (India)</button>
+        <button data-m="capture">Capture &amp; analyse page</button>
+        <button data-m="agent">Jiv Agent</button>
+        <hr>
         <button data-m="import">Import my details from a file…</button>
         <button data-m="interview">Let the assistant ask for missing details</button>
         <button data-m="checklist">Document checklist</button>
         <button data-m="reminders">Reminders</button>
         <hr>
         <button data-m="updates">Updates</button>
+        <button data-m="security">Security &amp; lock</button>
+        <button data-m="audit">Agent audit log</button>
         <button data-m="settings">Settings</button>
       </div>
     </div>
@@ -42,9 +52,13 @@
 <main id="viewport">
   <div id="blank">
     <div class="logo"><span>J</span>iv</div>
-    <p class="tag">AI-guided browsing &amp; visa forms. Nothing is submitted or paid without you.</p>
+    <p class="tag">AI-guided browsing &amp; visa forms, specialised for US &amp; Canada. Nothing is submitted, paid or booked without you.</p>
     <input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL">
     <div id="tiles">
+      <button data-t="usca" class="feature"><span>&#127482;&#127480; &#127464;&#127462;</span>US &amp; Canada</button>
+      <button data-t="slots"><span>&#128197;</span>US slot finder</button>
+      <button data-t="agent"><span>&#129302;</span>Jiv Agent</button>
+      <button data-t="capture"><span>&#128196;</span>Capture page</button>
       <button data-t="portals"><span>&#127760;</span>Official portals</button>
       <button data-t="import"><span>&#128229;</span>Import my details</button>
       <button data-t="checklist"><span>&#9745;</span>Checklist</button>
@@ -56,14 +70,32 @@
 <div id="resizer" title="Drag to resize"></div>
 <section id="dock">
   <div id="dock-head">
+    <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">&#129302; Agent</button></div>
     <span id="ai-status" class="pill-s">AI: none</span>
     <select id="provider-select" title="Active AI"></select>
     <span id="page-info"></span>
     <span class="spacer"></span>
     <button id="btn-collapse" class="icon sm" title="Collapse / expand chat" aria-label="Collapse chat">&#9662;</button>
   </div>
+  <div id="lockbar" hidden></div>
   <div id="dock-body">
     <div id="messages" aria-live="polite"></div>
+    <div id="agent-panel" hidden>
+      <div class="ag-head"><span id="ag-state" class="ag-chip s-idle">Ready</span><span class="shield" title="Guard on: never submits, pays, signs or books; never types passwords, OTPs or card numbers">&#128737; Guard on</span><span id="ag-brain" class="muted"></span><span class="spacer"></span>
+        <button id="ag-pause" disabled>&#9208; Pause</button><button id="ag-stop" class="danger" disabled title="Stop (Esc)">&#9632; Stop</button><button id="ag-audit">Audit log</button></div>
+      <div class="ag-goalrow"><textarea id="ag-goal" rows="2" placeholder="Tell Jiv what to do, e.g. &quot;Fill this IRCC visitor visa form from my profile and stop before submit&quot; (Enter to start, Esc to stop)"></textarea><button id="ag-run" class="primary">&#9654; Start</button></div>
+      <div id="ag-examples" class="row">
+        <button data-goal="Fill this application form from my profile page by page and stop before submit.">Fill this form</button>
+        <button data-goal="Open the official DS-160 site https://ceac.state.gov/genniv/ and tell me what I need before starting.">Start DS-160</button>
+        <button data-goal="What documents do I need for a Canada visitor visa from India?">Canada TRV documents</button>
+        <button data-goal="Start the slot watcher in passive mode on my open scheduling page.">Watch my slot page</button>
+        <button data-goal="Capture this page with my answers and save it as PDF.">Save this page as PDF</button>
+      </div>
+      <div id="ag-prompt"></div>
+      <div id="ag-plan"></div>
+      <div id="ag-steps"></div>
+      <div id="ag-answer"></div>
+    </div>
     <div id="review" hidden></div>
   </div>
   <div id="composer">
@@ -80,5 +112,6 @@
 
 <div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="icon" aria-label="Close">&#10005;</button></div><div id="modal-body"></div></div></div>
 <script src="app.js"></script>
+<script src="v03.js"></script>
 </body>
 </html>

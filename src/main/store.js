@@ -8,6 +8,9 @@
  *  - reminders.bin        : deadlines / appointments (encrypted)
  *  - checklist.bin        : document-checklist ticks (encrypted)
  *  - templates.json       : per-portal field->profile-key mappings (no personal values)
+ *  - audit.bin            : Jiv Agent audit log (encrypted; actions, decisions, no field values)
+ *  - capture-record.bin   : the current page-capture record (encrypted)
+ *  - ds160.bin            : the last DS-160 Application ID seen (encrypted)
  * If OS encryption is unavailable (e.g. headless Linux without a keyring) we fall back to
  * AES-256-GCM with a random key stored next to the data and flag it as "weak" in the UI.
  */
@@ -82,8 +85,16 @@ class Store {
   }
 
   // ---- profile ----
-  getProfile() { return this.readSecretJson('profile.bin', {}); }
-  saveProfile(p) { this.writeSecretJson('profile.bin', p || {}); }
+  getProfile() { if (this.locked) throw new Error('Profile is locked. Unlock it with your PIN (Settings → Security).'); return this.readSecretJson('profile.bin', {}); }
+  saveProfile(p) { if (this.locked) throw new Error('Profile is locked. Unlock it with your PIN (Settings → Security).'); this.writeSecretJson('profile.bin', p || {}); }
+
+  // ---- audit log (encrypted, capped) ----
+  getAudit() { return this.readSecretJson('audit.bin', []); }
+  appendAudit(entry) {
+    const all = this.getAudit(); all.push({ t: Date.now(), ...entry });
+    this.writeSecretJson('audit.bin', all.slice(-2000)); return all.length;
+  }
+  clearAudit() { this.writeSecretJson('audit.bin', []); }
   deleteProfile() { try { fs.unlinkSync(this.p('profile.bin')); } catch { /* ignore */ } }
 
   getReminders() { return this.readSecretJson('reminders.bin', []); }

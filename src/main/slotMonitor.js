@@ -1,0 +1,143 @@
+'use strict';
+/**
+ * US visa slot watcher. Watches ONE tab: the user's own logged-in scheduling page.
+ *  - passive (default when started): re-reads the DOM of the page the user loaded (no network requests) and
+ *    parses every page the user navigates to.
+ *  - auto (opt-in, needs the ToS acknowledgement): additionally reloads that tab on a slow, jittered timer with
+ *    exponential backoff, quiet hours and a daily cap.
+ * Stops immediately on a captcha / login page / warning / error. Never confirms a booking, never solves captchas,
+ * never calls internal APIs, never uses other accounts or proxies.
+ */
+const { Notification } = require('electron');
+const slots = require('../shared/slots');
+const bridge = require('./bridge');
+
+function createSlotMonitor(ctx) {
+  // ctx: {store, win(), getTab(id), activeTab(), activateTab(id), send, SMOKE}
+  const passiveMs = ctx.SMOKE ? 400 : 15000;
+  let st = { running: false };
+  let timers = [];
+  let listener = null;
+  const clear = () => { timers.forEach(clearTimeout); timers = []; };
+  const cfg = () => slots.sanitize(ctx.store.getSettings().slots || {}, { testMode: !!ctx.SMOKE });
+  const pub = () => { const s = { ...st }; delete s.wc; ctx.send('slots:status', s); return s; };
+  const log = (msg) => { st.log = [{ t: Date.now(), msg }, ...(st.log || [])].slice(0, 30); };
+
+  function status() { const s = { ...st, config: cfg() }; delete s.wc; return s; }
+
+  function stop(reason, kind = 'stopped') {
+    clear();
+    if (listener && st.wc && !st.wc.isDestroyed()) st.wc.removeListener('did-finish-load', listener);
+    listener = null;
+    if (st.running) { st.running = false; st.stoppedReason = reason || 'Stopped by you.'; st.stopKind = kind; log(st.stoppedReason); }
+    return pub();
+  }
+
+  function start({ tabId, mode } = {}) {
+    if (st.running) stop('Restarted.');
+    const c = cfg();
+    if (mode === 'auto' && c.mode !== 'auto') return { ok: false, error: 'Automatic reloading is off. Read the warning in the slot finder and tick the acknowledgement first.' };
+    const tab = tabId ? ctx.getTab(tabId) : ctx.activeTab();
+    if (!tab) return { ok: false, error: 'Open your scheduling page (usvisascheduling.com) in a tab and log in yourself first.' };
+    const wc = tab.view.webContents;
+    let host = ''; try { host = new URL(wc.getURL()).hostname; } catch { /* ignore */ }
+    const official = slots.SCHED_HOSTS.test(host);
+    if (!official && !ctx.SMOKE) return { ok: false, error: `This tab (${host || 'blank'}) is not the official scheduling site (usvisascheduling.com). The watcher only runs on your own logged-in scheduling page.` };
+    const m = mode || 'passive';
+    st = { running: true, mode: m, tabId: tab.id, host, startedAt: Date.now(), checks: 0, failures: 0, reloads: 0, matches: [], lastResult: 'starting', log: [], wc, budget: slots.budget(ctx.store.getSettings().slotsBudget) };
+    log(`Watching ${host} (${m === 'auto' ? `auto reload about every ${c.intervalMin} min` : 'passive: no reloads'}).`);
+    listener = () => { timers.push(setTimeout(() => check('load'), 800)); };
+    wc.on('did-finish-load', listener);
+    check('start');
+    passiveLoop();
+    if (m === 'auto') scheduleReload(c);
+    return { ok: true, status: pub() };
+  }
+
+  function passiveLoop() { if (!st.running) return; timers.push(setTimeout(async () => { await check('dom'); passiveLoop(); }, passiveMs)); }
+
+  function scheduleReload(c) {
+    if (!st.running || st.mode !== 'auto') return;
+    const delay = slots.nextDelayMs(c, st.failures);
+    st.nextReloadAt = Date.now() + delay; pub();
+    timers.push(setTimeout(() => {
+      if (!st.running) return;
+      const c2 = cfg();
+      if (slots.inQuietHours(c2)) { log('Quiet hours: skipped a reload.'); return scheduleReload(c2); }
+      const s = ctx.store.getSettings(); const b = slots.budget(s.slotsBudget);
+      if (b.count >= c2.maxChecksPerDay) return stop(`Daily limit of ${c2.maxChecksPerDay} automatic reloads reached. Resume tomorrow or check manually.`, 'limit');
+      b.count++; s.slotsBudget = b; ctx.store.saveSettings(s); st.budget = b;
+      if (!st.wc || st.wc.isDestroyed()) return stop('The watched tab was closed.');
+      st.reloads++; log('Reloaded the page.');
+      st.wc.reload();
+      scheduleReload(c2);
+    }, delay));
+  }
+
+  async function check(why) {
+    if (!st.running || st.busy) return;
+    if (!st.wc || st.wc.isDestroyed()) return stop('The watched tab was closed.');
+    if (st.wc.isLoading()) return;
+    st.busy = true;
+    try {
+      const p = await bridge.probe(st.wc);
+      const cls = slots.classify(p || {}); const verdict = cls.state;
+      st.checks++; st.lastCheck = Date.now(); st.lastResult = verdict;
+      if (verdict === 'challenge') { attention(`${cls.reason} Jiv stopped watching and will not solve or bypass it. Do not restart for a while.`); return stop(`Stopped: ${cls.reason}`, 'challenge'); }
+      if (verdict === 'logged_out') { attention('You are logged out of the scheduling site. Jiv stopped watching. Log in yourself, then start again.'); return stop('Stopped: login page.', 'logged_out'); }
+      if (verdict === 'error') { st.failures++; log(`Page error (${st.failures}).`); if (st.failures >= 3) { attention('The scheduling site keeps returning errors. Jiv stopped watching.'); return stop('Stopped: repeated errors.', 'error'); } return pub(); }
+      st.failures = 0;
+      const scan = await bridge.slotScan(st.wc);
+      const c = cfg();
+      const matches = slots.findMatches(scan.calendars, c, {});
+      st.calendars = scan.calendars.map((x) => ({ kind: x.kind, location: x.location, count: (x.dates || []).length, first: (x.dates || [])[0]?.date || null }));
+      st.noSlots = scan.noSlots;
+      if (matches.length) return await found(matches);
+      if (why !== 'dom') log(scan.calendars.length ? `No date in your range (${st.calendars.map((x) => `${x.kind}: ${x.count}`).join(', ')}).` : (scan.noSlots ? 'Page says no appointments available.' : 'No calendar on this page yet.'));
+      pub();
+    } catch (e) { log(`Check failed: ${e.message}`); } finally { st.busy = false; }
+  }
+
+  function attention(msg) {
+    ctx.send('slots:attention', { message: msg });
+    try { if (Notification.isSupported()) new Notification({ title: 'Jiv Browser – slot watcher stopped', body: msg }).show(); } catch { /* ignore */ }
+    const w = ctx.win(); if (w) w.flashFrame(true);
+  }
+
+  async function found(matches) {
+    const c = cfg(); const m = matches[0];
+    st.matches = matches.slice(0, 10);
+    stop(`Found: ${m.kind} ${m.date} at ${m.post}.`, 'found');
+    let pre = null;
+    if (c.preselect && m.ref && st.wc && !st.wc.isDestroyed()) { try { pre = await bridge.slotSelect(st.wc, m.ref); } catch (e) { pre = { ok: false, error: e.message }; } }
+    st.preselected = pre;
+    const w = ctx.win();
+    if (w) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); w.flashFrame(true); w.setAlwaysOnTop(true); setTimeout(() => { if (!w.isDestroyed()) w.setAlwaysOnTop(false); }, 1500); }
+    ctx.activateTab(st.tabId);
+    if (c.desktop) { try { if (Notification.isSupported()) new Notification({ title: 'US visa slot found', body: slots.notifyText(m) }).show(); } catch { /* ignore */ } }
+    ctx.send('slots:found', { matches: st.matches, preselected: pre, sound: c.sound, note: m.kind === 'interview' ? slots.pairingNote(m.date) : '' });
+    st.webhook = await notifyRemote(c, m);
+    pub();
+  }
+
+  async function notifyRemote(c, m) {
+    const text = slots.notifyText(m);
+    try {
+      if (c.webhook.kind === 'webhook') {
+        const r = await fetch(c.webhook.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10000) });
+        return { ok: r.ok, kind: 'webhook', status: r.status };
+      }
+      if (c.webhook.kind === 'telegram') {
+        const token = ctx.store.getKey('telegram-bot');
+        if (!token || !c.webhook.chatId) return { ok: false, kind: 'telegram', error: 'Telegram bot token or chat id missing' };
+        const r = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: c.webhook.chatId, text }), signal: AbortSignal.timeout(10000) });
+        return { ok: r.ok, kind: 'telegram', status: r.status };
+      }
+    } catch (e) { return { ok: false, kind: c.webhook.kind, error: e.message }; }
+    return null;
+  }
+
+  return { start, stop, status, check };
+}
+
+module.exports = { createSlotMonitor };

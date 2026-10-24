@@ -1,4 +1,4 @@
-# Jiv Browser (v0.2.0)
+# Jiv Browser (v0.3.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,35 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.3 — US & Canada, slot finder, capture, Jiv Agent
+- **US & Canada home.** Wizards and field maps for:
+  - DS-160: page-by-page autofill, a reminder to note the Application ID, and a timeout warning. It never clicks Sign and Submit.
+  - ESTA (not for Indian passports).
+  - IRCC visitor visa, study and work permits, and Super Visa. It never submits or pays.
+  - VFS India biometrics preparation, checklists and letter templates.
+- **US visa slot finder (India).**
+  - It only reads the calendar page you opened and logged into yourself. It's **off by default**, with a Terms of Use warning: the scheduling site prohibits bots and limits logins, and the US Mission in India cancelled about 2,000 bot-made appointments in March 2025.
+  - Passive mode doesn't reload anything. Optional auto-refresh needs your acknowledgement and uses a 15-minute minimum interval, jitter, backoff and a daily cap.
+  - It stops on any captcha, "Access limitation" or account warning.
+  - On a match you get a notification and a sound, the window comes to the front, and the date is pre-selected. **You** click confirm.
+  - It never auto-books, never solves captchas, and uses no hidden APIs, multiple accounts or proxies. An optional webhook or Telegram alert (encrypted token) carries no personal data.
+- **Page capture & analysis.**
+  - Full-page capture with the live values, including iframes and shadow DOM, built up into a multi-page application record.
+  - AI analysis lists what's missing, what doesn't match and what needs checking.
+  - Exports: PDF, PNG, MHTML, HTML, JSON, CSV, DOCX and XLSX, saved to a folder you choose (files are mode 600, never uploaded).
+  - You can import a capture to re-fill a form.
+- **Jiv Agent.**
+  - A tool-calling agent with the animated Jiv mascot. Each step is shown live, and you can pause or stop it (Esc).
+  - A guard layer enforces:
+    - an allowlist, with look-alike sites blocked;
+    - no submit, pay, sign or book;
+    - no passwords, cards or OTPs;
+    - approval before each use of a sensitive value;
+    - redaction before anything goes to a cloud AI;
+    - injection detection.
+  - Also: an encrypted audit log and PIN auto-lock.
+- **Research docs:** `research/US_Canada_Research.docx` and `research/Agent_Research.docx`. The other documents are updated too.
 
 ## What's new in v0.2
 - **Chrome-like UI.** A light theme with:
@@ -63,10 +92,10 @@ npm run lint && npm test && npm run smoke   # smoke needs xvfb on Linux
 npm run dist:all
 ```
 This command builds:
-- `dist/Jiv-Browser-Portable-0.2.0.exe`
-- `dist/Jiv-Browser-0.2.0-win-x64.zip`
+- `dist/Jiv-Browser-Portable-0.3.0.exe`
+- `dist/Jiv-Browser-0.3.0-win-x64.zip`
 - `dist/win-unpacked/`
-- `dist/Jiv-Browser-Setup-0.2.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
+- `dist/Jiv-Browser-Setup-0.3.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
 
 The installer is built with native `makensis` (3.x) from `build/installer.nsi`. The icon and version info are stamped into the exe by `scripts/after-pack.js`.
 
@@ -83,3 +112,7 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - OCR accuracy depends on scan quality, so check the review screen.
 - Drag-and-drop works over the chat dock and UI, but not over the web page area.
 - Record/replay is recommended in the research doc but not implemented.
+- The DS-160, IRCC, ESTA and scheduling field maps and the calendar parser were tested only on local mock pages, not on the live sites. The live sites may differ.
+- Using the slot monitor's auto-refresh may still breach the scheduling site's Terms of Use. That's your decision; passive mode is the safer choice.
+- Auto-lock uses a PIN only. Windows Hello isn't implemented.
+- The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.

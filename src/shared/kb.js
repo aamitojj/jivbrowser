@@ -107,7 +107,9 @@ class KnowledgeBase {
 
   /** Tiny keyword retrieval over every KB row. Returns top-k text snippets. */
   search(query, k = 6) {
-    const terms = String(query || '').toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).filter((t) => t.length > 2);
+    const STOP = new Set(['what', 'which', 'the', 'and', 'for', 'need', 'needs', 'do', 'does', 'how', 'can', 'are', 'you', 'your', 'with', 'from', 'about', 'this', 'that', 'there', 'please', 'tell', 'me', 'get', 'have']);
+    const terms = String(query || '').toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).filter((t) => (t.length > 2 || ['us', 'uk', 'eu'].includes(t)) && !STOP.has(t));
+    const bigrams = terms.slice(1).map((t, i) => `${terms[i]} ${t}`);
     if (!terms.length) return [];
     const docs = [];
     for (const c of this.data.countries) docs.push({ kind: 'country', title: c.Country, text: `${c.Country} (${c.Region}): ${c['Main visa categories']}. e-Visa/ETA: ${c['e-Visa / ETA']}. Visa on arrival: ${c['Visa on arrival']}. Max stay: ${c['Typical max visitor stay']}. Fees: ${c['Fees (if stated)']}. Official: ${c['Official source URL']}. Last checked ${c['Last checked']}.` });
@@ -116,9 +118,15 @@ class KnowledgeBase {
       for (const f of g.fields) docs.push({ kind: 'form-field', title: `${g.key} form: ${f.Field}`, text: `${g.title} | ${f.Section} | ${f.Field}: ${f['What to enter']} ${f['Format / example']} ${f['Tips / common mistakes']}` });
       for (const s of g.sections) if (s.items.length) docs.push({ kind: 'guide', title: `${g.key}: ${s.heading}`, text: `${g.title} - ${s.heading}: ${s.items.join(' ')}` });
     }
+    try { // built-in US & Canada programmes (v0.3), from official sources
+      const usca = require('./usca');
+      for (const p of usca.PROGRAMS) docs.push({ kind: 'usca', title: `${p.country === 'United States' ? 'US United States' : p.country} - ${p.title}`, text: `${p.title}: ${typeof p.india === 'string' ? p.india : ''} Fee: ${p.fee || ''}. Steps: ${(p.steps || []).join(' ')} Official: ${p.url}`, url: p.url });
+      for (const [name, items] of Object.entries(usca.CHECKLISTS || {})) if (Array.isArray(items)) docs.push({ kind: 'usca', title: `Documents checklist - ${name}`, text: `${name} documents checklist: ${items.map((i) => (typeof i === 'string' ? i : i.text)).join('; ')}` });
+    } catch { /* optional */ }
     const scored = docs.map((d) => {
-      const title = d.title.toLowerCase(); const text = d.text.toLowerCase();
-      let s = 0; for (const t of terms) { if (title.includes(t)) s += 3; if (text.includes(t)) s += 1; }
+      const title = ` ${d.title.toLowerCase()} `; const text = ` ${d.text.toLowerCase()} `;
+      let s = 0; for (const t of terms) { const w = t.length <= 2 ? ` ${t} ` : t; if (title.includes(w)) s += 3; if (text.includes(w)) s += 1; }
+      for (const b of bigrams) { if (title.includes(b)) s += 4; else if (text.includes(b)) s += 2; }
       return { d, s };
     }).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
     return scored.slice(0, k).map((x) => ({ ...x.d, text: x.d.text.slice(0, 1200), score: x.s }));
