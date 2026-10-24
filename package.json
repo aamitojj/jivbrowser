@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "lint": "eslint src tests scripts",
-    "test": "node --test tests/unit/",
+    "test": "node --test tests/unit/*.test.js",
     "smoke": "node scripts/run-smoke.js",
     "build:kb": "python3 scripts/build_kb.py",
     "dist:win": "electron-builder --win --x64 --publish never",
