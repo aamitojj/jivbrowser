@@ -24,6 +24,7 @@ Jiv Browser is now a full everyday browser with the standard Chrome/Chromium fea
 - Agent profile data is off in Incognito by default; address autofill, the ad blocker and extensions are off by default.
 
 ### Fixed during this release
+- Smoke update-feed test no longer hard-codes 0.3.2; the fake "next" version is derived from package.json (patch + 1).
 - `jiv://` pages showed only their side menu: the shared helper script declared top-level names that each page declared again, which stopped the page script. The helper is now wrapped, and the smoke test fails on any `jiv://` script error.
 - The downloads bubble could open cropped to its title when it auto-opened while hidden; it now re-measures on a timer as well as on the next frame.
 - Dark/Incognito chat dock text was low-contrast.
