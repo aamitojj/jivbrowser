@@ -102,6 +102,87 @@ async function run(ctx) {
     const v3 = await evalPage('window.__readState()');
     step('UI flow did not submit', !v3.submitted);
     try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-chrome.png'), img.toPNG()); } catch { /* ignore */ }
+
+    // ================= v0.2: files, import, self-collection, updates, checklist, templates =================
+    const ff = path.join(fixtures, 'files');
+    const ing = async (n) => ctx.files.ingest({ name: n, bytes: new Uint8Array(fs.readFileSync(path.join(ff, n))) });
+    const pass = await ing('passport_specimen.png');
+    step('file: passport scan OCR + MRZ check digits valid', pass.docType === 'passport' && pass.mrzValid === true, { docType: pass.docType, mrzValid: pass.mrzValid, chars: pass.chars, warnings: pass.warnings });
+    const bank = await ing('bank_statement.pdf');
+    step('file: bank statement PDF text (pdf.js)', bank.docType === 'bank_statement' && bank.chars > 200, { docType: bank.docType, chars: bank.chars });
+    const itin = await ing('itinerary.pdf');
+    step('file: itinerary PDF classified', itin.docType === 'itinerary', { docType: itin.docType });
+    const aiJson = await ing('ai_details.json');
+    const docx = await ing('details.docx');
+    step('file: AI-made JSON + DOCX (mammoth) read', aiJson.chars > 50 && docx.chars > 50, { json: aiJson.docType, docx: docx.chars });
+    let exeRefused = false;
+    try { await ctx.files.ingest({ name: 'evil.exe', bytes: new Uint8Array(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(100)])) }); } catch { exeRefused = true; }
+    step('file: executables refused', exeRefused);
+
+    const before = JSON.stringify(ctx.store.getProfile());
+    const prop = await ctx.proposeImport({ fileIds: [pass.id, bank.id, itin.id, aiJson.id], useAI: true });
+    const pv = Object.fromEntries(prop.proposals.map((p) => [p.key, p.value]));
+    step('import: proposals from documents (MRZ passport no., bank, itinerary, AI JSON)', pv.passportNumber === 'L898902C3' && !!pv.bankName && pv.intendedArrivalDate === '2026-12-10' && pv.hotelName === 'The Strand Palace', { n: prop.proposals.length, aiUsed: prop.aiUsed, sample: { passportNumber: pv.passportNumber, bankName: pv.bankName, intendedArrivalDate: pv.intendedArrivalDate, hotelName: pv.hotelName, surname: pv.surname } });
+    step('import: nothing saved before review', JSON.stringify(ctx.store.getProfile()) === before);
+    const mr = ctx.mergeProfile({ hotelName: 'The Strand Palace', notAField: 'x' });
+    step('import: reviewed values merged into encrypted profile (unknown keys dropped)', mr.saved === 1 && ctx.store.getProfile().hotelName === 'The Strand Palace', mr);
+    const iv = ctx.interviewNext({});
+    step('self-collection: assistant asks for a missing field', !!(iv && (iv.key || iv.done)), iv && { key: iv.key, question: iv.question, remaining: iv.remaining });
+
+    const cs = await ctx.chatSend({ text: 'Summarise this statement', history: [], fileIds: [bank.id] });
+    step('chat: file content reaches the AI as untrusted data', /Mock AI\) I read 1 attached file/.test(cs.text || ''), (cs.text || '').slice(0, 200));
+
+    const ck = ctx.checklistGet({ country: 'United Kingdom' });
+    step('checklist: KB checklist evaluated against attached files', Array.isArray(ck.items) && ck.items.length >= 3 && ck.summary.done >= 1, ck.summary);
+
+    wc.reload(); await sleep(300); await waitLoad(wc); await sleep(800); // fresh, empty page 1 of the same portal
+    await ctx.scan();
+    const p2b = await ctx.plan({});
+    step('templates: second visit uses saved per-portal template', (p2b.templateUsed || 0) >= 10, { templateUsed: p2b.templateUsed, n: p2b.plan.length });
+
+    // ---- updates (local generic feed served by run-smoke.js; dummy installer, dev-key signature) ----
+    if (process.env.AIB_FEED_URL) {
+      const st = ctx.store.getSettings(); st.update = { provider: 'generic', url: process.env.AIB_FEED_URL, checkOnLaunch: false, requireSignature: true }; ctx.store.saveSettings(st);
+      const ua = await ctx.chatSend({ text: 'Is there an update for Jiv Browser?', history: [] });
+      step('update via AI: assistant proposes check_update action (no code changes)', (ua.actions || []).some((a) => a.type === 'check_update') && !(ua.actions || []).some((a) => /install|exec|run/.test(a.type)), ua.actions);
+      const chk = await ctx.updater.check({ silent: true });
+      step('update: feed check finds 0.2.1 with notes', chk.status === 'available' && chk.available && chk.available.version === '0.2.1', { status: chk.status, error: chk.error, available: chk.available && { version: chk.available.version, notes: chk.available.notes.slice(0, 80) } });
+      let dl;
+      try { dl = await ctx.updater.download(); } catch (e) { dl = { status: 'error', error: e.message }; }
+      const signed = process.env.AIB_FEED_SIGNED === '1';
+      step('update: download verified (sha512 + Ed25519)', signed ? dl.status === 'ready' && /Ed25519/.test(dl.downloaded && dl.downloaded.signature) : dl.status === 'error', { status: dl.status, error: dl.error, downloaded: dl.downloaded });
+      let inst; try { inst = await ctx.updater.installDownloaded(); } catch (e) { inst = { error: e.message }; }
+      step('update: install needs confirmation (declined in smoke, nothing run)', !inst.ok, inst);
+      const exe = path.join(process.env.AIB_FEED_DIR, 'Jiv-Browser-Setup-0.2.1.exe');
+      const vf = await ctx.updater.verifyFile({ filePath: exe });
+      step('update from file: signed package verified', signed ? vf.ok && !!vf.token : !vf.ok, { ok: vf.ok, method: vf.method, reasons: vf.reasons });
+      const bad = path.join(path.dirname(exe), 'tampered', 'Jiv-Browser-Setup-0.2.1.exe');
+      fs.mkdirSync(path.dirname(bad), { recursive: true });
+      const b = fs.readFileSync(exe); b[b.length - 1] ^= 1; fs.writeFileSync(bad, b);
+      fs.copyFileSync(exe + '.sig.json', bad + '.sig.json');
+      const vb = await ctx.updater.verifyFile({ filePath: bad });
+      step('update from file: tampered package refused', !vb.ok && !vb.token, { reasons: vb.reasons });
+      let fi; try { fi = await ctx.updater.installFile(vf.token || 'none'); } catch (e) { fi = { error: e.message }; }
+      step('update from file: install requires Windows + confirmation (nothing executed)', !fi.ok, fi);
+    } else step('update feed not provided by runner', false);
+
+    // ---- UI: import review + updates screens ----
+    await uiEval(`runImport(${JSON.stringify([pass.id, bank.id, itin.id])})`);
+    let irows = 0;
+    for (let i = 0; i < 30 && !irows; i++) { await sleep(250); irows = await uiEval("document.querySelector('#modal').hidden ? 0 : document.querySelectorAll('#modal-body table tr').length - 1"); }
+    step('UI: import review screen lists proposals before saving', irows >= 5, { rows: irows });
+    await sleep(400);
+    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-import-review.png'), img.toPNG()); } catch { /* ignore */ }
+    await uiEval("document.querySelector('#modal-close').click()");
+    await uiEval("document.querySelector('#btn-update').click()");
+    let ut = '';
+    for (let i = 0; i < 20 && !/0\.2\.1/.test(ut); i++) { await sleep(250); ut = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
+    step('UI: Updates screen shows available version', /0\.2\.1/.test(ut), ut.slice(0, 160));
+    await sleep(400);
+    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-updates.png'), img.toPNG()); } catch { /* ignore */ }
+    await uiEval("document.querySelector('#modal-close').click()");
+    const v4 = await evalPage('window.__readState()');
+    step('nothing submitted at the very end', !v4.submitted);
     report.pass = report.steps.every((x) => x.ok);
   } catch (e) {
     step('exception', false, String(e && e.stack || e));

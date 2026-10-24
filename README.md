@@ -1,93 +1,85 @@
-# Visa AI Browser (v0.1.0)
+# Jiv Browser (v0.2.0)
 
-An Electron browser for Windows with an AI chat dock that's always visible. It reads the current page, maps your locally stored applicant profile onto visa application forms, and fills them in for you to review. It works with any AI, local or paid. **It never submits, signs or pays: you do that yourself.**
+Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
-## Features
-- Tabbed browser with an address bar, back/forward/reload, and a badge showing whether the site is an official domain (official / unknown / known look-alike).
-- A chat dock fixed to the bottom of the window. It sees the current page, can answer from the bundled visa knowledge base, and can start a fill.
-- The agent loop works like this:
-  1. **Scan** the fields, including those in iframes and shadow DOM.
-  2. **Map** them to your profile, using heuristics plus the LLM's strict-JSON output.
-  3. **Validate** the mapping in code.
-  4. **Review** the proposed values in an editable table.
-  5. **Fill and highlight** the fields.
-  6. **Pause** so you can check them.
-  - Next/Continue buttons only after your explicit confirmation.
-  - Submit and pay buttons are refused in code.
-- Providers:
-  - Local: Ollama, LM Studio, Jan, GPT4All, llama.cpp, LocalAI, vLLM, KoboldCpp and text-generation-webui.
-  - Cloud: OpenAI, Anthropic, Gemini, Mistral, Groq, OpenRouter, xAI, DeepSeek, Together and Azure OpenAI.
-  - Custom: any OpenAI-compatible endpoint.
-  - Mock: offline, for trying the app without an AI.
-- Local AI auto-detection. It checks:
-  - Ports, on 127.0.0.1 only.
-  - Windows install paths.
-  - Running processes (`tasklist`).
-  - The Uninstall registry.
+- **Fills visa application forms for you to review.** It never submits, signs or pays; you do that yourself.
+- **Reads your documents.** It handles PDF, DOCX, images with OCR and passport MRZ, TXT, CSV, JSON and YAML.
+- **Builds your applicant profile.** It can import a details file written by any AI, or interview you. You review everything before it's saved.
+- **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
-  Then it lists each tool's models.
-- Your API keys and profile are encrypted on this PC with Electron safeStorage (Windows DPAPI). If the OS key store isn't available, it falls back to AES-256-GCM.
-- Privacy mode is on by default: cloud AIs receive field labels and profile key names, never your values.
-- The knowledge base is built from `/workspace/visa_research` and contains:
-  - 195 countries.
-  - 448 document rows.
-  - 10 form guides: US DS-160, UK, Canada IRCC, Australia ImmiAccount, Schengen, Japan eVISA, China COVA, India e-Visa, UAE and Thailand.
-  - Scam warnings.
-- Startup information gathering (opt-in):
-  - Detects local AI.
-  - With your consent, re-checks official visa pages at most once every 20 hours and reports what changed. If an AI is connected, it also summarises the changes.
+The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.2
+- **Chrome-like UI.** A light theme with:
+  - a tab strip
+  - a rounded omnibox with an official-domain badge
+  - subtle shadows and smooth animations
+  - a compact bottom chat dock that you can collapse and resize, but that's always present
+- **Updates.**
+  - **(a) From a feed.** Uses electron-updater with GitHub Releases or a generic HTTPS URL. It checks on launch and asks you before downloading or installing.
+  - **(b) From a file.** You pick an installer, and it's verified before it can run. Verification accepts:
+    - an Ed25519 `.sig.json` signature
+    - the SHA-512 listed in the feed
+    - a checksum you paste in
+  - **(c) Reinstall.** A per-user NSIS installer installs over the top and keeps `%APPDATA%\Jiv Browser`.
+  - **AI help.** The assistant can check for updates, read the release notes and show the buttons. It can't install anything by itself, change the app's code, or bypass verification.
+- **File analysis in chat.**
+  - Attach files or drag them onto the dock.
+  - Extraction runs in a sandboxed utility process, using pdf.js, mammoth, tesseract.js (offline English model) and parsers for CSV, JSON and YAML.
+  - File content goes to a cloud AI only after you click "Allow once".
+- **Import details from any AI.** The input can be any shape (JSON, YAML, CSV, TXT, DOCX or PDF). The import process:
+  1. normalises the details into the 9-group profile schema
+  2. optionally runs an AI clean-up, with its output checked against the schema
+  3. shows a review screen
+  4. saves the reviewed result, encrypted
+- **Self-collection.**
+  - Passport OCR with MRZ check-digit validation.
+  - Data from bank statements, previous visas and itineraries.
+  - "Let the assistant ask me" interviews you for missing fields.
+- **More capabilities.**
+  - Automatic rescan after a confirmed "Next".
+  - Per-portal templates that store mappings, not values.
+  - "Look at the page", which sends a screenshot to a vision model.
+  - Page translation.
+  - A document checklist built from the KB, with auto-ticks and passport-validity checks.
+  - Reminders and alerts.
+
+The research documents are in `research/` (Research.docx, Architecture.docx and User_Guide.docx). To regenerate them, run `npm run docs`.
+
+## Safety rules (enforced in code)
+- It never clicks submit, sign or pay, and it never fills passwords, card details, file uploads or captchas. It doesn't try to bypass captchas.
+- Web pages, files and release notes are all untrusted data. The AI can only propose whitelisted actions, and you have to click each one.
+- API keys and the profile are encrypted with safeStorage (DPAPI). Nothing is sent or published by the app or by the build scripts.
 
 ## Run from source
 ```
 npm install
 npm start
+npm run lint && npm test && npm run smoke   # smoke needs xvfb on Linux
 ```
 
-## Build for Windows
+## Build Windows artifacts
 ```
-npm run dist:win        # portable .exe + zip (works from Linux too)
-npm run dist:win:nsis   # NSIS installer (run on Windows, or on Linux with a working Wine)
+npm run dist:all
 ```
-The output goes to `dist/`.
+This command builds:
+- `dist/Jiv-Browser-Portable-0.2.0.exe`
+- `dist/Jiv-Browser-0.2.0-win-x64.zip`
+- `dist/win-unpacked/`
+- `dist/Jiv-Browser-Setup-0.2.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
 
-## Tests
-```
-npm run lint
-npm test                # unit tests (node:test)
-npm run smoke           # real Electron, headless (xvfb on Linux), mock provider, local fixture form
-npm run smoke:packaged  # same against dist/win-unpacked/resources/app.asar
-```
-The smoke run writes `dist/smoke/smoke-report.json` and screenshots.
+The installer is built with native `makensis` (3.x) from `build/installer.nsi`. The icon and version info are stamped into the exe by `scripts/after-pack.js`.
 
-## Layout
-- `src/main`: main process (window and tabs, IPC, store, bridge, refresh, smoke test).
-- `src/preload`: the page agent (`page-preload.js`) and the UI bridge (`ui-preload.js`).
-- `src/renderer`: the UI.
-- `src/shared`:
-  - providers (the pluggable LLM layer)
-  - detect
-  - matcher
-  - safety
-  - agent
-  - kb
-  - profileSchema
-- `kb/`: the generated knowledge base (`python3 scripts/build_kb.py`).
-- `research/`: Architecture.docx, Research.docx and User_Guide.docx (`python3 scripts/make_docs.py`).
-
-## Adding a provider type
-Add an adapter to `adapters` and to `modelListers` in `src/shared/providers.js`, then add a preset to `PRESETS`.
-
-## Safety rules (enforced in code)
-- The agent never clicks final submit, pay, sign or declare buttons, and needs your confirmation for every Next/Continue.
-- It never fills passwords, card data or file uploads, and never solves or bypasses captchas.
-- Page content is treated as untrusted data and is never followed as instructions.
-- It never acts in cross-origin frames.
-- Keys and the profile are never sent to the UI renderer or to web pages.
+## Update signing
+- Create a key with `node scripts/gen-update-key.js`. This writes the private key `keys/update_signing_ed25519.pem` (git-ignored; keep it offline) and adds the public key to `src/main/update-public-keys.json`.
+- The key in this build is a **development key**. Replace it before any real release.
+- To sign any installer, run `npm run sign:update -- <installer.exe>`.
+- Publish the installer, `latest.yml` and `.sig.json` to your feed yourself. Then set the feed in the app's **Updates** panel.
 
 ## Known limitations
-See `research/User_Guide.docx`. In short:
-- File uploads are manual.
-- Custom dropdowns and date pickers are best-effort.
-- Cross-origin iframes are skipped.
-- The build is unsigned, so SmartScreen will warn.
-- It hasn't been tested against live government portals.
+- The exe files aren't Authenticode-signed, so SmartScreen will warn.
+- The NSIS installer hasn't been run on real Windows yet.
+- Scanned PDFs with no text layer aren't OCR'd. Attach an image of the page instead.
+- OCR accuracy depends on scan quality, so check the review screen.
+- Drag-and-drop works over the chat dock and UI, but not over the web page area.
+- Record/replay is recommended in the research doc but not implemented.

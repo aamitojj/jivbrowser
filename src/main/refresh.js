@@ -38,7 +38,7 @@ async function runRefresh(o) {
     const r = { guide: u.guide, label: u.label, url: u.url, status: 'error' };
     try {
       const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), o.timeoutMs || 15000);
-      const res = await fetchImpl(u.url, { signal: ctrl.signal, headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) VisaAIBrowser/0.1 (update check)', accept: 'text/html,*/*' } });
+      const res = await fetchImpl(u.url, { signal: ctrl.signal, headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) JivBrowser/0.2 (knowledge refresh)', accept: 'text/html,*/*' } });
       clearTimeout(t);
       r.httpStatus = res.status;
       const text = htmlToText(await res.text()).slice(0, 60000);

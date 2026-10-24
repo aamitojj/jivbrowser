@@ -5,6 +5,9 @@
  *  - secrets.bin          : API keys, encrypted with Electron safeStorage (Windows DPAPI / macOS Keychain / libsecret)
  *  - profile.bin          : the user's applicant profile, encrypted the same way
  *  - research-cache.json  : snapshots of official pages for the launch-time update check
+ *  - reminders.bin        : deadlines / appointments (encrypted)
+ *  - checklist.bin        : document-checklist ticks (encrypted)
+ *  - templates.json       : per-portal field->profile-key mappings (no personal values)
  * If OS encryption is unavailable (e.g. headless Linux without a keyring) we fall back to
  * AES-256-GCM with a random key stored next to the data and flag it as "weak" in the UI.
  */
@@ -62,8 +65,9 @@ class Store {
     return {
       providers: [], activeProviderId: null, shareProfileWithCloud: false,
       startupResearch: { asked: false, enabled: false, lastRun: null, guides: [] },
-      startupDetect: true, autoScanOnNavigate: true, homepage: 'about:blank',
+      startupDetect: true, autoScanOnNavigate: true, homepage: 'about:blank', useTemplates: true, dockCollapsed: false,
       ...this.readJson('settings.json', {}),
+      update: { provider: 'none', owner: '', repo: '', url: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false, ...(this.readJson('settings.json', {}).update || {}) },
     };
   }
   saveSettings(s) { this.writeJson('settings.json', s); }
@@ -81,6 +85,28 @@ class Store {
   getProfile() { return this.readSecretJson('profile.bin', {}); }
   saveProfile(p) { this.writeSecretJson('profile.bin', p || {}); }
   deleteProfile() { try { fs.unlinkSync(this.p('profile.bin')); } catch { /* ignore */ } }
+
+  getReminders() { return this.readSecretJson('reminders.bin', []); }
+  saveReminders(r) { this.writeSecretJson('reminders.bin', r || []); }
+  getChecklistTicks() { return this.readSecretJson('checklist.bin', {}); }
+  saveChecklistTicks(t) { this.writeSecretJson('checklist.bin', t || {}); }
+  getTemplates() { return this.readJson('templates.json', {}); }
+  saveTemplates(t) { this.writeJson('templates.json', t || {}); }
 }
 
-module.exports = { Store };
+/** One-time copy of v0.1 data ("Visa AI Browser" folder) into the new "Jiv Browser" folder. Never deletes the old copy. */
+function migrateLegacy(newDir, oldDir) {
+  try {
+    if (!fs.existsSync(oldDir) || path.resolve(oldDir) === path.resolve(newDir)) return [];
+    fs.mkdirSync(newDir, { recursive: true });
+    if (['settings.json', 'secrets.bin', 'profile.bin'].some((f) => fs.existsSync(path.join(newDir, f)))) return [];
+    const copied = [];
+    for (const f of ['settings.json', 'secrets.bin', 'profile.bin', '.localkey', 'research-cache.json']) {
+      const src = path.join(oldDir, f);
+      if (fs.existsSync(src)) { fs.copyFileSync(src, path.join(newDir, f)); copied.push(f); }
+    }
+    return copied;
+  } catch { return []; }
+}
+
+module.exports = { Store, migrateLegacy };

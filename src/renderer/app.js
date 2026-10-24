@@ -1,6 +1,6 @@
 'use strict';
 /* global aib */
-// Browser chrome UI. Everything from pages/AI is inserted as text (never innerHTML).
+// Jiv Browser chrome UI. Everything from pages, files and the AI is inserted as text (never innerHTML).
 const $ = (s) => document.querySelector(s);
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -8,10 +8,11 @@ function el(tag, attrs = {}, ...kids) {
     if (v == null || v === false) continue;
     if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'text') e.textContent = v; else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
   return e;
 }
-const state = { tabs: [], history: [], settings: null, presets: [], lastPlan: null, busy: false };
+const state = { tabs: [], history: [], settings: null, presets: [], lastPlan: null, busy: false, attached: [], interview: null, fields: new Map(), update: null, alertsShown: new Set() };
+const cleanErr = (e) => String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 // ---------- rich text (safe) ----------
 function richText(text) {
@@ -22,7 +23,7 @@ function richText(text) {
   while ((m = re.exec(s))) {
     frag.append(s.slice(last, m.index));
     if (m[0].startsWith('**')) frag.append(el('b', { text: m[0].slice(2, -2) }));
-    else { const u = m[0].replace(/[.,;:]+$/, ''); frag.append(el('a', { href: '#', onclick: (e) => { e.preventDefault(); navigate(u); } , text: u })); frag.append(m[0].slice(u.length)); }
+    else { const u = m[0].replace(/[.,;:]+$/, ''); frag.append(el('a', { href: '#', onclick: (e) => { e.preventDefault(); navigate(u); }, text: u })); frag.append(m[0].slice(u.length)); }
     last = m.index + m[0].length;
   }
   frag.append(s.slice(last));
@@ -32,9 +33,11 @@ function addMsg(role, text, opts = {}) {
   const m = el('div', { class: `msg ${role}${opts.warn ? ' warn' : ''}` }, richText(text));
   if (opts.actions && opts.actions.length) m.append(el('div', { class: 'actions' }, opts.actions));
   $('#messages').append(m); $('#messages').scrollTop = 1e9;
+  if (role !== 'system' && $('#dock').classList.contains('collapsed') && opts.expand !== false) setCollapsed(false);
   return m;
 }
-const sys = (t, warn) => addMsg('system', t, { warn });
+const sys = (t, warn) => addMsg('system', t, { warn, expand: false });
+function typing() { const m = el('div', { class: 'msg assistant typing' }, el('span'), el('span'), el('span')); $('#messages').append(m); $('#messages').scrollTop = 1e9; return m; }
 
 // ---------- layout ----------
 function reportViewport() {
@@ -43,21 +46,33 @@ function reportViewport() {
 }
 new ResizeObserver(reportViewport).observe($('#viewport'));
 window.addEventListener('resize', reportViewport);
+$('#dock').addEventListener('transitionend', reportViewport);
+function setCollapsed(v) {
+  $('#dock').classList.toggle('collapsed', v);
+  $('#btn-collapse').title = v ? 'Expand chat' : 'Collapse chat';
+  setTimeout(reportViewport, 0); setTimeout(reportViewport, 300);
+  aib.invoke('settings:save', { dockCollapsed: v }).catch(() => {});
+}
 (() => {
   const dock = $('#dock'); let startY = 0; let startH = 0;
-  const mv = (e) => { dock.style.height = Math.max(120, Math.min(window.innerHeight - 160, startH + (startY - e.clientY))) + 'px'; reportViewport(); };
-  $('#resizer').addEventListener('mousedown', (e) => { startY = e.clientY; startH = dock.offsetHeight; document.addEventListener('mousemove', mv); document.addEventListener('mouseup', () => document.removeEventListener('mousemove', mv), { once: true }); });
-  $('#btn-collapse').onclick = () => { dock.classList.toggle('collapsed'); setTimeout(reportViewport, 0); };
+  const mv = (e) => { dock.style.transition = 'none'; dock.style.height = Math.max(140, Math.min(window.innerHeight - 180, startH + (startY - e.clientY))) + 'px'; reportViewport(); };
+  $('#resizer').addEventListener('mousedown', (e) => { if (dock.classList.contains('collapsed')) setCollapsed(false); startY = e.clientY; startH = dock.offsetHeight; document.addEventListener('mousemove', mv); document.addEventListener('mouseup', () => { dock.style.transition = ''; document.removeEventListener('mousemove', mv); }, { once: true }); });
+  $('#btn-collapse').onclick = () => setCollapsed(!dock.classList.contains('collapsed'));
+  $('#input').addEventListener('focus', () => { if (dock.classList.contains('collapsed') && $('#messages').children.length) setCollapsed(false); });
+  $('#input').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px'; });
 })();
 
 // ---------- tabs ----------
+function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function renderTabs(list) {
   state.tabs = list;
   const box = $('#tabs'); box.textContent = '';
   for (const t of list) {
-    box.append(el('div', { class: 'tab' + (t.active ? ' active' : ''), title: t.url, onclick: () => aib.invoke('tabs:activate', t.id) },
-      el('span', { class: 't', text: (t.loading ? '⟳ ' : '') + (t.title || t.url || 'New tab') }),
-      el('button', { class: 'x', title: 'Close', onclick: (e) => { e.stopPropagation(); aib.invoke('tabs:close', t.id); }, text: '✕' })));
+    const h = hostOf(t.url);
+    box.append(el('div', { class: 'tab' + (t.active ? ' active' : ''), role: 'tab', title: `${t.title || ''}\n${t.url}`, onclick: () => aib.invoke('tabs:activate', t.id), onauxclick: (e) => { if (e.button === 1) aib.invoke('tabs:close', t.id); } },
+      el('span', { class: 'fav' + (t.loading ? ' loading' : ''), text: t.loading ? '' : (h[0] || 'J').toUpperCase() }),
+      el('span', { class: 't', text: t.title && t.title !== t.url ? t.title : (h || 'New tab') }),
+      el('button', { class: 'x', title: 'Close tab', onclick: (e) => { e.stopPropagation(); aib.invoke('tabs:close', t.id); }, text: '✕' })));
   }
   const a = list.find((t) => t.active);
   if (a) {
@@ -65,36 +80,48 @@ function renderTabs(list) {
     $('#back').disabled = !a.canBack; $('#fwd').disabled = !a.canForward;
     const lvl = a.domain ? a.domain.level : 'none';
     const b = $('#badge'); b.className = 'badge ' + lvl; b.title = (a.domain && a.domain.message) || 'No domain information';
+    b.textContent = lvl === 'official' ? '🔒' : lvl === 'danger' ? '⛔' : lvl === 'warn' ? '⚠' : '●';
     $('#blank').style.display = a.url && a.url !== 'about:blank' ? 'none' : 'flex';
   }
 }
 function navigate(url) { aib.invoke('tabs:navigate', url); }
 $('#address').addEventListener('keydown', (e) => { if (e.key === 'Enter') { navigate(e.target.value); e.target.blur(); } });
+$('#address').addEventListener('focus', (e) => e.target.select());
+$('#ntp-search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim()) { navigate(e.target.value); e.target.value = ''; } });
 $('#back').onclick = () => aib.invoke('tabs:back');
 $('#fwd').onclick = () => aib.invoke('tabs:forward');
 $('#reload').onclick = () => aib.invoke('tabs:reload');
 $('#newtab').onclick = () => aib.invoke('tabs:new', 'about:blank');
 aib.on('tabs:update', renderTabs);
 
-// ---------- modal ----------
+// ---------- modal + menu ----------
 function openModal(title, body) {
   $('#modal-title').textContent = title; const b = $('#modal-body'); b.textContent = ''; b.append(body);
   $('#modal').hidden = false; aib.invoke('overlay:set', true);
 }
 function closeModal() { $('#modal').hidden = true; aib.invoke('overlay:set', false); refreshProviders(); }
 $('#modal-close').onclick = closeModal;
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); hideMenu(); } });
+function hideMenu() { if (!$('#menu').hidden) { $('#menu').hidden = true; aib.invoke('overlay:set', !$('#modal').hidden); } }
+$('#btn-menu').onclick = (e) => { e.stopPropagation(); const m = $('#menu'); m.hidden = !m.hidden; aib.invoke('overlay:set', !m.hidden || !$('#modal').hidden); };
+document.addEventListener('click', (e) => { if (!e.target.closest('.menuwrap')) hideMenu(); });
+const ROUTES = { import: () => importFromFile(), interview: () => startInterview(), checklist: () => openChecklist(), reminders: () => openReminders(), updates: () => openUpdates(), settings: () => openSettings(), portals: () => openPortals() };
+document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => { hideMenu(); ROUTES[b.dataset.m](); }; });
+document.querySelectorAll('#tiles button').forEach((b) => { b.onclick = () => ROUTES[b.dataset.t](); });
 
-// ---------- providers ----------
+// ---------- providers / settings ----------
 async function refreshProviders() {
   state.settings = await aib.invoke('settings:get');
   const sel = $('#provider-select'); sel.textContent = '';
-  sel.append(el('option', { value: '', text: 'No AI (built-in matching only)' }));
+  sel.append(el('option', { value: '', text: 'No AI (built-in only)' }));
   for (const p of state.settings.providers) sel.append(el('option', { value: p.id, selected: p.id === state.settings.activeProviderId, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
-  const act = state.settings.providers.find((p) => p.id === state.settings.activeProviderId);
-  $('#ai-status').textContent = act ? `AI: ${act.presetId && state.presets.find((x) => x.id === act.presetId)?.local ? 'local' : (act.type === 'mock' ? 'mock' : 'cloud')}` : 'AI: none';
+  const act = activeProv();
+  $('#ai-status').textContent = act ? `AI: ${isLocal(act) ? 'local' : 'cloud'}` : 'AI: none';
   $('#ai-status').classList.toggle('on', !!act);
 }
+function activeProv() { return state.settings && state.settings.providers.find((p) => p.id === state.settings.activeProviderId); }
+function isLocal(p) { return p.type === 'mock' || /^https?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(p.baseUrl || ''); }
 $('#provider-select').onchange = async (e) => { await aib.invoke('providers:setActive', e.target.value || null); refreshProviders(); };
 
 function providerForm(existing, prefill) {
@@ -132,8 +159,8 @@ function providerForm(existing, prefill) {
     azureRow,
     el('div', { class: 'row', style: 'margin-top:6px' }, el('label', {}, jsonMode, ' Ask for JSON output (if the API supports it)'), el('span', { class: 'grow' }), status, save));
 }
-const cleanErr = (e) => String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
+const check = (val, onchange) => el('input', { type: 'checkbox', checked: !!val, onchange: (e) => onchange(e.target.checked) });
 async function openSettings() {
   await refreshProviders();
   const s = state.settings;
@@ -148,30 +175,29 @@ async function openSettings() {
       el('button', { text: 'Edit', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(p)); } }),
       el('button', { class: 'danger', text: 'Remove', onclick: async () => { await aib.invoke('providers:delete', p.id); openSettings(); } })));
   }
-  const formBox = el('div');
-  const detBox = el('div');
-  const detBtn = el('button', { class: 'primary', text: '🔍 Detect AI on this PC', onclick: () => runDetect(detBox) });
-  const share = el('input', { type: 'checkbox', checked: s.shareProfileWithCloud, onchange: (e) => aib.invoke('settings:save', { shareProfileWithCloud: e.target.checked }) });
-  const research = el('input', { type: 'checkbox', checked: s.startupResearch.enabled, onchange: (e) => aib.invoke('settings:save', { startupResearch: { ...s.startupResearch, asked: true, enabled: e.target.checked } }) });
-  const detect = el('input', { type: 'checkbox', checked: s.startupDetect, onchange: (e) => aib.invoke('settings:save', { startupDetect: e.target.checked }) });
-  const autoscan = el('input', { type: 'checkbox', checked: s.autoScanOnNavigate, onchange: (e) => aib.invoke('settings:save', { autoScanOnNavigate: e.target.checked }) });
-  const kbStats = await aib.invoke('kb:stats');
+  const formBox = el('div'); const detBox = el('div');
+  const save = (o) => aib.invoke('settings:save', o);
+  const [kbStats, tplCount] = await Promise.all([aib.invoke('kb:stats'), aib.invoke('templates:count')]);
+  const tplNote = el('span', { class: 'note', text: `${tplCount} portal page(s) remembered` });
   openModal('Settings', el('div', {},
-    el('h3', { text: 'AI providers' }), el('div', { class: 'row' }, detBtn, el('button', { text: '+ Add provider', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(null)); } })),
+    el('h3', { text: 'AI providers' }), el('div', { class: 'row' }, el('button', { class: 'primary', text: '🔍 Detect AI on this PC', onclick: () => runDetect(detBox) }), el('button', { text: '+ Add provider', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(null)); } })),
     detBox, list, formBox,
     el('h3', { text: 'Privacy' }),
-    el('label', {}, share, ' Send my profile values (passport no., DOB, phone…) to CLOUD AI providers. Off = the AI only sees field labels and chooses profile keys; the app inserts the real values locally. Local AIs always get values.'),
+    el('label', {}, check(s.shareProfileWithCloud, (v) => save({ shareProfileWithCloud: v })), ' Send my profile values (passport no., DOB, phone…) to CLOUD AI providers. Off = the AI only sees field labels and chooses profile keys; the app inserts the real values locally. Local AIs always get values. Attached files are only sent to a cloud AI after you allow it each time.'),
+    el('h3', { text: 'Form filling' }),
+    el('div', {}, el('label', {}, check(s.useTemplates !== false, (v) => save({ useTemplates: v })), ' Remember which profile field goes where on each portal page (saved templates; no personal values stored)'), ' ', tplNote, ' ', el('button', { text: 'Forget templates', onclick: async () => { await aib.invoke('templates:clear'); tplNote.textContent = '0 portal pages remembered'; } })),
+    el('div', {}, el('label', {}, check(s.continueAfterNext !== false, (v) => save({ continueAfterNext: v })), ' After I confirm a "Next" click, scan the next page and show a new review (multi-step forms)')),
+    el('div', {}, el('label', {}, check(s.autoScanOnNavigate, (v) => save({ autoScanOnNavigate: v })), ' Tell me when a page with a form loads')),
     el('h3', { text: 'On launch' }),
-    el('div', {}, el('label', {}, detect, ' Detect local AI servers when the app opens')),
-    el('div', {}, el('label', {}, research, ' Check official visa pages for updates when the app opens (read-only, at most once a day)'), ' ', el('button', { text: 'Check now', onclick: () => { closeModal(); runResearch(); } })),
-    el('div', {}, el('label', {}, autoscan, ' Tell me when a page with a form loads')),
+    el('div', {}, el('label', {}, check(s.startupDetect, (v) => save({ startupDetect: v })), ' Detect local AI servers when the app opens')),
+    el('div', {}, el('label', {}, check(s.startupResearch.enabled, (v) => save({ startupResearch: { ...s.startupResearch, asked: true, enabled: v } })), ' Check official visa pages for changes when the app opens (read-only, at most once a day)'), ' ', el('button', { text: 'Check now', onclick: () => { closeModal(); runResearch(); } })),
+    el('div', {}, el('label', {}, check(s.update.checkOnLaunch, (v) => save({ update: { checkOnLaunch: v } })), ' Check for Jiv Browser updates when the app opens'), ' ', el('button', { text: 'Updates…', onclick: openUpdates })),
     el('h3', { text: 'About' }),
-    el('p', { class: 'note', text: `Version ${s.version} · Key/profile encryption: ${s.encryptionMode === 'os' ? 'Windows DPAPI / OS keychain (safeStorage)' : 'FALLBACK (OS encryption unavailable, key stored next to data: weaker)'} · Knowledge base: ${kbStats.countries} countries, ${kbStats.documents} document rows, ${kbStats.guides} form guides (built ${kbStats.builtAt})` }),
+    el('p', { class: 'note', text: `Jiv Browser ${s.version} · Key/profile encryption: ${s.encryptionMode === 'os' ? 'Windows DPAPI / OS keychain (safeStorage)' : 'FALLBACK (OS encryption unavailable, key stored next to data: weaker)'} · Knowledge base: ${kbStats.countries} countries, ${kbStats.documents} document rows, ${kbStats.guides} form guides (built ${kbStats.builtAt})` }),
   ));
 }
-$('#btn-settings').onclick = openSettings;
 
-async function runDetect(box, silent) {
+async function runDetect(box) {
   if (box) box.textContent = 'Scanning ports 11434, 1234, 1337, 4891, 8080, 8000, 5001, 5000 and installed programs…';
   const d = await aib.invoke('detect:run');
   if (box) { box.textContent = ''; box.append(detectView(d)); }
@@ -195,10 +221,17 @@ function detectView(d) {
 }
 
 // ---------- profile ----------
+async function loadSchema() {
+  const groups = await aib.invoke('profile:schema');
+  for (const g of groups) for (const [key, label, t] of g.fields) state.fields.set(key, { key, label, options: Array.isArray(t) ? t : null, type: t, group: g.title });
+  return groups;
+}
 async function openProfile() {
-  const [groups, profile] = await Promise.all([aib.invoke('profile:schema'), aib.invoke('profile:get')]);
+  const [groups, profile] = await Promise.all([loadSchema(), aib.invoke('profile:get')]);
   const inputs = {};
-  const body = el('div', {}, el('p', { class: 'note', text: 'Fill this once. It is stored encrypted on this PC only and used to fill forms. Dates: pick from the calendar. Enter names exactly as in your passport.' }));
+  const body = el('div', {},
+    el('div', { class: 'row' }, el('p', { class: 'note grow', text: 'Stored encrypted on this PC only and used to fill forms. Enter names exactly as in your passport.' }),
+      el('button', { text: '📥 Import from file…', onclick: importFromFile }), el('button', { text: '💬 Ask me what is missing', onclick: () => { closeModal(); startInterview(); } })));
   for (const g of groups) {
     const grid = el('div', { class: 'grid' });
     for (const [key, label, t] of g.fields) {
@@ -218,7 +251,7 @@ async function openProfile() {
 $('#btn-profile').onclick = openProfile;
 
 // ---------- portals ----------
-$('#btn-guides').onclick = async () => {
+async function openPortals() {
   const guides = await aib.invoke('kb:guides');
   const body = el('div', {}, el('p', { class: 'note', text: 'Official portals from the bundled research. Look-alike sites charge extra and may steal data.' }));
   for (const g of guides) {
@@ -226,15 +259,17 @@ $('#btn-guides').onclick = async () => {
       el('div', { class: 'row', style: 'margin-top:6px' }, g.sources.slice(0, 5).map((s) => el('button', { text: s.label.slice(0, 50), title: s.url, onclick: () => { closeModal(); navigate(s.url); } })))));
   }
   openModal('Official visa portals', body);
-};
+}
+$('#btn-guides').onclick = openPortals;
 
 // ---------- fill flow ----------
 async function startFill(instruction, mode) {
   if (state.busy) return; state.busy = true;
-  const thinking = sys(mode === 'quick' ? 'Matching fields with your profile…' : 'Reading the form and asking the AI to map fields…');
+  const thinking = sys(mode === 'quick' ? 'Matching fields with your profile…' : 'Reading the form and mapping fields…');
   try {
     const r = await aib.invoke('agent:plan', { instruction, mode });
     thinking.remove();
+    if ($('#dock').classList.contains('collapsed')) setCollapsed(false);
     showReview(r);
   } catch (e) { thinking.remove(); sys('Could not plan: ' + cleanErr(e) + (mode === 'quick' ? '' : ' · Falling back to built-in matching.'), true); if (mode !== 'quick') { state.busy = false; return startFill(instruction, 'quick'); } } finally { state.busy = false; }
 }
@@ -243,8 +278,7 @@ $('#btn-fill').onclick = () => startFill();
 function showReview(r) {
   state.lastPlan = r;
   const box = $('#review'); box.textContent = ''; box.hidden = false;
-  const head = el('div', { class: 'rev-bar' }, el('b', { text: `Review ${r.plan.length} proposed value(s)` }), el('span', { class: 'note', text: `${r.provider}${r.usedAI ? '' : ' (no AI used)'} · ${r.page.title || r.page.url}` }));
-  box.append(head);
+  box.append(el('div', { class: 'rev-bar' }, el('b', { text: `Review ${r.plan.length} proposed value(s)` }), el('span', { class: 'note', text: `${r.provider}${r.usedAI ? '' : ' (no AI used)'} · ${r.page.title || r.page.url}` })));
   for (const w of r.warnings || []) box.append(el('div', { class: 'warnbox', text: '⚠ ' + w }));
   if (r.page.hasCaptcha) box.append(el('div', { class: 'warnbox', text: '⚠ This page has a CAPTCHA. Solve it yourself; the assistant will not touch it.' }));
   if (r.notes) box.append(el('div', { class: 'note', text: '💡 ' + r.notes }));
@@ -263,22 +297,21 @@ function showReview(r) {
   box.append(tbl);
   if (r.questions && r.questions.length) box.append(el('div', { class: 'note' }, el('b', { text: 'The AI needs your input: ' }), r.questions.map((q) => q.question).join(' · ')));
   const unf = (r.unfilled || []).filter((u) => !u.blocked);
-  if (unf.length) box.append(el('div', { class: 'note', text: `Not filled (${unf.length}): ${unf.map((u) => u.label || u.fid).slice(0, 15).join(', ')}` }));
+  if (unf.length) box.append(el('div', { class: 'note' }, `Not filled (${unf.length}): ${unf.map((u) => u.label || u.fid).slice(0, 15).join(', ')} `, el('button', { text: 'Ask me for missing details', onclick: () => startInterview() })));
   const blocked = (r.unfilled || []).filter((u) => u.blocked);
   if (blocked.length) box.append(el('div', { class: 'note', text: `🔒 You must fill these yourself: ${blocked.map((u) => `${u.label || u.fid} (${u.blocked})`).join(', ')}` }));
-  const bar = el('div', { class: 'rev-bar' },
+  box.append(el('div', { class: 'rev-bar' },
     el('button', { class: 'primary', text: 'Fill selected', onclick: async () => {
       const items = rows.filter((x) => x.cb.checked).map((x) => ({ ...x.p, value: x.val.value, confidence: x.p.confidence }));
       const res = await aib.invoke('agent:fill', items);
       const ok = res.results.filter((x) => x.ok).length; const bad = res.results.filter((x) => !x.ok);
       box.hidden = true;
       const acts = r.page.navButtons.slice(0, 2).map((b) => el('button', { text: `Go: ${b.text}`, onclick: () => clickNav(b.bid) }));
-      addMsg('assistant', `Filled ${ok} field(s) (green = filled, amber = please double-check${bad.length ? ', red = failed' : ''}).${bad.length ? `\nCould not fill: ${bad.map((b) => b.fid + ' (' + b.error + ')').join(', ')}` : ''}${res.rejected.length ? `\nRejected by safety checks: ${res.rejected.map((x) => x.reason).join('; ')}` : ''}\n\nPlease review every value on the page.${r.page.finalButtons.length ? ` When you are sure, click "${r.page.finalButtons[0]}" yourself. I never submit or pay.` : ''}`, { actions: acts });
+      addMsg('assistant', `Filled ${ok} field(s) (green = filled, amber = please double-check${bad.length ? ', red = failed' : ''}).${bad.length ? `\nCould not fill: ${bad.map((b) => b.fid + ' (' + b.error + ')').join(', ')}` : ''}${res.rejected.length ? `\nRejected by safety checks: ${res.rejected.map((x) => x.reason).join('; ')}` : ''}\n\nPlease review every value on the page.${r.page.finalButtons.length ? ` When you are sure, click "${r.page.finalButtons[0]}" yourself. I never submit or pay.` : ' I never submit or pay.'}`, { actions: acts });
     } }),
     el('button', { text: 'Select all', onclick: () => rows.forEach((x) => { x.cb.checked = true; }) }),
     el('button', { text: 'Clear highlights', onclick: () => aib.invoke('agent:clear') }),
-    el('button', { text: 'Close', onclick: () => { box.hidden = true; } }));
-  box.append(bar);
+    el('button', { text: 'Close', onclick: () => { box.hidden = true; } })));
 }
 
 async function clickNav(bid) {
@@ -286,35 +319,330 @@ async function clickNav(bid) {
   if (r.needsConfirm) {
     if (!confirm(`Click "${r.text}" on the page?`)) return;
     const r2 = await aib.invoke('agent:click', { bid, confirmed: true });
-    if (!r2.ok) sys(r2.error || 'Click failed', true);
+    if (!r2.ok) return sys(r2.error || 'Click failed', true);
+    if (state.settings && state.settings.continueAfterNext !== false) {
+      sys('Moving to the next step. I will scan it and show a new review.');
+      setTimeout(() => startFill(), 1200);
+    }
   } else if (!r.ok) sys(r.error, true);
 }
 
+// ---------- attachments / file analysis ----------
+function renderAttachments() {
+  const box = $('#attachments'); box.textContent = '';
+  for (const a of state.attached) {
+    box.append(el('span', { class: 'chip' + (a.busy ? ' busy' : '') + (a.error ? ' err' : ''), title: a.error || (a.warnings || []).join(' ') || a.preview || '' },
+      el('span', { text: a.busy ? '⏳' : a.error ? '⚠' : a.kind === 'image' ? '🖼' : a.kind === 'pdf' ? '📕' : '📄' }),
+      el('span', { class: 'n', text: a.name }),
+      !a.busy && !a.error && el('span', { class: 'k', text: a.docType && a.docType !== 'details' ? a.docType.replace('_', ' ') : `${Math.round(a.chars / 100) / 10}k chars` }),
+      !a.busy && el('button', { title: 'Remove', text: '✕', onclick: () => { state.attached = state.attached.filter((x) => x !== a); if (a.id) aib.invoke('files:remove', a.id); renderAttachments(); renderQuick(); } })));
+  }
+  renderQuick();
+}
+async function ingestFile(file) {
+  const ph = { name: file.name, busy: true }; state.attached.push(ph); renderAttachments();
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const r = await aib.invoke('files:ingest', { name: file.name, bytes: buf });
+    Object.assign(ph, r, { busy: false });
+  } catch (e) { Object.assign(ph, { busy: false, error: cleanErr(e) }); sys(`Could not read ${file.name}: ${cleanErr(e)}`, true); }
+  renderAttachments();
+  return ph;
+}
+async function afterAttach(list) {
+  const ok = list.filter((x) => x.id);
+  if (!ok.length) return;
+  const pass = ok.filter((x) => x.docType === 'passport');
+  addMsg('assistant', `Read ${ok.length} file(s): ${ok.map((x) => `**${x.name}**${x.docType && x.docType !== 'details' ? ' (' + x.docType.replace('_', ' ') + ')' : ''}`).join(', ')}.${pass.some((p) => p.mrzValid) ? ' The passport MRZ was read and its check digits are valid.' : ''}${ok.some((x) => x.warnings && x.warnings.length) ? '\n⚠ ' + ok.flatMap((x) => x.warnings).join(' ') : ''}\nAsk me anything about them, or add the details to your profile.`, {
+    actions: [el('button', { class: 'primary', text: '📥 Add to my profile (review first)', onclick: () => runImport(ok.map((x) => x.id)) }), el('button', { text: 'Summarise', onclick: () => sendChat('Summarise the attached file(s) and list the key facts.') }), el('button', { text: 'Check my documents', onclick: openChecklist })],
+  });
+}
+$('#attach').onclick = async () => {
+  const before = state.attached.length;
+  const r = await aib.invoke('files:pick');
+  for (const x of r) state.attached.push(x.error ? { name: x.name, error: x.error } : x);
+  renderAttachments();
+  if (state.attached.length > before) afterAttach(r);
+};
+(() => {
+  let depth = 0;
+  const dz = $('#dropzone');
+  document.addEventListener('dragenter', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { depth++; dz.hidden = false; if ($('#dock').classList.contains('collapsed')) setCollapsed(false); } });
+  document.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) dz.hidden = true; });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', async (e) => {
+    e.preventDefault(); depth = 0; dz.hidden = true;
+    const fl = [...(e.dataTransfer && e.dataTransfer.files || [])].slice(0, 10);
+    const out = []; for (const f of fl) out.push(await ingestFile(f));
+    afterAttach(out);
+  });
+})();
+
+// ---------- import review (files -> profile) ----------
+async function importFromFile() {
+  const r = await aib.invoke('files:pick');
+  const ok = r.filter((x) => x.id);
+  for (const x of r) state.attached.push(x.error ? { name: x.name, error: x.error } : x);
+  renderAttachments();
+  if (ok.length) runImport(ok.map((x) => x.id));
+}
+async function runImport(fileIds) {
+  if (!fileIds.length) return sys('Attach a file first (📎).', true);
+  const t = sys('Reading your details and matching them to the profile…');
+  try {
+    const r = await aib.invoke('import:propose', { fileIds, useAI: true });
+    t.remove();
+    showProposalReview(r.proposals, { title: 'Review imported details', notes: r.notes, aiUsed: r.aiUsed, files: r.files, missing: r.missing });
+  } catch (e) { t.remove(); sys('Import failed: ' + cleanErr(e), true); }
+}
+function showProposalReview(proposals, { title, notes = [], aiUsed, files = [], missing = [] }) {
+  const rows = [];
+  const body = el('div', {},
+    el('p', { class: 'note', text: `${proposals.length} value(s) found${files.length ? ' in ' + files.map((f) => f.name).join(', ') : ''}. ${aiUsed ? 'AI clean-up was used; ' : ''}Nothing is saved until you click Save. Ticked rows replace the current value.` }),
+    notes.map((n) => el('div', { class: 'warnbox', text: n })));
+  if (!proposals.length) body.append(el('div', { class: 'warnbox', text: 'No profile values were recognised. Try a clearer scan, a different file or let the assistant ask you.' }));
+  const tbl = el('table', {}, el('tr', {}, el('th', { text: '✓' }), el('th', { text: 'Field' }), el('th', { text: 'New value' }), el('th', { text: 'Current' }), el('th', { text: 'Conf.' }), el('th', { text: 'Source' })));
+  for (const p of proposals) {
+    const cb = el('input', { type: 'checkbox', checked: !p.same && (p.confidence >= 0.6) });
+    const val = p.options ? el('select', {}, p.options.map((o) => el('option', { value: o, selected: o === p.value, text: o })), p.options.includes(p.value) ? null : el('option', { value: p.value, selected: true, text: p.value })) : el('input', { type: 'text', value: p.value });
+    const c = p.confidence; const cl = c >= 0.8 ? 'hi' : c >= 0.6 ? 'mid' : 'lo';
+    tbl.append(el('tr', { class: p.same ? 'same' : '' }, el('td', {}, cb), el('td', {}, el('div', { text: p.label }), el('div', { class: 'note', text: p.group + (p.sensitive ? ' · 🔒 sensitive' : '') })), el('td', {}, val, p.alternatives && p.alternatives.length ? el('div', { class: 'note', text: 'also seen: ' + p.alternatives.slice(0, 3).join(' | ') }) : null, p.note ? el('div', { class: 'note', text: p.note }) : null),
+      el('td', { class: 'note', text: p.current || '—' }), el('td', {}, el('span', { class: 'conf ' + cl, text: Math.round(c * 100) + '%' })), el('td', { class: 'note', text: p.source })));
+    rows.push({ p, cb, val });
+  }
+  body.append(tbl);
+  if (missing.length) body.append(el('div', { class: 'note', style: 'margin-top:8px', text: `Still missing after this import: ${missing.map((k) => (state.fields.get(k) || { label: k }).label).join(', ')}` }));
+  const status = el('span', { class: 'note' });
+  body.append(el('div', { class: 'row', style: 'margin-top:12px' },
+    el('button', { class: 'primary', text: 'Save selected to my profile', onclick: async () => {
+      const values = {}; for (const x of rows) if (x.cb.checked && x.val.value.trim()) values[x.p.key] = x.val.value.trim();
+      const r = await aib.invoke('profile:merge', values);
+      closeModal();
+      addMsg('assistant', `Saved ${r.saved} value(s) to your profile (encrypted on this PC).${missing.length ? ` ${missing.length} important field(s) are still empty.` : ''}`, { actions: missing.length ? [el('button', { class: 'primary', text: '💬 Ask me for the missing ones', onclick: () => startInterview() })] : [] });
+    } }),
+    el('button', { text: 'Select all', onclick: () => rows.forEach((x) => { x.cb.checked = true; }) }),
+    el('button', { text: 'Select none', onclick: () => rows.forEach((x) => { x.cb.checked = false; }) }),
+    el('button', { text: 'Cancel', onclick: closeModal }), status));
+  openModal(title, body);
+}
+
+// ---------- interview: the assistant asks for missing fields ----------
+async function startInterview() {
+  if (!state.fields.size) await loadSchema();
+  state.interview = { collected: [], skip: [] };
+  addMsg('assistant', 'I will ask for the details your profile is missing, one at a time. Answer in the box below, or press Skip. Nothing is saved until you review it.');
+  askNext();
+}
+async function askNext() {
+  const iv = state.interview; if (!iv) return;
+  const q = await aib.invoke('interview:next', { skip: [...iv.skip, ...iv.collected.map((c) => c.key)] });
+  if (q.done || iv.collected.length >= 40) return finishInterview();
+  iv.current = q;
+  const acts = [];
+  if (q.options) for (const o of q.options.slice(0, 8)) acts.push(el('button', { text: o, onclick: () => answerInterview(o) }));
+  acts.push(el('button', { text: 'Skip', onclick: () => { iv.skip.push(q.key); askNext(); } }));
+  acts.push(el('button', { class: 'primary', text: `Review & save (${iv.collected.length})`, onclick: finishInterview }));
+  addMsg('assistant', `${q.question}  (${q.remaining} left)`, { actions: acts });
+  $('#input').placeholder = `Answer: ${q.label}`; $('#input').focus();
+}
+async function answerInterview(text) {
+  const iv = state.interview; const q = iv.current; if (!q) return;
+  addMsg('user', text);
+  const r = await aib.invoke('interview:answer', { key: q.key, text });
+  if (!r.ok) { sys(r.error, true); return; }
+  iv.collected.push({ key: q.key, value: r.value, label: q.label, group: q.group, options: q.options, source: 'You (chat)', confidence: 1, note: r.note, current: '' });
+  iv.current = null; askNext();
+}
+function finishInterview() {
+  const iv = state.interview; state.interview = null; $('#input').placeholder = 'Ask Jiv about this page or your files… (Enter to send)';
+  if (!iv || !iv.collected.length) return addMsg('assistant', 'Okay, stopped. Nothing was changed.');
+  showProposalReview(iv.collected, { title: 'Review your answers' });
+}
+
+// ---------- updates ----------
+function updateLine(u) {
+  if (!u) return '';
+  const s = { idle: 'Not checked yet', checking: 'Checking…', 'up-to-date': 'You have the latest version', available: `Version ${u.available && u.available.version} is available`, downloading: `Downloading… ${u.percent || 0}%`, ready: 'Downloaded and verified: ready to install', error: 'Error: ' + (u.error || '') }[u.status] || u.status;
+  return s;
+}
+aib.on('update:status', (u) => {
+  const prev = state.update; state.update = u;
+  $('#update-dot').hidden = !(u.status === 'available' || u.status === 'ready');
+  if (u.status === 'available' && (!prev || prev.status !== 'available')) addMsg('assistant', `Jiv Browser ${u.available.version} is available (you have ${u.currentVersion}). I can show the release notes; nothing is installed without your confirmation.`, { expand: false, actions: [el('button', { class: 'primary', text: 'Review update', onclick: openUpdates })] });
+  if (!$('#modal').hidden && $('#upd-status')) renderUpdateStatus();
+});
+function renderUpdateStatus() {
+  const u = state.update; const box = $('#upd-status'); if (!box || !u) return;
+  box.textContent = '';
+  box.append(el('div', { class: 'row' }, el('b', { text: `Installed: ${u.currentVersion}` }), el('span', { class: 'note', text: u.feed ? `Feed: ${u.feed.provider === 'github' ? 'GitHub ' + u.feed.owner + '/' + u.feed.repo : u.feed.url}` : 'No feed configured' }), el('span', { class: 'grow' }), el('span', { class: u.status === 'error' ? 'bad' : u.status === 'ready' || u.status === 'up-to-date' ? 'ok' : '', text: updateLine(u) })));
+  if (u.status === 'downloading') box.append(el('div', { class: 'progress', style: 'margin-top:6px' }, el('div', { style: `width:${u.percent || 0}%` })));
+  if (u.available) box.append(el('div', { class: 'card' }, el('b', { text: `${u.available.releaseName || 'Version ' + u.available.version}${u.available.releaseDate ? ' · ' + String(u.available.releaseDate).slice(0, 10) : ''}` }), el('div', { class: 'note', style: 'white-space:pre-wrap', text: u.available.notes || '(no release notes)' })));
+  const btns = el('div', { class: 'row', style: 'margin-top:6px' },
+    el('button', { text: 'Check for updates', disabled: !u.feed || u.status === 'checking' || u.status === 'downloading', onclick: () => aib.invoke('update:check').catch((e) => sys(cleanErr(e), true)) }),
+    u.status === 'available' && el('button', { class: 'primary', text: 'Download & verify', onclick: () => aib.invoke('update:download').catch((e) => sys(cleanErr(e), true)) }),
+    u.status === 'ready' && el('button', { class: 'primary', text: 'Install and restart…', onclick: async () => { const r = await aib.invoke('update:install'); if (r.cancelled) sys('Update not installed.'); } }),
+    !u.signingKeys && el('span', { class: 'bad note', text: 'No release signing key is embedded in this build.' }));
+  box.append(btns);
+  if (u.downloaded) box.append(el('div', { class: 'note mono', text: `SHA-256 ${u.downloaded.sha256} · ${u.downloaded.signature}` }));
+}
+async function openUpdates() {
+  state.update = await aib.invoke('update:status');
+  await refreshProviders();
+  const c = state.update.config;
+  const prov = el('select', {}, [['none', 'Not configured'], ['github', 'GitHub Releases'], ['generic', 'Generic HTTPS URL']].map(([v, t]) => el('option', { value: v, selected: c.provider === v, text: t })));
+  const owner = el('input', { value: c.owner, placeholder: 'owner' }); const repo = el('input', { value: c.repo, placeholder: 'repository' });
+  const url = el('input', { value: c.url, placeholder: 'https://updates.example.com/jiv/', class: 'grow' });
+  const reqSig = el('input', { type: 'checkbox', checked: c.requireSignature !== false });
+  const onLaunch = el('input', { type: 'checkbox', checked: c.checkOnLaunch !== false });
+  const ghRow = el('div', { class: 'row' }, 'Owner', owner, 'Repo', repo); const urlRow = el('div', { class: 'row' }, 'Feed URL', url);
+  const sync = () => { ghRow.style.display = prov.value === 'github' ? '' : 'none'; urlRow.style.display = prov.value === 'generic' ? '' : 'none'; };
+  prov.onchange = sync; sync();
+  const saved = el('span', { class: 'note' });
+  const sum = el('input', { placeholder: 'Optional: SHA-256 or SHA-512 from the official release page', class: 'grow mono' });
+  const vres = el('div');
+  openModal('Update Jiv Browser', el('div', {},
+    el('div', { id: 'upd-status', class: 'card' }),
+    el('h3', { text: '1 · Automatic update (from the update feed)' }),
+    el('p', { class: 'note', text: 'Jiv Browser checks the feed, shows you the release notes, downloads only when you click, verifies the SHA-512 and the Jiv release signature, and asks before installing. Your profile and settings are kept.' }),
+    el('div', { class: 'card' }, el('div', { class: 'row' }, 'Source', prov), ghRow, urlRow,
+      el('div', {}, el('label', {}, onLaunch, ' Check when Jiv Browser starts')),
+      el('div', {}, el('label', {}, reqSig, ' Require a valid Jiv release signature (recommended)')),
+      el('div', { class: 'row' }, el('button', { class: 'primary', text: 'Save feed', onclick: async () => { await aib.invoke('settings:save', { update: { provider: prov.value, owner: owner.value, repo: repo.value, url: url.value, requireSignature: reqSig.checked, checkOnLaunch: onLaunch.checked } }); state.update = await aib.invoke('update:status'); renderUpdateStatus(); saved.textContent = state.update.feed ? 'Saved.' : 'Saved, but the feed is incomplete (GitHub owner/repo or an https:// URL).'; } }), saved)),
+    el('h3', { text: '2 · Install update from a file' }),
+    el('p', { class: 'note', text: 'Pick a Jiv Browser installer (.exe) you downloaded. It is installed only if it is verified: a matching .sig.json signature file next to it, the SHA-512 listed in the official update feed, or a checksum you paste from the official release page. Older versions are refused.' }),
+    el('div', { class: 'card' }, el('div', { class: 'row' }, sum, el('button', { class: 'primary', text: 'Choose installer & verify…', onclick: async () => {
+      vres.textContent = 'Verifying…';
+      try { const r = await aib.invoke('update:verifyFile', { checksum: sum.value.trim() || undefined }); renderVerify(vres, r); } catch (e) { vres.textContent = ''; vres.append(el('div', { class: 'badbox', text: cleanErr(e) })); }
+    } })), vres),
+    el('h3', { text: '3 · Reinstall (download and run the installer)' }),
+    el('p', { class: 'note', text: 'You can always download "Jiv-Browser-Setup-<version>.exe" from the official release page and run it. It installs over the existing copy and keeps your data in %APPDATA%\\Jiv Browser (profile, keys, settings). Close Jiv Browser first.' }),
+    el('h3', { text: 'Ask the assistant' }),
+    el('p', { class: 'note', text: 'Type "check for updates" or "what is new?" in the chat. The assistant can check the feed and explain the release notes, but only you can start an install, and the app itself verifies every package.' }),
+  ));
+  renderUpdateStatus();
+}
+function renderVerify(box, r) {
+  box.textContent = '';
+  if (r.cancelled) return;
+  box.append(el('div', { class: r.ok ? 'okbox' : 'badbox', text: r.ok ? `✔ Verified ${r.file} (version ${r.version || '?'}) by ${r.method === 'ed25519' ? 'Jiv release signature' : r.method === 'feed' ? 'the update feed SHA-512' : 'your checksum'}.` : `✖ Not verified: ${r.file}. It will not be installed.` }));
+  for (const x of r.reasons || []) box.append(el('div', { class: 'note bad', text: '• ' + x }));
+  for (const x of r.warnings || []) box.append(el('div', { class: 'note', text: '⚠ ' + x }));
+  box.append(el('div', { class: 'note mono', text: `SHA-256 ${r.sha256}` }));
+  if (r.ok && r.token) box.append(el('button', { class: 'primary', text: 'Install this update…', onclick: async () => { try { const x = await aib.invoke('update:installFile', r.token); if (x.cancelled) sys('Update not installed.'); } catch (e) { sys(cleanErr(e), true); } } }));
+}
+$('#btn-update').onclick = openUpdates;
+
+// ---------- checklist ----------
+async function openChecklist(opts = {}) {
+  const r = await aib.invoke('checklist:get', opts);
+  const countrySel = el('select', {}, el('option', { value: '', text: 'Choose destination…' }), r.countries.map((c) => el('option', { value: c, selected: c === r.country, text: c })));
+  countrySel.onchange = () => openChecklist({ country: countrySel.value });
+  const body = el('div', {}, el('div', { class: 'row' }, 'Destination', countrySel,
+    r.categories && el('select', { onchange: (e) => openChecklist({ country: r.country, category: e.target.value }) }, r.categories.map((c) => el('option', { value: c, selected: c === r.category, text: c }))),
+    el('span', { class: 'grow' }), el('button', { text: '📎 Attach documents', onclick: () => { closeModal(); $('#attach').click(); } })));
+  if (r.needCountry) body.append(el('p', { class: 'note', text: 'Pick a destination (or set it in your profile).' }));
+  if (r.error) body.append(el('div', { class: 'warnbox', text: r.error }));
+  if (r.items) {
+    body.append(el('div', { class: 'row', style: 'margin:10px 0' }, el('b', { text: `${r.summary.done} of ${r.summary.required} required documents covered` }), el('div', { class: 'progress grow' }, el('div', { style: `width:${r.summary.required ? Math.round(100 * r.summary.done / r.summary.required) : 0}%` }))));
+    for (const c of r.checks) body.append(el('div', { class: c.level === 'ok' ? 'okbox' : c.level === 'danger' ? 'badbox' : 'warnbox', text: c.text }));
+    for (const it of r.items) {
+      const cb = el('input', { type: 'checkbox', checked: it.status === 'done', title: 'I have this', onchange: async (e) => { await aib.invoke('checklist:tick', { country: r.country, category: r.category, id: it.id, value: e.target.checked }); openChecklist({ country: r.country, category: r.category }); } });
+      body.append(el('div', { class: 'cl-item' }, el('span', { class: 'st ' + it.status, text: it.status === 'missing' ? '○' : '✓' }),
+        el('div', { class: 'grow' }, el('div', { text: it.text + (it.conditional ? ' (if applicable)' : '') }), it.matchedFiles.length ? el('div', { class: 'note ok', text: 'Found in: ' + it.matchedFiles.join(', ') }) : null), el('label', { class: 'note' }, cb, ' I have it')));
+    }
+    if (r.photo) body.append(el('p', { class: 'note', text: '📷 Photo: ' + r.photo }));
+    body.append(el('p', { class: 'note' }, `Source: ${r.sourceType || 'research'} (checked ${r.lastChecked || '?'}). The official checklist always wins: `, el('a', { href: '#', text: r.source, onclick: (e) => { e.preventDefault(); closeModal(); navigate(r.source); } })));
+  }
+  openModal('Document checklist', body);
+}
+$('#btn-checklist').onclick = () => openChecklist();
+
+// ---------- reminders ----------
+async function openReminders() {
+  const list = await aib.invoke('reminders:list');
+  const alerts = await aib.invoke('alerts:get');
+  const title = el('input', { placeholder: 'e.g. Biometrics appointment', class: 'grow' }); const date = el('input', { type: 'date' }); const note = el('input', { placeholder: 'note (optional)' });
+  const body = el('div', {}, alerts.map((a) => el('div', { class: a.level === 'danger' ? 'badbox' : a.level === 'warn' ? 'warnbox' : 'okbox', text: a.text })),
+    el('div', { class: 'row card' }, title, date, note, el('button', { class: 'primary', text: 'Add reminder', onclick: async () => { try { await aib.invoke('reminders:add', { title: title.value, date: date.value, note: note.value }); openReminders(); } catch (e) { sys(cleanErr(e), true); } } })));
+  if (!list.length) body.append(el('p', { class: 'note', text: 'No reminders yet. You can also type "remind me to book biometrics on 2026-11-05" in the chat.' }));
+  for (const r of list.sort((a, b) => a.date.localeCompare(b.date))) {
+    body.append(el('div', { class: 'cl-item' }, el('input', { type: 'checkbox', checked: r.done, onchange: async () => { await aib.invoke('reminders:toggle', r.id); openReminders(); } }),
+      el('div', { class: 'grow', style: r.done ? 'text-decoration:line-through;opacity:.6' : '' }, el('b', { text: r.date.replace('T', ' ') }), ' ', r.title, r.note ? el('div', { class: 'note', text: r.note }) : null),
+      el('button', { class: 'danger', text: 'Delete', onclick: async () => { await aib.invoke('reminders:remove', r.id); openReminders(); } })));
+  }
+  body.append(el('p', { class: 'note', text: 'Reminders are stored encrypted on this PC. Windows notifications appear while Jiv Browser is running.' }));
+  openModal('Reminders', body);
+}
+aib.on('alerts', (alerts) => {
+  for (const a of alerts) { if (state.alertsShown.has(a.id)) continue; state.alertsShown.add(a.id); sys('⏰ ' + a.text, a.level !== 'info'); }
+});
+
 // ---------- chat ----------
-async function sendChat(text) {
+function actionButtons(actions, text) {
+  return (actions || []).map((a) => {
+    if (a.type === 'fill_form') return el('button', { class: 'primary', text: '✨ Fill this form', onclick: () => startFill(text) });
+    if (a.type === 'scan') return el('button', { text: 'Scan page', onclick: () => startFill(text) });
+    if (a.type === 'navigate') return el('button', { text: `Open ${a.url.slice(0, 60)}`, onclick: () => navigate(a.url) });
+    if (a.type === 'click') return el('button', { text: `Click button ${a.bid}`, onclick: () => clickNav(a.bid) });
+    if (a.type === 'import_files') return el('button', { class: 'primary', text: '📥 Add file details to my profile', onclick: () => runImport(state.attached.filter((x) => x.id).map((x) => x.id)) });
+    if (a.type === 'ask_missing') return el('button', { text: '💬 Ask me for missing details', onclick: () => startInterview() });
+    if (a.type === 'open_checklist') return el('button', { text: '☑ Open checklist', onclick: () => openChecklist() });
+    if (a.type === 'add_reminder') return el('button', { text: `⏰ Add reminder: ${a.title} (${a.date})`, onclick: async (e) => { try { await aib.invoke('reminders:add', { title: a.title, date: a.date }); e.target.disabled = true; e.target.textContent = '✔ Reminder added'; } catch (err) { sys(cleanErr(err), true); } } });
+    if (a.type === 'check_update') return el('button', { class: 'primary', text: '⇧ Check for updates', onclick: () => aiCheckUpdate() });
+    if (a.type === 'open_updates') return el('button', { text: 'Open Updates', onclick: openUpdates });
+    return null;
+  }).filter(Boolean);
+}
+async function aiCheckUpdate() {
+  const t = typing();
+  try {
+    const u = await aib.invoke('update:check');
+    t.remove();
+    if (u.status === 'available') addMsg('assistant', `Version ${u.available.version} is available (you have ${u.currentVersion}).\n\nRelease notes:\n${u.available.notes || '(none)'}\n\nI recommend updating if the notes include fixes you need. Download and install happen in the Updates panel, with verification and your confirmation.`, { actions: [el('button', { class: 'primary', text: 'Review & update', onclick: openUpdates })] });
+    else addMsg('assistant', u.status === 'up-to-date' ? `You are on the latest version (${u.currentVersion}).` : `Could not check: ${u.error || u.status}.`, { actions: [el('button', { text: 'Open Updates', onclick: openUpdates })] });
+  } catch (e) { t.remove(); addMsg('assistant', `I could not check for updates: ${cleanErr(e)}`, { actions: [el('button', { text: 'Set up updates', onclick: openUpdates })] }); }
+}
+async function sendChat(text, opts = {}) {
   text = String(text || '').trim(); if (!text) return;
   if (text === '__fill') return startFill();
-  addMsg('user', text); state.history.push({ role: 'user', content: text });
-  $('#input').value = '';
-  const wait = addMsg('assistant', '…');
+  if (state.interview && state.interview.current && !opts.force) { $('#input').value = ''; return answerInterview(text); }
+  if (!opts.resend) { addMsg('user', text); state.history.push({ role: 'user', content: text }); }
+  $('#input').value = ''; $('#input').style.height = '';
+  const wait = typing();
+  const fileIds = state.attached.filter((x) => x.id).map((x) => x.id);
   try {
-    const r = await aib.invoke('chat:send', { text, history: state.history.slice(0, -1) });
+    const r = await aib.invoke('chat:send', { text, history: state.history.slice(0, -1), fileIds, allowCloudFiles: !!opts.allowCloud, screenshot: !!opts.screenshot, translateTo: opts.translateTo || null });
     wait.remove();
-    const acts = (r.actions || []).map((a) => {
-      if (a.type === 'fill_form') return el('button', { class: 'primary', text: '✨ Fill this form', onclick: () => startFill(text) });
-      if (a.type === 'scan') return el('button', { text: 'Scan page', onclick: () => startFill(text) });
-      if (a.type === 'navigate') return el('button', { text: `Open ${a.url.slice(0, 60)}`, onclick: () => navigate(a.url) });
-      if (a.type === 'click') return el('button', { text: `Click button ${a.bid}`, onclick: () => clickNav(a.bid) });
-      return null;
-    }).filter(Boolean);
-    addMsg('assistant', r.text || '(empty reply)', { actions: acts });
+    if (r.needsCloudConsent) {
+      return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => { e.target.parentElement.remove(); sendChat(text, { ...opts, allowCloud: true, resend: true }); } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
+    }
+    addMsg('assistant', r.text || '(empty reply)', { actions: actionButtons(r.actions, text) });
     if (r.warning) sys(r.warning, true);
     state.history.push({ role: 'assistant', content: r.text || '' });
   } catch (e) { wait.remove(); sys('AI error: ' + cleanErr(e), true); }
 }
 $('#send').onclick = () => sendChat($('#input').value);
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(e.target.value); } });
-document.querySelectorAll('#quick button').forEach((b) => { b.onclick = () => sendChat(b.dataset.q); });
+
+function renderQuick() {
+  const box = $('#quick'); box.textContent = '';
+  const hasFiles = state.attached.some((x) => x.id);
+  const q = (label, fn) => box.append(el('button', { text: label, onclick: fn }));
+  if (hasFiles) {
+    q('Summarise files', () => sendChat('Summarise the attached file(s) and list the key facts (names, dates, amounts, numbers).'));
+    q('📥 Add to my profile', () => runImport(state.attached.filter((x) => x.id).map((x) => x.id)));
+    q('Does this meet visa requirements?', () => sendChat('Check the attached documents against the visa requirements for my destination and tell me what is missing or risky.'));
+    q('☑ Checklist', () => openChecklist());
+  }
+  q('✨ Fill this page', () => startFill());
+  q('Explain this page', () => sendChat('Explain this page and what each section asks for.'));
+  q('Translate page', () => sendChat('Translate this page into English.', { translateTo: 'English' }));
+  q('👁 Look at the page', () => sendChat('Look at this screenshot of the page and tell me what it shows and what I should do next.', { screenshot: true }));
+  q('Documents I need', () => sendChat('What documents do I need for this visa?'));
+  q('Is this site official?', () => sendChat('Is this the official government site?'));
+  q('💬 Complete my profile', () => startInterview());
+  q('⇧ Check for updates', () => aiCheckUpdate());
+}
 
 // ---------- events ----------
 aib.on('notice', (n) => sys(n.text, n.level === 'warn'));
@@ -338,26 +666,31 @@ aib.on('detect:done', (d) => {
 aib.on('research:progress', (p) => { $('#page-info').textContent = p.text; });
 aib.on('research:done', (r) => {
   const ch = r.results.filter((x) => x.status === 'changed'); const err = r.results.filter((x) => x.status === 'error'); const base = r.results.filter((x) => x.status === 'new-baseline');
-  let t = `Update check of ${r.results.length} official page(s): ${ch.length} changed, ${base.length} saved as baseline, ${r.results.length - ch.length - err.length - base.length} unchanged, ${err.length} unreachable.`;
+  let t = `Checked ${r.results.length} official page(s): ${ch.length} changed, ${base.length} saved as baseline, ${r.results.length - ch.length - err.length - base.length} unchanged, ${err.length} unreachable.`;
   for (const c of ch) t += `\n\n**${c.guide}: ${c.label}** ${c.url}\n${c.summary || (c.added || []).slice(0, 5).map((l) => '+ ' + l).join('\n')}`;
-  addMsg('assistant', t); $('#page-info').textContent = '';
+  addMsg('assistant', t, { expand: false }); $('#page-info').textContent = '';
 });
-async function runResearch() { try { await aib.invoke('research:run'); } catch (e) { sys('Update check failed: ' + cleanErr(e), true); } }
+async function runResearch() { try { await aib.invoke('research:run'); } catch (e) { sys('Research check failed: ' + cleanErr(e), true); } }
 aib.on('startup', (s) => {
-  addMsg('assistant', `Welcome! I can read the page you are on, fill visa forms from your saved profile and answer questions using a built-in knowledge base (${s.kb.countries} countries, ${s.kb.guides} form guides). I will never click a final Submit or Pay button, and I don't solve CAPTCHAs.`);
+  addMsg('assistant', `Hi, I'm Jiv. I can read the page you're on, fill visa forms from your profile, analyse PDFs, Word files and photos you drop here, and answer questions from a built-in knowledge base (${s.kb.countries} countries, ${s.kb.guides} form guides). I never click a final Submit or Pay button and I don't solve CAPTCHAs.`, { expand: false });
+  if (s.migrated && s.migrated.length) sys(`Moved your settings and profile from Visa AI Browser v0.1 (${s.migrated.join(', ')}).`);
   if (s.encryptionMode !== 'os') sys('Note: OS encryption is unavailable, so keys and profile use a weaker fallback encryption.', true);
-  if (s.profileEmpty) addMsg('assistant', 'Start by filling your profile once (it stays encrypted on this PC).', { actions: [el('button', { class: 'primary', text: '👤 Fill my profile', onclick: openProfile })] });
+  if (s.profileEmpty) addMsg('assistant', 'Set up your profile once (it stays encrypted on this PC). The fastest way: give me a file with your details, made by any AI or by you (JSON, YAML, CSV, TXT, Word or PDF), or your passport photo page.', { expand: false, actions: [el('button', { class: 'primary', text: '📥 Import details file', onclick: importFromFile }), el('button', { text: '💬 Answer questions', onclick: () => startInterview() }), el('button', { text: '👤 Type it in', onclick: openProfile })] });
   if (s.needsResearchConsent) {
-    addMsg('assistant', 'Should I check the official visa websites for changes (fees, requirements) each time you open the browser? This only downloads public pages (at most once a day) and nothing about you is sent.', { actions: [
+    addMsg('assistant', 'Should I check the official visa websites for changes (fees, requirements) each time you open Jiv? This only downloads public pages (at most once a day) and nothing about you is sent.', { expand: false, actions: [
       el('button', { class: 'primary', text: 'Yes, check on launch', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: true, guides: [] } }); runResearch(); } }),
       el('button', { text: 'No thanks', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: false, guides: [] } }); } })] });
   }
-  if (!s.hasProvider) addMsg('assistant', 'No AI is connected yet. I am scanning this PC for local AI. You can also add an API key in Settings.', { actions: [el('button', { text: '⚙ Open Settings', onclick: openSettings })] });
+  if (!s.hasProvider) addMsg('assistant', 'No AI is connected yet. I am scanning this PC for local AI. You can also add an API key in Settings.', { expand: false, actions: [el('button', { text: '⚙ Open Settings', onclick: openSettings })] });
 });
 
 (async () => {
   state.presets = await aib.invoke('providers:presets');
   await refreshProviders();
+  loadSchema().catch(() => {});
+  if (state.settings.dockCollapsed) $('#dock').classList.add('collapsed');
+  renderQuick();
   renderTabs(await aib.invoke('tabs:list'));
+  state.update = await aib.invoke('update:status');
   reportViewport();
 })();

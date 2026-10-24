@@ -8,6 +8,15 @@ const { KEYS } = require('./profileSchema');
 
 // Ordered rules: more specific first. Each rule: key, patterns (regex on normalized text), optional `not`.
 const RULES = [
+  { key: 'sponsorRelationship', any: [/(relationship|relation).*sponsor/, /sponsor.*relation/] },
+  { key: 'sponsorName', any: [/sponsor.*name/, /name of (the )?sponsor/] },
+  { key: 'bankBalance', any: [/bank balance|closing balance|account balance|available balance/] },
+  { key: 'bankName', any: [/bank name|name of (the |your )?bank/] },
+  { key: 'tripBudget', any: [/funds available|amount of (money|funds)|budget for (the )?(trip|stay)/] },
+  { key: 'flightDetails', any: [/flight (number|no\b|details)|booking reference|\bpnr\b/] },
+  { key: 'criminalRecord', any: [/criminal|convicted|conviction/] },
+  { key: 'employmentStartDate', any: [/(employed|working) since|employment start|start date of (employment|job)|date of joining/] },
+  { key: 'numberOfChildren', any: [/number of children|how many children|no\.? of children/] },
   { key: 'fatherSurname', any: [/father.*(surname|family name|last name)/, /(surname|family name|last name).*father/] },
   { key: 'fatherGivenNames', any: [/father.*(given|first) name/, /(given|first) name.*father/, /father.*name/] },
   { key: 'motherSurname', any: [/mother.*(surname|family name|last name|maiden)/, /(surname|family name|last name).*mother/] },
@@ -32,6 +41,8 @@ const RULES = [
   { key: 'nationalId', any: [/national id|national identi|identity card|id number|cnic|aadhaar|personal number|nic\b/] },
   { key: 'previousRefusalDetails', any: [/refus.*(detail|explain|reason)/, /(detail|explain).*refus/] },
   { key: 'previousRefusals', any: [/refus|denied a visa|been denied|deported|removed from/] },
+  { key: 'countriesVisited', any: [/countries (visited|you have (visited|travel))|travel history/] },
+  { key: 'previousVisas', any: [/previous visas?|prior visas?|visas? (held|issued) (previously|before|in the past)/] },
   { key: 'previousVisits', any: [/previous(ly)? (visit|travel)|been to|visited .* before|prior visit/] },
   { key: 'intendedArrivalDate', any: [/arrival date|date of arrival|arrive|entry date|date of entry|intended date.*(arrival|entry)/, /start date of (trip|journey|travel)/] },
   { key: 'intendedDepartureDate', any: [/departure date|date of departure|leave .*on|exit date|date of exit|return date/] },

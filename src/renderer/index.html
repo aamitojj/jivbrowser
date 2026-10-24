@@ -3,50 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
-<title>Visa AI Browser</title>
+<title>Jiv Browser</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header id="top">
-  <div id="tabstrip"><div id="tabs"></div><button id="newtab" title="New tab (Ctrl+T)">+</button></div>
+  <div id="tabstrip">
+    <div id="tabs" role="tablist"></div>
+    <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+  </div>
   <div id="navbar">
-    <button id="back" title="Back">&#8592;</button>
-    <button id="fwd" title="Forward">&#8594;</button>
-    <button id="reload" title="Reload">&#8635;</button>
-    <span id="badge" class="badge none" title="Domain check">&#9679;</span>
-    <input id="address" spellcheck="false" placeholder="Search or enter address, e.g. ceac.state.gov/genniv">
-    <button id="btn-guides" title="Official visa portals">Portals</button>
-    <button id="btn-fill" class="primary" title="Scan this page and propose values">&#10024; Fill form</button>
-    <button id="btn-profile" title="My profile">&#128100; Profile</button>
-    <button id="btn-settings" title="AI providers & settings">&#9881; Settings</button>
+    <button id="back" class="icon" title="Back" aria-label="Back">&#8592;</button>
+    <button id="fwd" class="icon" title="Forward" aria-label="Forward">&#8594;</button>
+    <button id="reload" class="icon" title="Reload" aria-label="Reload">&#8635;</button>
+    <div id="omnibox">
+      <span id="badge" class="badge none" title="Domain check">&#9679;</span>
+      <input id="address" spellcheck="false" placeholder="Search or type a web address">
+    </div>
+    <button id="btn-fill" class="pill primary" title="Scan this page and propose values">&#10024; Fill form</button>
+    <button id="btn-guides" class="icon" title="Official visa portals" aria-label="Portals">&#127760;</button>
+    <button id="btn-checklist" class="icon" title="Document checklist" aria-label="Checklist">&#9745;</button>
+    <button id="btn-profile" class="icon" title="My profile" aria-label="Profile">&#128100;</button>
+    <button id="btn-update" class="icon" title="Updates" aria-label="Updates">&#8679;<span id="update-dot" hidden></span></button>
+    <div class="menuwrap">
+      <button id="btn-menu" class="icon" title="Menu" aria-label="Menu">&#8942;</button>
+      <div id="menu" class="menu" hidden>
+        <button data-m="import">Import my details from a file…</button>
+        <button data-m="interview">Let the assistant ask for missing details</button>
+        <button data-m="checklist">Document checklist</button>
+        <button data-m="reminders">Reminders</button>
+        <hr>
+        <button data-m="updates">Updates</button>
+        <button data-m="settings">Settings</button>
+      </div>
+    </div>
   </div>
 </header>
-<main id="viewport"><div id="blank"><h2>Visa AI Browser</h2><p>Open an official visa portal (button <b>Portals</b>) or type an address. The assistant below can see the page and fill forms. It will never submit or pay for you.</p></div></main>
+<main id="viewport">
+  <div id="blank">
+    <div class="logo"><span>J</span>iv</div>
+    <p class="tag">AI-guided browsing &amp; visa forms. Nothing is submitted or paid without you.</p>
+    <input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL">
+    <div id="tiles">
+      <button data-t="portals"><span>&#127760;</span>Official portals</button>
+      <button data-t="import"><span>&#128229;</span>Import my details</button>
+      <button data-t="checklist"><span>&#9745;</span>Checklist</button>
+      <button data-t="reminders"><span>&#9200;</span>Reminders</button>
+      <button data-t="updates"><span>&#8679;</span>Updates</button>
+    </div>
+  </div>
+</main>
 <div id="resizer" title="Drag to resize"></div>
 <section id="dock">
   <div id="dock-head">
-    <span id="ai-status" class="pill">AI: none</span>
+    <span id="ai-status" class="pill-s">AI: none</span>
     <select id="provider-select" title="Active AI"></select>
     <span id="page-info"></span>
     <span class="spacer"></span>
-    <button id="btn-collapse" title="Collapse/expand chat">&#9660;</button>
+    <button id="btn-collapse" class="icon sm" title="Collapse / expand chat" aria-label="Collapse chat">&#9662;</button>
   </div>
   <div id="dock-body">
     <div id="messages" aria-live="polite"></div>
     <div id="review" hidden></div>
-    <div id="composer">
-      <div id="quick">
-        <button data-q="__fill">Fill this page</button>
-        <button data-q="What documents do I need for this visa?">Documents I need</button>
-        <button data-q="Explain this page and what each section asks for.">Explain this page</button>
-        <button data-q="Is this the official government site?">Is this site official?</button>
-      </div>
-      <div id="inputrow"><textarea id="input" rows="2" placeholder="Ask about this page or say what to fill… (Enter to send, Shift+Enter for new line)"></textarea><button id="send" class="primary">Send</button></div>
+  </div>
+  <div id="composer">
+    <div id="quick"></div>
+    <div id="attachments"></div>
+    <div id="inputrow">
+      <button id="attach" class="icon" title="Attach files (PDF, DOCX, images, TXT, CSV, JSON, YAML)" aria-label="Attach">&#128206;</button>
+      <textarea id="input" rows="1" placeholder="Ask Jiv about this page or your files… (Enter to send)"></textarea>
+      <button id="send" class="send" title="Send" aria-label="Send">&#10148;</button>
     </div>
   </div>
+  <div id="dropzone" hidden><div>Drop files to analyse them<br><small>PDF · DOCX · images · TXT · CSV · JSON · YAML</small></div></div>
 </section>
 
-<div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="icon" aria-label="Close">&#10005;</button></div><div id="modal-body"></div></div></div>
 <script src="app.js"></script>
 </body>
 </html>

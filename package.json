@@ -1,10 +1,10 @@
 {
-  "name": "visa-ai-browser",
-  "productName": "Visa AI Browser",
-  "version": "0.1.0",
-  "description": "AI-guided browser that helps fill visa application forms with any local or cloud LLM. Never submits or pays on its own.",
+  "name": "jiv-browser",
+  "productName": "Jiv Browser",
+  "version": "0.2.0",
+  "description": "Jiv Browser: an AI-guided Windows browser that helps fill visa application forms with any local or cloud LLM, analyses your documents and keeps your profile encrypted. Never submits or pays on its own.",
   "main": "src/main/main.js",
-  "author": "Visa AI Browser project",
+  "author": "Jiv Browser project",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -14,8 +14,11 @@
     "smoke": "node scripts/run-smoke.js",
     "build:kb": "python3 scripts/build_kb.py",
     "dist:win": "electron-builder --win --x64 --publish never",
-    "dist:win:nsis": "electron-builder --win nsis --x64 --publish never",
-    "smoke:packaged": "node scripts/run-smoke.js --packaged"
+    "smoke:packaged": "node scripts/run-smoke.js --packaged",
+    "dist:installer": "node scripts/build-installer.js",
+    "dist:all": "npm run dist:win && npm run dist:installer",
+    "sign:update": "node scripts/sign-update.js",
+    "docs": "python3 scripts/make_docs.py"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -24,11 +27,12 @@
     "eslint": "^9.39.5",
     "globals": "^17.13.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "resedit": "^3.1.0"
   },
   "build": {
-    "appId": "org.visaaibrowser.app",
-    "productName": "Visa AI Browser",
+    "appId": "com.jivbrowser.app",
+    "productName": "Jiv Browser",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -40,7 +44,17 @@
       "package.json",
       "!tests/**",
       "!research/**",
-      "!scripts/**"
+      "!scripts/**",
+      "!keys/**",
+      "!**/*.map",
+      "!node_modules/pdfjs-dist/build/**",
+      "!node_modules/pdfjs-dist/web/**",
+      "!node_modules/pdfjs-dist/types/**",
+      "!node_modules/pdfjs-dist/image_decoders/**",
+      "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/resedit/**",
+      "!node_modules/pe-library/**"
     ],
     "asar": true,
     "win": {
@@ -59,18 +73,37 @@
         }
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "artifactName": "Jiv-Browser-${version}-win-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "artifactName": "${productName}-Setup-${version}.${ext}"
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Jiv-Browser-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "${productName}-Portable-${version}.${ext}"
+      "artifactName": "Jiv-Browser-Portable-${version}.${ext}"
     },
-    "publish": null
+    "publish": null,
+    "asarUnpack": [
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/@tesseract.js-data/eng/4.0.0_best_int/**"
+    ],
+    "extraMetadata": {
+      "name": "jiv-browser"
+    },
+    "afterPack": "./scripts/after-pack.js"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "electron-updater": "^6.8.11",
+    "js-yaml": "^4.3.2",
+    "mammoth": "^1.13.0",
+    "pdfjs-dist": "^5.6.205",
+    "tesseract.js": "^7.0.0"
   }
 }

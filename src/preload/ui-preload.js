@@ -7,8 +7,12 @@ const INVOKE = new Set([
   'settings:get', 'settings:save', 'providers:presets', 'providers:save', 'providers:delete', 'providers:setActive', 'providers:listModels', 'providers:test',
   'detect:run', 'profile:schema', 'profile:get', 'profile:save', 'profile:delete', 'kb:stats', 'kb:search', 'kb:guides',
   'agent:scan', 'agent:plan', 'agent:fill', 'agent:clear', 'agent:click', 'agent:focus', 'chat:send', 'research:run', 'open:external',
+  'files:ingest', 'files:pick', 'files:list', 'files:remove', 'import:propose', 'profile:merge', 'interview:next', 'interview:answer',
+  'update:status', 'update:check', 'update:download', 'update:install', 'update:verifyFile', 'update:installFile',
+  'checklist:get', 'checklist:tick', 'reminders:list', 'reminders:add', 'reminders:remove', 'reminders:toggle', 'alerts:get',
+  'templates:count', 'templates:clear', 'app:info',
 ]);
-const EVENTS = new Set(['tabs:update', 'page:loaded', 'notice', 'startup', 'detect:done', 'research:progress', 'research:done']);
+const EVENTS = new Set(['tabs:update', 'page:loaded', 'notice', 'startup', 'detect:done', 'research:progress', 'research:done', 'update:status', 'alerts']);
 
 contextBridge.exposeInMainWorld('aib', {
   invoke: (ch, ...args) => (INVOKE.has(ch) ? ipcRenderer.invoke(ch, ...args) : Promise.reject(new Error('blocked channel ' + ch))),

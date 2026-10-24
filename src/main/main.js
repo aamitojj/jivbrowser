@@ -1,7 +1,15 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification } = require('electron');
 const path = require('path');
-const { Store } = require('./store');
+const fs = require('fs');
+const { Store, migrateLegacy } = require('./store');
+const files = require('./files');
+const { Updater } = require('./updater');
+const importer = require('../shared/importer');
+const checklist = require('../shared/checklist');
+const templates = require('../shared/templates');
+const reminders = require('../shared/reminders');
+const { valueFor } = require('../shared/matcher');
 const bridge = require('./bridge');
 const { runRefresh } = require('./refresh');
 const { KnowledgeBase } = require('../shared/kb');
@@ -12,10 +20,15 @@ const safety = require('../shared/safety');
 const profileSchema = require('../shared/profileSchema');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
+app.setName('Jiv Browser');
+if (process.platform === 'win32') app.setAppUserModelId('com.jivbrowser.app');
 if (process.env.AIB_USERDATA) app.setPath('userData', process.env.AIB_USERDATA);
+else app.setPath('userData', path.join(app.getPath('appData'), 'Jiv Browser'));
 if (SMOKE) app.commandLine.appendSwitch('disable-gpu');
 
-let win; let store; let kb;
+let win; let store; let kb; let updater;
+let lastPlanKeys = new Map(); // fid -> profile key from the last reviewed plan (for per-portal templates)
+let migrated = [];
 const tabs = new Map(); let activeTabId = null; let nextTabId = 1;
 let viewport = { x: 0, y: 90, width: 1200, height: 500 };
 let overlay = false;
@@ -111,6 +124,25 @@ async function plan({ instruction, mode } = {}) {
   });
   if (page.domain.level === 'danger' || page.domain.level === 'warn') res.warnings.unshift(page.domain.message);
   const fieldsById = new Map(page.fields.map((f) => [f.fid, f]));
+  // Saved per-portal template: mappings the user already reviewed on this page win over fresh guesses.
+  if (s.useTemplates !== false) {
+    const profile = store.getProfile();
+    const hits = templates.lookup(store.getTemplates(), page.url, page.fields);
+    let used = 0;
+    for (const h of hits) {
+      const f = fieldsById.get(h.fid);
+      if (!f || f.blocked || f.value || profile[h.key] == null || profile[h.key] === '') continue;
+      const v = valueFor(f, h.key, profile);
+      if (v == null) continue;
+      const item = { fid: h.fid, label: f.label, value: v, confidence: 0.92, source: 'template', profileKey: h.key, reason: 'saved template for this portal page' };
+      const i = res.plan.findIndex((x) => x.fid === h.fid);
+      if (i >= 0) res.plan[i] = item; else res.plan.push(item);
+      used++;
+    }
+    if (used) { res.notes = `${res.notes ? res.notes + ' ' : ''}Used your saved template for this page (${used} field${used > 1 ? 's' : ''}).`; res.templateUsed = used; }
+    const v = safety.validatePlan(res.plan, page.fields); res.plan = v.ok; res.rejected = [...(res.rejected || []), ...v.rejected];
+  }
+  lastPlanKeys = new Map(res.plan.map((x) => [x.fid, x.profileKey || x.key]).filter(([, k]) => k));
   res.plan = res.plan.map((p) => ({ ...p, kind: fieldsById.get(p.fid)?.kind, options: fieldsById.get(p.fid)?.options }));
   res.unfilled = page.fields.filter((f) => !res.plan.some((p) => p.fid === f.fid) && !f.value).map((f) => ({ fid: f.fid, label: f.label, kind: f.kind, blocked: f.blocked }));
   res.provider = prov ? `${prov.name}${prov.model ? ' / ' + prov.model : ''}` : 'Built-in matching (no AI)';
@@ -125,6 +157,11 @@ async function fill(items) {
   const { ok, rejected } = safety.validatePlan(items, page.fields);
   const withState = ok.map((i) => ({ fid: i.fid, value: i.value, state: (i.confidence ?? 1) < 0.6 ? 'review' : 'filled' }));
   const results = await bridge.fillPage(t.view.webContents, withState);
+  if (store.getSettings().useTemplates !== false) {
+    const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
+    const items = ok.filter((i) => filledOk.has(i.fid)).map((i) => ({ fid: i.fid, profileKey: i.profileKey || i.key || lastPlanKeys.get(i.fid) })).filter((i) => i.profileKey);
+    if (items.length) store.saveTemplates(templates.remember(store.getTemplates(), page.url, page.fields, items));
+  }
   return { results, rejected };
 }
 
@@ -140,7 +177,30 @@ async function click(bid, userConfirmed) {
   return r;
 }
 
-async function chatSend({ text, history }) {
+function updateStatusLine() {
+  if (!updater) return '';
+  const u = updater.status();
+  const parts = [`installed version ${u.currentVersion}`, u.feed ? `feed ${u.feed.provider === 'github' ? 'GitHub ' + u.feed.owner + '/' + u.feed.repo : u.feed.url}` : 'no update feed configured', `state ${u.status}`];
+  if (u.available) parts.push(`new version ${u.available.version} available`);
+  if (u.error) parts.push(`last error: ${u.error}`);
+  let line = parts.join('; ') + '.';
+  if (u.available && u.available.notes) line += '\n' + safety.wrapUntrusted('release-notes', u.available.notes, 4000);
+  return line;
+}
+
+function fileContext(fileIds = []) {
+  return fileIds.map((id) => files.get(id)).filter(Boolean).map((d) => ({ name: d.name, kind: d.kind, docType: d.docType, warnings: d.warnings, text: d.text + (d.mrzText ? `\n[MRZ]\n${d.mrzText}` : '') }));
+}
+
+async function screenshotB64() {
+  const t = activeTab(); if (!t) return null;
+  let img = await t.view.webContents.capturePage();
+  const sz = img.getSize();
+  if (sz.width > 1280) img = img.resize({ width: 1280 });
+  return img.toPNG().toString('base64');
+}
+
+async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, screenshot = false, translateTo = null }) {
   const prov = activeProvider();
   let page = null;
   const t = activeTab();
@@ -149,23 +209,123 @@ async function chatSend({ text, history }) {
   const kbHits = kb.search(text, 6);
   const profile = store.getProfile();
   const filled = Object.keys(profile).filter((k) => profile[k]);
+  const docs = fileContext(fileIds);
+  const rem = reminders.parseReminderText(text);
   if (!prov) {
+    if (docs.length) {
+      const lines = docs.map((d) => { const h = files.get(fileIds[docs.indexOf(d)]).heuristic; return `• **${d.name}** (${d.kind}${d.docType !== 'details' ? ', looks like a ' + d.docType.replace('_', ' ') : ''}): ${d.text.length} characters extracted; ${h.proposals.length} profile value(s) found.${d.warnings.length ? ' ' + d.warnings.join(' ') : ''}\n  > ${d.text.trim().slice(0, 240).replace(/\s+/g, ' ')}…`; });
+      return { text: `No AI is connected, but I read the file(s) locally:\n\n${lines.join('\n')}\n\nI can put the values into your profile (you review them first). Connect an AI in Settings for summaries and questions about the content.`, actions: [{ type: 'import_files' }] };
+    }
+    if (rem) return { text: `I can add a reminder: **${rem.title}** on ${rem.date}.`, actions: [{ type: 'add_reminder', ...rem }] };
+    if (/\b(update|upgrade|new version)\b/i.test(text)) return { text: `Update status: ${updateStatusLine().split('\n')[0]}`, actions: [{ type: 'check_update' }, { type: 'open_updates' }] };
     const lines = kbHits.length ? kbHits.map((h) => `• **${h.title}**: ${h.text.slice(0, 400)}`).join('\n') : 'No matching entries in the knowledge base.';
     return { text: `No AI is connected yet, so here is what the built-in knowledge base says:\n\n${lines}\n\nOpen **Settings → AI providers** (or press *Detect AI on this PC*) to connect a local or cloud model.`, actions: page && page.fields.length ? [{ type: 'fill_form' }] : [] };
   }
+  const local = providers.isLocalProvider(prov);
+  if ((docs.length || screenshot) && !local && !allowCloudFiles) {
+    return { needsCloudConsent: true, text: `To answer, the content of ${docs.length ? docs.map((d) => `"${d.name}"`).join(', ') : 'a screenshot of this page'} would be sent to **${prov.name}** (a cloud AI). Allow this once?` };
+  }
+  let images = null;
+  if (screenshot) { try { images = [await screenshotB64()]; } catch { images = null; } }
   const injection = page ? safety.injectionSignals(page.textSample) : [];
+  for (const d of docs) injection.push(...safety.injectionSignals(d.text));
   const messages = agent.buildChatMessages({
     history, userText: text,
     page: page ? { ...page, textSample: page.textSample } : null,
-    kbContext: guide ? kb.contextForGuide(guide, 6000) : '', kbHits,
-    profileSummary: filled.length ? `${filled.length} fields filled (${filled.slice(0, 40).join(', ')}); destination: ${profile.destinationCountry || 'not set'}` : 'empty: suggest the user fills My profile',
+    kbContext: guide ? kb.contextForGuide(guide, docs.length ? 3000 : 6000) : '', kbHits: docs.length ? kbHits.slice(0, 3) : kbHits,
+    profileSummary: filled.length ? `${filled.length} fields filled (${filled.slice(0, 40).join(', ')}); destination: ${profile.destinationCountry || 'not set'}` : 'empty: suggest the user imports a details file or lets you ask for missing fields',
+    files: docs, updateStatus: /\b(update|upgrade|version|release)\b/i.test(text) ? updateStatusLine() : '', images, translateTo,
   });
-  const res = await providers.chat(prov, store.getKey(prov.id), messages, { temperature: 0.3, maxTokens: 1500 });
+  const res = await providers.chat(prov, store.getKey(prov.id), messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000 });
   const parsed = agent.parseChatActions(res.text);
   // Drop click proposals for final buttons; they are never allowed.
   parsed.actions = parsed.actions.filter((a) => a.type !== 'click' || (page && page.buttons.some((b) => b.bid === a.bid && b.cls !== 'final')));
-  if (injection.length) parsed.warning = 'This page contains text that looks like instructions aimed at an AI. It was treated as data. Double-check anything the assistant proposes.';
+  if (rem && !parsed.actions.some((a) => a.type === 'add_reminder')) parsed.actions.push({ type: 'add_reminder', ...rem });
+  if (injection.length) parsed.warning = 'The page or a file contains text that looks like instructions aimed at an AI. It was treated as data. Double-check anything the assistant proposes.';
   return parsed;
+}
+
+// ---------------- import / self-collection ----------------
+const FIELD = new Map(profileSchema.FIELDS.map((f) => [f.key, f]));
+
+async function proposeImport({ fileIds = [], useAI = true } = {}) {
+  const prov = activeProvider();
+  const s = store.getSettings();
+  const lists = []; const used = []; const notes = []; let aiUsed = false;
+  for (const id of fileIds) {
+    const d = files.get(id); if (!d) continue;
+    used.push(files.summary(d));
+    lists.push(d.heuristic.proposals);
+    if (d.heuristic.unmapped && d.heuristic.unmapped.length) notes.push(`${d.name}: ${d.heuristic.unmapped.length} line(s) not matched to profile fields.`);
+    const mayUseAI = useAI && prov && (providers.isLocalProvider(prov) || s.shareProfileWithCloud);
+    if (useAI && prov && !mayUseAI) notes.push(`AI clean-up skipped for ${d.name}: your AI is a cloud service and "share profile values with cloud AI" is off. Built-in parsing was used.`);
+    if (mayUseAI && d.docType !== 'passport') {
+      try {
+        const r = await providers.chat(prov, store.getKey(prov.id), importer.buildNormalizeMessages(d), { json: true, temperature: 0, maxTokens: 3000, timeoutMs: 180000, task: { kind: 'normalize', file: d } });
+        const obj = providers.parseJsonLoose(r.text);
+        const ai = importer.parseNormalizeReply(obj, `AI (${prov.name}) from ${d.name}`);
+        lists.push(ai); aiUsed = true;
+      } catch (e) { notes.push(`AI clean-up failed for ${d.name}: ${e.message}. Built-in parsing was used.`); }
+    }
+  }
+  const profile = store.getProfile();
+  const merged = importer.mergeProposals(...lists).map((p) => {
+    const f = FIELD.get(p.key);
+    return { ...p, label: f.label, group: f.group, type: f.type, options: f.options, current: profile[p.key] || '', same: String(profile[p.key] || '') === String(p.value), sensitive: profileSchema.SENSITIVE.has(p.key) };
+  });
+  return { proposals: merged, files: used, aiUsed, notes, missing: importer.missingFields({ ...profile, ...Object.fromEntries(merged.map((m) => [m.key, m.value])) }).slice(0, 12) };
+}
+
+function mergeProfile(values = {}) {
+  const profile = store.getProfile();
+  let n = 0;
+  for (const [k, v] of Object.entries(values)) {
+    if (!profileSchema.KEYS.includes(k) || v == null) continue;
+    const val = String(v).slice(0, 2000).trim();
+    if (!val) continue;
+    profile[k] = val; n++;
+  }
+  store.saveProfile(profile);
+  return { saved: n };
+}
+
+function interviewNext({ skip = [], all = false } = {}) {
+  const profile = store.getProfile();
+  const miss = importer.missingFields(profile, { all }).filter((k) => !skip.includes(k));
+  if (!miss.length) return { done: true, remaining: 0 };
+  const key = miss[0]; const f = FIELD.get(key);
+  return { key, label: f.label, group: f.group, options: f.options, type: f.type, question: importer.questionFor(key), remaining: miss.length };
+}
+
+// ---------------- checklist / reminders ----------------
+function checklistGet({ country, category } = {}) {
+  const profile = store.getProfile();
+  const c = country || profile.destinationCountry;
+  const countries = [...new Set(kb.data.documents.map((d) => d.Country))].sort();
+  if (!c) return { countries, needCountry: true };
+  const list = checklist.checklistFor(kb, c, { category, purpose: profile.purposeOfTrip });
+  if (!list) return { countries, country: c, error: `The knowledge base has no document checklist for ${c}. Check the official embassy site.` };
+  const ticks = store.getChecklistTicks()[`${list.country}|${list.category}`] || {};
+  return { countries, ...checklist.evaluate(list, files.list(), ticks, profile) };
+}
+function checklistTick({ country, category, id, value }) {
+  const all = store.getChecklistTicks(); const k = `${country}|${category}`;
+  all[k] = all[k] || {}; if (value) all[k][id] = true; else delete all[k][id];
+  store.saveChecklistTicks(all); return true;
+}
+
+const notified = new Set();
+function checkAlerts(notify = true) {
+  const alerts = reminders.computeAlerts(store.getProfile(), store.getReminders());
+  if (notify && !SMOKE && Notification.isSupported()) {
+    for (const a of alerts) {
+      const key = `${a.id}|${new Date().toDateString()}`;
+      if (notified.has(key)) continue; notified.add(key);
+      new Notification({ title: 'Jiv Browser', body: a.text, silent: a.level === 'info' }).show();
+    }
+  }
+  send('alerts', alerts);
+  return alerts;
 }
 
 async function runStartupResearch(manual = false) {
@@ -212,8 +372,16 @@ function registerIpc() {
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
-    const allowed = ['shareProfileWithCloud', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'homepage'];
+    const allowed = ['shareProfileWithCloud', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'homepage', 'useTemplates', 'dockCollapsed', 'continueAfterNext'];
     for (const k of allowed) if (k in partial) s[k] = partial[k];
+    if (partial.update && typeof partial.update === 'object') {
+      const u = partial.update;
+      s.update = { ...s.update,
+        provider: ['none', 'github', 'generic'].includes(u.provider) ? u.provider : s.update.provider,
+        owner: String(u.owner ?? s.update.owner).trim().slice(0, 100), repo: String(u.repo ?? s.update.repo).trim().slice(0, 100),
+        url: String(u.url ?? s.update.url).trim().slice(0, 500),
+        checkOnLaunch: u.checkOnLaunch ?? s.update.checkOnLaunch, requireSignature: u.requireSignature ?? s.update.requireSignature, allowPrerelease: !!(u.allowPrerelease ?? s.update.allowPrerelease) };
+    }
     store.saveSettings(s); return true;
   });
   handle('providers:presets', () => providers.PRESETS);
@@ -260,12 +428,47 @@ function registerIpc() {
   handle('chat:send', (o) => chatSend(o));
   handle('research:run', () => runStartupResearch(true));
   handle('open:external', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
+
+  // files (chat attachments)
+  handle('files:ingest', ({ name, bytes }) => files.ingest({ name, bytes }));
+  handle('files:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Attach files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'txt', 'md', 'csv', 'json', 'yaml', 'yml'] }, { name: 'All files', extensions: ['*'] }] });
+    if (r.canceled) return [];
+    const out = [];
+    for (const fp of r.filePaths.slice(0, 10)) { try { out.push(await files.ingest({ name: path.basename(fp), bytes: fs.readFileSync(fp) })); } catch (e) { out.push({ name: path.basename(fp), error: e.message }); } }
+    return out;
+  });
+  handle('files:list', () => files.list());
+  handle('files:remove', (id) => files.remove(id));
+  // import / self-collection
+  handle('import:propose', (o) => proposeImport(o));
+  handle('profile:merge', (values) => mergeProfile(values));
+  handle('interview:next', (o) => interviewNext(o));
+  handle('interview:answer', ({ key, text }) => { if (!profileSchema.KEYS.includes(key)) throw new Error('bad key'); return importer.answerFor(key, text); });
+  // updates
+  handle('update:status', () => updater.status());
+  handle('update:check', () => updater.check());
+  handle('update:download', () => updater.download());
+  handle('update:install', () => updater.installDownloaded());
+  handle('update:verifyFile', (o) => updater.verifyFile({ userChecksum: o && o.checksum, filePath: SMOKE && o && o.filePath ? o.filePath : undefined }));
+  handle('update:installFile', (token) => updater.installFile(token));
+  // checklist / reminders / alerts
+  handle('checklist:get', (o) => checklistGet(o));
+  handle('checklist:tick', (o) => checklistTick(o));
+  handle('reminders:list', () => store.getReminders());
+  handle('reminders:add', (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; });
+  handle('reminders:remove', (id) => { store.saveReminders(store.getReminders().filter((r) => r.id !== id)); checkAlerts(false); return true; });
+  handle('reminders:toggle', (id) => { const all = store.getReminders(); const r = all.find((x) => x.id === id); if (r) r.done = !r.done; store.saveReminders(all); checkAlerts(false); return true; });
+  handle('alerts:get', () => checkAlerts(false));
+  handle('templates:count', () => Object.keys(store.getTemplates()).length);
+  handle('templates:clear', () => { store.saveTemplates({}); return true; });
+  handle('app:info', () => ({ name: 'Jiv Browser', version: app.getVersion(), migrated, userData: app.getPath('userData'), platform: process.platform }));
 }
 
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: 'Visa AI Browser', backgroundColor: '#0f172a', show: true,
+    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: 'Jiv Browser', backgroundColor: '#f8fafd', show: true,
     icon: path.join(ROOT, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -281,8 +484,11 @@ function createWindow() {
 
 async function startup() {
   const s = store.getSettings();
-  send('startup', { needsResearchConsent: !s.startupResearch.asked, profileEmpty: !Object.keys(store.getProfile()).length, kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
+  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !s.startupResearch.asked, profileEmpty: !Object.keys(store.getProfile()).length, kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
+  setTimeout(() => checkAlerts(true), 3000);
   if (SMOKE) return;
+  setInterval(() => checkAlerts(true), 3600 * 1000);
+  if (s.update.checkOnLaunch && updater.feedOptions()) setTimeout(() => updater.check({ silent: true }).catch(() => {}), 8000);
   if (s.startupDetect) detectLocalAI().then((d) => send('detect:done', d)).catch(() => {});
   runStartupResearch(false).catch((e) => send('notice', { level: 'warn', text: `Update check failed: ${e.message}` }));
 }
@@ -290,11 +496,13 @@ async function startup() {
 function lockDownSession() {
   const ses = session.fromPartition('persist:browse');
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(['fullscreen', 'clipboard-sanitized-write'].includes(permission)));
-  ses.setUserAgent(ses.getUserAgent().replace(/\s?Electron\/[\d.]+/, '').replace(/\s?visa-ai-browser\/[\d.]+/i, ''));
+  ses.setUserAgent(ses.getUserAgent().replace(/\s?Electron\/[\d.]+/, '').replace(/\s?(jiv-browser|visa-ai-browser|Jiv Browser)\/[\d.]+/i, ''));
 }
 
 app.whenReady().then(async () => {
+  if (!process.env.AIB_USERDATA) migrated = migrateLegacy(app.getPath('userData'), path.join(app.getPath('appData'), 'Visa AI Browser'));
   store = new Store(app.getPath('userData'), safeStorage);
+  updater = new Updater({ getSettings: () => store.getSettings(), send, win: () => win });
   kb = KnowledgeBase.load(KB_FILE);
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'File', submenu: [{ label: 'New tab', accelerator: 'CmdOrCtrl+T', click: () => createTab('about:blank') }, { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) }, { type: 'separator' }, { role: 'quit' }] },
@@ -304,10 +512,11 @@ app.whenReady().then(async () => {
   lockDownSession();
   registerIpc();
   createWindow();
-  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app });
+  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend });
 });
 
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => { files.clear(); files.shutdown(); });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());
 });

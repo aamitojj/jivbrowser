@@ -83,26 +83,36 @@ function splitSystem(messages) {
   return { system, rest };
 }
 
+// Vision: a user message may carry `images: [base64 PNG/JPEG]`. Each adapter converts it to its own format.
+const mime = (b64) => (String(b64).startsWith('/9j/') ? 'image/jpeg' : 'image/png');
+function oaMessages(messages) {
+  return messages.map((m) => (m.images && m.images.length
+    ? { role: m.role, content: [{ type: 'text', text: m.content }, ...m.images.map((b) => ({ type: 'image_url', image_url: { url: `data:${mime(b)};base64,${b}` } }))] }
+    : { role: m.role, content: m.content }));
+}
+
 const adapters = {
   async openai(p, key, messages, opts, f) {
+    messages = oaMessages(messages);
     const body = { model: p.model, messages, temperature: opts.temperature ?? 0.1 };
     if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
     if (opts.maxTokens) body.max_tokens = opts.maxTokens;
     const headers = key ? { authorization: `Bearer ${key}` } : {};
-    if (p.id === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/visa-ai-browser'; headers['X-Title'] = 'Visa AI Browser'; }
+    if (p.id === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/jiv-browser'; headers['X-Title'] = 'Jiv Browser'; }
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/chat/completions`, { method: 'POST', headers, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
     return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
   },
   async azure(p, key, messages, opts, f) {
     const url = `${trimSlash(p.baseUrl)}/openai/deployments/${encodeURIComponent(p.deployment || p.model)}/chat/completions?api-version=${encodeURIComponent(p.apiVersion || '2024-10-21')}`;
-    const body = { messages, temperature: opts.temperature ?? 0.1 };
+    const body = { messages: oaMessages(messages), temperature: opts.temperature ?? 0.1 };
     if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
     const j = await httpJson(f, url, { method: 'POST', headers: { 'api-key': key || '' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
     return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
   },
   async anthropic(p, key, messages, opts, f) {
     const { system, rest } = splitSystem(messages);
-    const body = { model: p.model, max_tokens: opts.maxTokens || 4096, temperature: opts.temperature ?? 0.1, system: system || undefined, messages: rest };
+    const body = { model: p.model, max_tokens: opts.maxTokens || 4096, temperature: opts.temperature ?? 0.1, system: system || undefined,
+      messages: rest.map((m) => (m.images && m.images.length ? { role: m.role, content: [...m.images.map((b) => ({ type: 'image', source: { type: 'base64', media_type: mime(b), data: b } })), { type: 'text', text: m.content }] } : { role: m.role, content: m.content })) };
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1/messages`, {
       method: 'POST', headers: { 'x-api-key': key || '', 'anthropic-version': '2023-06-01' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal,
     });
@@ -111,7 +121,7 @@ const adapters = {
   async gemini(p, key, messages, opts, f) {
     const { system, rest } = splitSystem(messages);
     const body = {
-      contents: rest.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      contents: rest.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }, ...(m.images || []).map((b) => ({ inline_data: { mime_type: mime(b), data: b } }))] })),
       generationConfig: { temperature: opts.temperature ?? 0.1, ...(opts.json ? { responseMimeType: 'application/json' } : {}) },
     };
     if (system) body.systemInstruction = { parts: [{ text: system }] };
@@ -122,7 +132,7 @@ const adapters = {
     return { text: (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join(''), usage: j.usageMetadata };
   },
   async ollama(p, key, messages, opts, f) {
-    const body = { model: p.model, messages, stream: false, options: { temperature: opts.temperature ?? 0.1 } };
+    const body = { model: p.model, messages: messages.map((m) => (m.images && m.images.length ? { role: m.role, content: m.content, images: m.images } : { role: m.role, content: m.content })), stream: false, options: { temperature: opts.temperature ?? 0.1 } };
     if (opts.json) body.format = 'json';
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/api/chat`, { method: 'POST', headers: key ? { authorization: `Bearer ${key}` } : {}, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
     return { text: j.message?.content ?? '', usage: { prompt_tokens: j.prompt_eval_count, completion_tokens: j.eval_count } };
@@ -137,7 +147,22 @@ const adapters = {
       }));
       return { text: JSON.stringify({ fills: plan, questions: [], notes: 'Mock provider: heuristic matching only.' }) };
     }
+    if (opts.task && opts.task.kind === 'normalize') {
+      const { proposeFromFile } = require('./importer');
+      const r = proposeFromFile(opts.task.file || {});
+      return { text: JSON.stringify({ fields: r.proposals.map((x) => ({ key: x.key, value: x.value, evidence: 'mock: heuristic' })) }) };
+    }
     const last = [...messages].reverse().find((m) => m.role === 'user');
+    const content = String(last?.content || '');
+    const userMsg = (/USER MESSAGE: ([\s\S]*)$/.exec(content) || ['', content.split('\n').pop()])[1].slice(0, 200);
+    if (/<untrusted source="file:/.test(content)) {
+      const files = [...content.matchAll(/<untrusted source="file:([^"]+)">\n?([\s\S]*?)<\/untrusted>/g)];
+      return { text: `(Mock AI) I read ${files.length} attached file(s): ${files.map((f) => `**${f[1]}** (${f[2].length} chars, starts: "${f[2].trim().split('\n')[0].slice(0, 60)}")`).join('; ')}. You asked: "${userMsg}". Connect a real AI in Settings for a real summary.` };
+    }
+    if (/UPDATE STATUS:/.test(content) && /update|upgrade|new version/i.test(userMsg)) {
+      return { text: '(Mock AI) I can check for a new version of Jiv Browser. Nothing is installed without your confirmation.\n```actions\n[{"type":"check_update"}]\n```' };
+    }
+    if (last && last.images && last.images.length) return { text: `(Mock AI) I received a screenshot (${last.images.length} image). A vision model would describe the page here.` };
     return { text: `(Mock AI) I received your message: "${String(last?.content || '').split('\n').pop().slice(0, 200)}". Connect a real AI in Settings for real answers.` };
   },
 };
