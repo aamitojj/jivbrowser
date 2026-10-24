@@ -1,0 +1,6 @@
+main section.page h1 { font-size: 22px; font-weight: 400; margin: 8px 0 16px; }
+.searchhit { outline: 2px solid var(--accent); }
+.engines td.k { width: 140px; } .engines td.u { max-width: 280px; }
+.pwrow .pw { font-family: ui-monospace, Consolas, monospace; min-width: 110px; }
+.sites .perm { font-size: 12px; color: var(--muted); }
+.incog-banner { background: #3c3c3c; color: #e8eaed; }

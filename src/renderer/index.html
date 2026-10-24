@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'none'">
 <title>Jiv Browser</title>
 <link rel="icon" href="assets/favicon.png">
 <link rel="stylesheet" href="logo/logo3d.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="browser.css">
 </head>
 <body>
 <header id="top">
@@ -14,15 +15,23 @@
     <button id="brand" title="About Jiv Browser" aria-label="About Jiv Browser"></button>
     <div id="tabs" role="tablist"></div>
     <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+    <span class="grow"></span>
+    <button id="btn-tabsearch" class="icon" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs">&#8964;</button>
   </div>
   <div id="navbar">
     <button id="back" class="icon" title="Back" aria-label="Back">&#8592;</button>
     <button id="fwd" class="icon" title="Forward" aria-label="Forward">&#8594;</button>
-    <button id="reload" class="icon" title="Reload" aria-label="Reload">&#8635;</button>
+    <button id="reload" class="icon" title="Reload (Ctrl+R) - Shift+click: hard reload" aria-label="Reload">&#8635;</button>
+    <button id="home" class="icon" title="Home (Alt+Home)" aria-label="Home" hidden>&#8962;</button>
     <div id="omnibox">
+      <span id="secure" class="secure" title="Connection"></span>
       <span id="badge" class="badge none" title="Domain check">&#9679;</span>
-      <input id="address" spellcheck="false" placeholder="Search or type a web address">
+      <input id="address" spellcheck="false" placeholder="Search or type a web address" aria-autocomplete="list">
+      <button id="zoom-ind" class="omni-btn" title="Zoom - click to reset" hidden></button>
+      <button id="blocked-ind" class="omni-btn" title="Pop-ups blocked" hidden>&#10697;</button>
+      <button id="star" class="omni-btn" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab">&#9734;</button>
     </div>
+    <button id="btn-dl" class="icon" title="Downloads (Ctrl+J)" aria-label="Downloads" hidden>&#10515;<span id="dl-ring"></span></button>
     <button id="btn-fill" class="pill primary" title="Scan this page and propose values">&#10024; Fill form</button>
     <button id="btn-agent" class="pill" title="Jiv Agent: let Jiv do the steps (you approve sensitive actions)">&#129302; Agent</button>
     <button id="btn-usca" class="icon" title="US &amp; Canada visas" aria-label="US and Canada">&#127482;&#127480;</button>
@@ -31,8 +40,9 @@
     <button id="btn-checklist" class="icon" title="Document checklist" aria-label="Checklist">&#9745;</button>
     <button id="btn-profile" class="icon" title="My profile" aria-label="Profile">&#128100;</button>
     <button id="btn-update" class="icon" title="Updates" aria-label="Updates">&#8679;<span id="update-dot" hidden></span></button>
+    <span id="incog-badge" hidden>&#128373; Incognito</span>
     <div class="menuwrap">
-      <button id="btn-menu" class="icon" title="Menu" aria-label="Menu">&#8942;</button>
+      <button id="btn-jiv" class="icon" title="Jiv tools" aria-label="Jiv tools">&#9662;</button>
       <div id="menu" class="menu" hidden>
         <button data-m="usca">US &amp; Canada visas</button>
         <button data-m="slots">US visa slot finder (India)</button>
@@ -51,6 +61,16 @@
         <button data-m="about">About Jiv Browser</button>
       </div>
     </div>
+    <button id="btn-menu" class="icon" title="Customize and control Jiv Browser" aria-label="Menu">&#8942;</button>
+  </div>
+  <div id="bmbar" hidden></div>
+  <div id="infobars"></div>
+  <div id="findbar" hidden>
+    <input id="find-q" spellcheck="false" placeholder="Find in page" aria-label="Find in page">
+    <span id="find-n">0/0</span>
+    <button id="find-prev" class="icon" title="Previous (Shift+Enter)" aria-label="Previous">&#8963;</button>
+    <button id="find-next" class="icon" title="Next (Enter)" aria-label="Next">&#8964;</button>
+    <button id="find-x" class="icon" title="Close (Esc)" aria-label="Close find bar">&#10005;</button>
   </div>
 </header>
 <main id="viewport">
@@ -118,5 +138,6 @@
 <script src="logo/logo3d.js"></script>
 <script src="app.js"></script>
 <script src="v03.js"></script>
+<script src="browser.js"></script>
 </body>
 </html>

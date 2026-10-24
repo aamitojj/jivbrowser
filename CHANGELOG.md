@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.0 — 2026-10-24
+Jiv Browser is now a full everyday browser with the standard Chrome/Chromium features. The light Chrome-style look and every earlier safety rule are kept.
+
+### Added
+- **Search engines** (`src/shared/search.js`): DuckDuckGo (default), Google, Bing, Brave, Yahoo, Ecosia and Startpage, plus custom `%s` engines (https only) with keywords. Suggestions come from bookmarks, history and open tabs; remote suggestions are optional. The agent's `web_search` uses the chosen engine and keeps DuckDuckGo HTML as the fallback.
+- **Bookmarks** (`src/shared/bookmarks.js`, `jiv://bookmarks`): star (Ctrl+D), bookmarks bar with folders (Ctrl+Shift+B), manager, Netscape HTML import/export; `javascript:` links are dropped on import.
+- **History** (`jiv://history`): search, delete, recently closed, clear by time range.
+- **Downloads** (`src/main/downloads.js`, `jiv://downloads`, toolbar bubble): pause, resume, cancel, retry, open, show in folder; dangerous types are saved as `.unconfirmed` until you choose Keep.
+- **Incognito** (Ctrl+Shift+N): separate process, in-memory `jiv-incognito` session, no history, Jiv profile hidden from the agent unless enabled for that window, read-only bookmarks, dark look with a badge.
+- **Page tools:** find in page, per-site zoom, print, full screen, view source, F12, reload/hard reload, save page, reader mode (`@mozilla/readability`).
+- **Tabs:** pin, mute, duplicate, reopen closed, drag to reorder, named/coloured groups, tab search, session restore, startup pages, home button.
+- **Browser basics:** context menus, spell check, Chromium PDF viewer, per-site permissions, pop-up blocker with an infobar, clear browsing data, cookie settings (Chrome's default: block third-party cookies in Incognito).
+- **Security:** HTTPS-first for typed and linked hosts (localhost and private IPs excluded), look-alike domain warning page, encrypted password manager (`passwords.bin`, safeStorage) with origin-bound filling, opt-in address autofill.
+- **Import** bookmarks and history from Chrome, Edge and Firefox (`src/main/browserImport.js`, read from a copy via `sql.js`); passwords are never imported.
+- **Default browser:** Settings button plus installer registration (`StartMenuInternet`, `RegisteredApplications`, `JivBrowserURL`/`JivBrowserHTML`) so Jiv appears in Windows Default apps; uninstall removes it.
+- **Chrome keyboard shortcuts**, `jiv://settings` laid out like `chrome://settings`, and a user agent with the real Chromium version.
+- **Optional, off by default:** unpacked extensions, ad & tracker blocker (`@ghostery/adblocker` engine with bundled EasyList + EasyPrivacy, `assets/adblock/`), dark theme.
+
+### Safety
+- The agent may never read or type passwords: page scans blank password values, the safety validator rejects password fields, there is no IPC route from the UI or the agent to password values, and the agent refuses `jiv://` pages.
+- Each `jiv://` page runs with a strict CSP and may call only its own allow-listed channels (for example, `jiv://history` cannot call `passwords:reveal`).
+- Agent profile data is off in Incognito by default; address autofill, the ad blocker and extensions are off by default.
+
+### Fixed during this release
+- `jiv://` pages showed only their side menu: the shared helper script declared top-level names that each page declared again, which stopped the page script. The helper is now wrapped, and the smoke test fails on any `jiv://` script error.
+- The downloads bubble could open cropped to its title when it auto-opened while hidden; it now re-measures on a timer as well as on the next frame.
+- Dark/Incognito chat dock text was low-contrast.
+
+### Tests
+- Unit: 112 (20 new for search, bookmarks, history, incognito data, passwords, site permissions, import, settings and network helpers).
+- Smoke: a normal pass (164 steps; 35 new for v0.4) and a separate Incognito process pass (6 steps) on the same profile.
+- New screenshots: `ui-settings.png`, `ui-bookmarks-bar.png`, `ui-history.png`, `ui-downloads.png`, `ui-downloads-bubble.png`, `ui-incognito.png`.
+
 ## 0.3.1 — 2026-10-24
 ### Fixed
 - **Mascot missing from screenshots, and blank page area.**

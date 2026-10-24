@@ -66,6 +66,7 @@ function setCollapsed(v) {
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function renderTabs(list) {
   state.tabs = list;
+  if (window.jivChrome) { window.jivChrome.renderTabs(list); return; }
   const box = $('#tabs'); box.textContent = '';
   for (const t of list) {
     const h = hostOf(t.url);
@@ -85,7 +86,7 @@ function renderTabs(list) {
   }
 }
 function navigate(url) { aib.invoke('tabs:navigate', url); }
-$('#address').addEventListener('keydown', (e) => { if (e.key === 'Enter') { navigate(e.target.value); e.target.blur(); } });
+$('#address').addEventListener('keydown', (e) => { if (window.jivChrome) return; if (e.key === 'Enter') { navigate(e.target.value); e.target.blur(); } });
 $('#address').addEventListener('focus', (e) => e.target.select());
 $('#ntp-search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim()) { navigate(e.target.value); e.target.value = ''; } });
 $('#back').onclick = () => aib.invoke('tabs:back');
@@ -104,7 +105,7 @@ $('#modal-close').onclick = closeModal;
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); hideMenu(); } });
 function hideMenu() { if (!$('#menu').hidden) { $('#menu').hidden = true; aib.invoke('overlay:set', !$('#modal').hidden); } }
-$('#btn-menu').onclick = (e) => { e.stopPropagation(); const m = $('#menu'); m.hidden = !m.hidden; aib.invoke('overlay:set', !m.hidden || !$('#modal').hidden); };
+$('#btn-jiv').onclick = (e) => { e.stopPropagation(); const m = $('#menu'); m.hidden = !m.hidden; aib.invoke('overlay:set', !m.hidden || !$('#modal').hidden); };
 document.addEventListener('click', (e) => { if (!e.target.closest('.menuwrap')) hideMenu(); });
 const ROUTES = { import: () => importFromFile(), interview: () => startInterview(), checklist: () => openChecklist(), reminders: () => openReminders(), updates: () => openUpdates(), settings: () => openSettings(), portals: () => openPortals() };
 // ---------- branding: animated 3D logo (toolbar, new-tab page, About) ----------

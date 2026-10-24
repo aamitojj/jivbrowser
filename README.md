@@ -1,4 +1,4 @@
-# Jiv Browser (v0.3.1)
+# Jiv Browser (v0.4.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,26 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.4.0 — a full everyday browser
+See [CHANGELOG.md](CHANGELOG.md) and `research/Browser_Guide.docx` for details.
+- **Search engines:** DuckDuckGo (default), Google, Bing, Brave, Yahoo, Ecosia, Startpage, plus your own `%s` engines with keywords (type the keyword, then Space or Tab). Address-bar suggestions come from bookmarks, history and open tabs; remote suggestions are optional. The Jiv Agent's web search uses the same engine, with DuckDuckGo HTML as the fallback.
+- **Bookmarks:** star button (Ctrl+D), bookmarks bar (Ctrl+Shift+B) with folders, a bookmark manager (`jiv://bookmarks`, Ctrl+Shift+O), and Netscape HTML import/export that works with every browser.
+- **History** (`jiv://history`, Ctrl+H): search, delete entries, recently closed tabs, and clear browsing data by time range.
+- **Downloads** (`jiv://downloads`, Ctrl+J) and a toolbar bubble: pause, resume, cancel, retry, show in folder. Dangerous file types (.exe, .msi, .bat, …) are kept as `.unconfirmed` until you choose Keep or Discard.
+- **Incognito window** (Ctrl+Shift+N): a separate process with an in-memory session; no history, cookies or cache are saved; your Jiv profile is hidden from the agent unless you turn it on for that window; bookmarks are read-only.
+- **Page tools:** find in page (Ctrl+F, F3), per-site zoom, print, full screen (F11), view source (Ctrl+U), developer tools (F12), reload and hard reload, save page, reader mode.
+- **Tabs:** pin, mute, duplicate, reopen closed (Ctrl+Shift+T), drag to reorder, tab groups with names and colours, tab search (Ctrl+Shift+A), session restore, startup pages and a home button.
+- **Also:** right-click menus for pages, links, images and text; spell check; Chromium's PDF viewer; per-site permissions (camera, mic, location, notifications, pop-ups…); pop-up blocker; clear browsing data and cookie settings.
+- **Security:** HTTPS-first, warnings for look-alike domains of visa/government sites, and an encrypted password manager (safeStorage). Address autofill only after you turn it on.
+- **Import** bookmarks and history from Chrome, Edge and Firefox. Set Jiv as your default browser. Chrome keyboard shortcuts. A `jiv://settings` page laid out like `chrome://settings`. The user agent reports the real Chromium version.
+- **Optional, all off by default:** unpacked extensions, an EasyList/EasyPrivacy ad & tracker blocker (lists bundled), dark theme.
+
+### Browser safety rules added in v0.4
+- The Jiv Agent can never read, type, or receive a password. Page scans blank password values, the planner rejects password fields, saved passwords are only released to the matching origin by the password manager itself, and no IPC route exposes them to the AI.
+- The agent does not read or act on `jiv://` pages, and each `jiv://` page can only call its own allow-listed channels.
+- Incognito keeps your Jiv profile away from the agent unless you switch it on for that window.
+- The ad blocker, extensions and address autofill are off until you turn them on.
 
 ## What's new in v0.3.1
 See [CHANGELOG.md](CHANGELOG.md) for details.
@@ -87,7 +107,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details.
   - A document checklist built from the KB, with auto-ticks and passport-validity checks.
   - Reminders and alerts.
 
-The research documents are in `research/` (Research.docx, Architecture.docx and User_Guide.docx). To regenerate them, run `npm run docs`.
+The research documents are in `research/` (Research.docx, Architecture.docx, User_Guide.docx and, new in v0.4, Browser_Guide.docx). To regenerate them, run `npm run docs`.
 
 ## Safety rules (enforced in code)
 - It never clicks submit, sign or pay, and it never fills passwords, card details or captchas. A file goes into an upload field only after you choose it and approve that upload. It doesn't try to bypass captchas.
@@ -107,10 +127,10 @@ npm run fixtures:widgets                    # rebuild the test-only widget libra
 npm run dist:all
 ```
 This command builds:
-- `dist/Jiv-Browser-Portable-0.3.1.exe`
-- `dist/Jiv-Browser-0.3.1-win-x64.zip`
+- `dist/Jiv-Browser-Portable-0.4.0.exe`
+- `dist/Jiv-Browser-0.4.0-win-x64.zip`
 - `dist/win-unpacked/`
-- `dist/Jiv-Browser-Setup-0.3.1.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
+- `dist/Jiv-Browser-Setup-0.4.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
 
 The installer is built with native `makensis` (3.x) from `build/installer.nsi`. The icon and version info are stamped into the exe by `scripts/after-pack.js`.
 
@@ -121,6 +141,18 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - Publish the installer, `latest.yml` and `.sig.json` to your feed yourself. Then set the feed in the app's **Updates** panel.
 
 ## Known limitations
+- **v0.4 browser features:**
+  - Ctrl+N opens a new tab, not a second normal window (Incognito does open its own window and process).
+  - The pop-up blocker uses a user-gesture heuristic (a click or key press in that tab within the last 5 seconds), so a few legitimate pop-ups may be blocked; allow them from the infobar or per site.
+  - "Clear browsing data" removes history and downloads by time range, but cookies, site data, cache and saved passwords are cleared for all time.
+  - Windows makes you confirm the default browser in Windows Settings; the installer registers Jiv so it appears there.
+  - Extensions: unpacked folders only, Electron's partial Chrome extension API, no Chrome Web Store.
+  - The ad-block lists are bundled at build time (`node scripts/build_adblock.js`) and do not update on their own.
+  - Passwords are not imported from other browsers (bookmarks and history are).
+  - Find in page is a bar under the toolbar, not a floating box.
+  - The dark theme covers the browser UI, popovers, `jiv://` pages and the chat dock, but not every older panel.
+  - Spell check uses Electron's spell checker (the Windows spell checker on Windows); only the dictionaries Windows has installed are available.
+  - The Windows build and installer were built on Linux and not run on real Windows.
 - The exe files aren't Authenticode-signed, so SmartScreen will warn.
 - The NSIS installer hasn't been run on real Windows yet.
 - OCR accuracy depends on scan quality, so check the review screen. Hindi OCR is slower and less accurate than English.

@@ -81,10 +81,19 @@ function createAgentHost(ctx) {
         case 'scroll': { if (!t) return { ok: false }; await bridge.scrollPage(t.view.webContents, Number(args.dy) || 600); return { ok: true }; }
         case 'search_kb': return { ok: true, hits: ctx.kb.search(String(args.query || ''), 5).map((h) => ({ title: h.title, text: String(h.text).slice(0, 500), source: h.url || h.source || undefined })) };
         case 'web_search': {
-          const nt = ctx.createTab('https://duckduckgo.com/html/?q=' + encodeURIComponent(String(args.query || '')));
-          await waitLoad(nt.view.webContents);
-          const p = await ctx.scan();
-          return { ok: true, url: p.url, results: safety.wrapUntrusted('web-search', p.textSample || '', 3000) };
+          // the search engine chosen in Settings → Search engine; DuckDuckGo's HTML page if that one is unusable
+          const q = String(args.query || '').slice(0, 500);
+          const urls = ctx.searchUrls ? ctx.searchUrls(q) : { primary: 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), fallback: null, name: 'DuckDuckGo' };
+          const nt = ctx.createTab(urls.primary);
+          await waitLoad(nt.view.webContents, 15000);
+          let p = null; try { p = await ctx.scan(); } catch { p = null; }
+          let engine = urls.name;
+          if (urls.fallback && urls.fallback !== urls.primary && (!p || p.hasCaptcha || (p.textSample || '').length < 200)) {
+            await nt.view.webContents.loadURL(urls.fallback).catch(() => {});
+            await waitLoad(nt.view.webContents, 15000);
+            p = await ctx.scan(); engine = 'DuckDuckGo (fallback)';
+          }
+          return { ok: true, url: p.url, engine, results: safety.wrapUntrusted('web-search', p.textSample || '', 3000) };
         }
         case 'read_files': return { ok: true, files: ctx.files.list().slice(0, 5).map((f) => { const d = ctx.files.get(f.id); return { name: f.name, kind: f.kind, text: safety.wrapUntrusted(`file:${f.name}`, d ? d.text : '', 2500) }; }) };
         case 'save_capture': { const r = await ctx.capture.exportFiles({ formats: ['pdf', 'json'], scope: 'page', folder: ctx.SMOKE ? process.env.AIB_SMOKE_OUT && require('path').join(process.env.AIB_SMOKE_OUT, 'agent') : undefined }); return r.canceled ? { ok: false, error: 'You cancelled the folder choice.' } : { ok: true, files: r.files.map((f) => require('path').basename(f)), note: `Saved ${r.files.length} file(s) in ${r.folder}` }; }

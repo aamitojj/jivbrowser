@@ -1,7 +1,7 @@
 {
   "name": "jiv-browser",
   "productName": "Jiv Browser",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Jiv Browser: an AI-guided Windows browser that helps fill visa application forms with any local or cloud LLM, analyses your documents and keeps your profile encrypted. Never submits or pays on its own.",
   "main": "src/main/main.js",
   "author": "Jiv Browser project",
@@ -18,7 +18,7 @@
     "dist:installer": "node scripts/build-installer.js",
     "dist:all": "npm run dist:win && npm run dist:installer",
     "sign:update": "node scripts/sign-update.js",
-    "docs": "python3 scripts/make_docs.py && python3 scripts/make_docs_v03.py",
+    "docs": "python3 scripts/make_docs.py && python3 scripts/make_docs_v03.py && python3 scripts/make_docs_v04.py",
     "fixtures:widgets": "node scripts/build_widget_fixtures.js",
     "icons": "python3 scripts/make_icons.py",
     "logo:render": "electron scripts/render-logo.js video && electron scripts/render-logo.js taskbar && electron scripts/render-logo.js preview"
@@ -48,6 +48,7 @@
     "files": [
       "src/**/*",
       "kb/**/*",
+      "assets/**/*",
       "build/icon.png",
       "build/icon.ico",
       "build/icons/*.png",
@@ -112,6 +113,8 @@
     "afterPack": "./scripts/after-pack.js"
   },
   "dependencies": {
+    "@ghostery/adblocker": "^2.20.1",
+    "@mozilla/readability": "^0.6.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "@tesseract.js-data/hin": "1.0.0",
     "electron-updater": "^6.8.11",
@@ -119,6 +122,7 @@
     "jszip": "^3.10.1",
     "mammoth": "^1.13.0",
     "pdfjs-dist": "^5.6.205",
+    "sql.js": "^1.15.1",
     "tesseract.js": "^7.0.0"
   }
 }

@@ -4,7 +4,19 @@
  * so page JavaScript cannot see or tamper with it, and nothing is exposed to the page.
  * Commands arrive from the main process over IPC; results go back the same way.
  */
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
+
+// jiv:// browser pages (settings, history, …): a narrow bridge for the top frame only. The Jiv Agent
+// commands below are refused on these pages; web pages can never reach this bridge (they can't load jiv:).
+const IS_JIV = location.protocol === 'jiv:';
+if (IS_JIV && window === window.top) {
+  const listeners = [];
+  ipcRenderer.on('jiv:event', (_e, m) => { for (const cb of listeners) { try { cb(m); } catch { /* ignore */ } } });
+  contextBridge.exposeInMainWorld('jivInternal', {
+    invoke: (ch, args) => ipcRenderer.invoke('jiv:internal', String(ch), args),
+    on: (cb) => { if (typeof cb === 'function') listeners.push(cb); },
+  });
+}
 
 const FRAME_TOKEN = Math.random().toString(36).slice(2, 7);
 const elToId = new WeakMap();
@@ -634,6 +646,7 @@ window.addEventListener('change', (e) => { if (!e.isTrusted || filling) return; 
 
 ipcRenderer.on('aib:cmd', async (_e, msg) => {
   let result; let error;
+  if (IS_JIV) { ipcRenderer.send('aib:res', { reqId: msg.reqId, frameToken: FRAME_TOKEN, result: null, error: 'Jiv browser pages are off-limits to the Jiv Agent.' }); return; }
   try {
     switch (msg.cmd) {
       case 'extract': result = extract(); break;
@@ -655,3 +668,123 @@ ipcRenderer.on('aib:cmd', async (_e, msg) => {
   } catch (e) { error = String(e && e.message || e); }
   ipcRenderer.send('aib:res', { reqId: msg.reqId, frameToken: FRAME_TOKEN, result, error });
 });
+
+// ---------------- everyday-browser helpers (v0.4) ----------------
+// Pop-up blocker: tell main about real (trusted) user gestures, at most once a second.
+let lastGestureSent = 0;
+function gesture(e) { if (!e.isTrusted) return; const n = Date.now(); if (n - lastGestureSent > 1000) { lastGestureSent = n; ipcRenderer.send('aib:gesture'); } }
+window.addEventListener('pointerdown', gesture, true);
+window.addEventListener('keydown', gesture, true);
+
+// ---------------- password manager & address autofill (isolated world; the agent has no route here) ----------------
+const WEB = /^https?:$/.test(location.protocol);
+const isPw = (el) => el && el.tagName === 'INPUT' && el.type === 'password';
+const isTextLike = (el) => el && el.tagName === 'INPUT' && ['text', 'email', 'tel', ''].includes(el.type || '') ;
+function userFieldFor(pw) {
+  const scope = pw.form || document;
+  const inputs = [...scope.querySelectorAll('input')].filter((i) => isTextLike(i) && isVisible(i));
+  const before = inputs.filter((i) => i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const ac = (i) => (i.autocomplete || '').toLowerCase();
+  return before.reverse().find((i) => /username|email/.test(ac(i)) || /user|email|login|account/i.test(`${i.name} ${i.id}`)) || before[0] || null;
+}
+function setNative(el, v) {
+  const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  d.set.call(el, v);
+  el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+// 1) offer to save after a trusted submit / sign-in click
+let lastOffered = '';
+function offerSave(root) {
+  if (!WEB) return;
+  const pws = [...(root || document).querySelectorAll('input[type=password]')].filter((p) => p.value);
+  if (!pws.length) return;
+  const pw = pws[pws.length - 1]; // sign-up / change forms: the last one is the new password
+  const u = userFieldFor(pws[0]);
+  const key = `${u ? u.value : ''}\u0001${pw.value}`;
+  if (key === lastOffered) return;
+  lastOffered = key;
+  ipcRenderer.send('pw:candidate', { username: u ? u.value : '', password: pw.value });
+}
+window.addEventListener('submit', (e) => { if (e.isTrusted || e.submitter) offerSave(e.target); }, true);
+window.addEventListener('click', (e) => {
+  if (!e.isTrusted) return;
+  const b = e.target && e.target.closest && e.target.closest('button,input[type=submit],[role=button]');
+  if (!b) return;
+  const scope = b.form || b.closest('form') || document;
+  if (/sign.?in|log.?in|continue|next|submit|create|register|sign.?up|save/i.test(`${b.textContent} ${b.value || ''} ${b.getAttribute('aria-label') || ''}`) || b.type === 'submit') setTimeout(() => offerSave(scope), 0);
+}, true);
+window.addEventListener('keydown', (e) => { if (e.isTrusted && e.key === 'Enter' && isPw(e.target)) setTimeout(() => offerSave(e.target.form || document), 0); }, true);
+
+// 2) autofill dropdown in a CLOSED shadow root (page scripts and the agent's page reader can't see or click it)
+let dd = null; let ddRoot = null; let ddFor = null;
+function dropdown() {
+  if (dd) return ddRoot;
+  dd = document.createElement('jiv-autofill');
+  ddRoot = dd.attachShadow({ mode: 'closed' });
+  const s = dd.style; s.all = 'initial'; s.position = 'fixed'; s.zIndex = '2147483647'; s.display = 'none';
+  document.documentElement.appendChild(dd);
+  return ddRoot;
+}
+function hideDropdown() { if (dd) dd.style.display = 'none'; ddFor = null; }
+function showDropdown(field, items) {
+  const root = dropdown(); root.textContent = '';
+  const box = document.createElement('div');
+  Object.assign(box.style, { font: '13px/1.35 system-ui, "Segoe UI", sans-serif', background: '#fff', color: '#1f1f1f', border: '1px solid #dadce0', borderRadius: '8px', boxShadow: '0 4px 16px rgba(0,0,0,.18)', padding: '4px 0', minWidth: '240px', maxWidth: '360px' });
+  const head = document.createElement('div'); head.textContent = items.head; Object.assign(head.style, { padding: '4px 12px', fontSize: '11px', color: '#5f6368' }); box.appendChild(head);
+  for (const it of items.rows) {
+    const row = document.createElement('div'); row.textContent = it.label;
+    Object.assign(row.style, { padding: '7px 12px', cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
+    row.addEventListener('mouseenter', () => { row.style.background = '#e8f0fe'; });
+    row.addEventListener('mouseleave', () => { row.style.background = ''; });
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); if (!e.isTrusted) return; it.pick(); hideDropdown(); });
+    box.appendChild(row);
+  }
+  root.appendChild(box);
+  const r = field.getBoundingClientRect();
+  dd.style.left = Math.round(r.left) + 'px'; dd.style.top = Math.round(r.bottom + 2) + 'px'; dd.style.display = 'block';
+  ddFor = field;
+}
+let pwItems = null;
+async function pwQuery() { if (pwItems) return pwItems; try { pwItems = (await ipcRenderer.invoke('pw:query')).items || []; } catch { pwItems = []; } return pwItems; }
+const ADDR_GUESS = [[/e-?mail/i, 'email'], [/phone|mobile|tel/i, 'tel'], [/zip|postal|post.?code|pin.?code/i, 'postal-code'], [/city|town/i, 'address-level2'], [/state|province|region/i, 'address-level1'], [/country/i, 'country-name'], [/address.?(line)?.?2|apt|suite/i, 'address-line2'], [/address|street/i, 'address-line1'], [/first.?name|given/i, 'given-name'], [/last.?name|surname|family/i, 'family-name'], [/full.?name|^name$/i, 'name']];
+const ADDR_OK = new Set(['name', 'given-name', 'family-name', 'email', 'tel', 'street-address', 'address-line1', 'address-line2', 'address-level2', 'address-level1', 'postal-code', 'country', 'country-name', 'organization']);
+function addrToken(el) {
+  if (!el || !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) || isPw(el) || ['hidden', 'checkbox', 'radio', 'file', 'submit', 'button', 'password'].includes(el.type)) return null;
+  const ac = String(el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter((x) => !/^(section-|shipping|billing|home|work)/.test(x)).pop();
+  if (ac && ADDR_OK.has(ac)) return ac;
+  if (ac === 'off' || /cc-|one-time|password/.test(ac || '')) return null;
+  const k = `${el.name} ${el.id}`; for (const [re, t] of ADDR_GUESS) if (re.test(k)) return t;
+  return null;
+}
+let addrInfo = null;
+window.addEventListener('focusin', async (e) => {
+  if (!WEB) return;
+  const el = e.target;
+  if (isPw(el) || (isTextLike(el) && el.form && el.form.querySelector('input[type=password]') && userFieldFor(el.form.querySelector('input[type=password]')) === el)) {
+    const items = await pwQuery();
+    if (!items.length || document.activeElement !== el) return;
+    const pw = isPw(el) ? el : el.form.querySelector('input[type=password]');
+    const user = isPw(el) ? userFieldFor(el) : el;
+    showDropdown(el, { head: 'Saved passwords (Jiv Browser)', rows: items.map((it) => ({ label: `${it.username || '(no username)'}  ••••••••`, pick: async () => { const c = await ipcRenderer.invoke('pw:fill', { id: it.id }); if (!c) return; filling = true; try { if (user && c.username) setNative(user, c.username); setNative(pw, c.password); } finally { filling = false; } } })) });
+    return;
+  }
+  const tok = addrToken(el); if (!tok) return;
+  const scope = el.form || document;
+  const fields = [...scope.querySelectorAll('input,select,textarea')].filter((f) => isVisible(f) && addrToken(f));
+  if (fields.length < 2) return;
+  if (!addrInfo) { try { addrInfo = await ipcRenderer.invoke('addr:query'); } catch { addrInfo = { available: false }; } }
+  if (!addrInfo.available || document.activeElement !== el) return;
+  showDropdown(el, { head: 'Fill address from your Jiv profile', rows: [{ label: addrInfo.summary || 'Your address', pick: async () => {
+    const vals = await ipcRenderer.invoke('addr:fill', { tokens: [...new Set(fields.map(addrToken))] });
+    filling = true;
+    try {
+      for (const f of fields) {
+        const v = vals[addrToken(f)]; if (!v || f.value) continue;
+        if (f.tagName === 'SELECT') { const o = [...f.options].find((x) => x.value.toLowerCase() === v.toLowerCase() || x.textContent.trim().toLowerCase() === v.toLowerCase()); if (o) { f.value = o.value; f.dispatchEvent(new Event('change', { bubbles: true })); } } else if (f.tagName === 'TEXTAREA') { f.value = v; f.dispatchEvent(new Event('input', { bubbles: true })); } else setNative(f, v);
+      }
+    } finally { filling = false; }
+  } }] });
+}, true);
+window.addEventListener('focusout', () => setTimeout(() => { if (ddFor && document.activeElement !== ddFor) hideDropdown(); }, 150), true);
+window.addEventListener('scroll', () => { if (ddFor) hideDropdown(); }, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hideDropdown(); }, true);

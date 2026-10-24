@@ -1,0 +1,8 @@
+.dl { align-items: flex-start; padding: 14px 20px; }
+.dl .ico { width: 32px; height: 32px; border-radius: 6px; background: var(--hover); display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; }
+.dl .name { font-weight: 500; }
+.dl .name.gone { text-decoration: line-through; color: var(--muted); }
+.dl .acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+.bar > div { height: 100%; background: var(--accent); width: 0; }
+.danger-text { color: var(--danger); font-size: 13px; margin-top: 4px; }

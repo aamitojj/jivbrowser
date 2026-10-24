@@ -1,0 +1,286 @@
+'use strict';
+/* jiv://settings — chrome://settings-like page. Talks only to the allow-listed channels via jivInternal. */
+const { api, $, $$, h, toast, safe, switchEl, dialog, confirmDlg } = window.jiv;
+let B = null; // public browser settings
+const main = $('#main');
+const save = async (partial, msg) => { const r = await safe(api('browser:save', partial), msg); if (r) B = r; return r; };
+
+const card = (...rows) => h('div', { class: 'card' }, rows);
+const row = (title, sub, ...right) => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { text: title }), sub ? h('div', { class: 'sub', text: sub }) : null), right);
+const toggleRow = (title, sub, get, set) => row(title, sub, switchEl(get(), set, title));
+const section = (id, title, ...kids) => h('section', { class: 'page', id: 's-' + id, 'data-s': id }, h('h1', { text: title }), kids);
+
+// ---------------- You and Jiv ----------------
+async function youSection() {
+  const imp = h('div');
+  const s = section('you', 'You and Jiv',
+    card(row('Jiv AI assistant', 'Your Jiv profile, AI keys (kept in the OS keychain), research and agent settings', h('button', { text: 'Open', onclick: () => api('jiv:openAiSettings') }))),
+    h('h2', { text: 'Import bookmarks and settings', 'data-anchor': 'import' }), imp);
+  const det = await safe(api('importer:detect')) || [];
+  const list = det.length ? det : [];
+  const sel = h('select', { 'aria-label': 'Browser to import from' }, list.map((d) => h('option', { value: d.id, text: d.name + (d.available ? '' : ' (not found on this PC)'), disabled: !d.available })));
+  const cbB = h('input', { type: 'checkbox', checked: true }); const cbH = h('input', { type: 'checkbox', checked: true });
+  imp.append(card(
+    row('Import from', 'Chrome, Edge and Firefox profiles on this PC are read from a copy; nothing is changed there. Passwords are not imported.', sel),
+    h('div', { class: 'row' }, h('label', {}, cbB, ' Bookmarks'), h('label', {}, cbH, ' Browsing history'), h('div', { class: 'grow' }),
+      h('button', { class: 'primary', text: 'Import', disabled: !list.some((d) => d.available), onclick: async () => {
+        const r = await safe(api('importer:run', { source: sel.value, bookmarks: cbB.checked, history: cbH.checked }));
+        if (r) toast(`Imported ${r.bookmarks} bookmarks and ${r.history} history entries from ${r.source}.`);
+      } })),
+    row('Bookmarks HTML file', 'Import or export the standard Netscape bookmarks file (works with every browser).',
+      h('button', { text: 'Import file', onclick: async () => { const r = await safe(api('bookmarks:import')); if (r) toast(`Imported ${r.count || 0} bookmarks.`); } }),
+      h('button', { text: 'Export', onclick: async () => { const r = await safe(api('bookmarks:export')); if (r) toast('Saved to ' + r); } }))));
+  return s;
+}
+
+// ---------------- Autofill and passwords ----------------
+async function autofillSection() {
+  const pwList = h('div', { class: 'card' }); const never = h('div');
+  const info = await safe(api('browser:info')) || {};
+  async function renderPw() {
+    const r = await safe(api('passwords:list')) || { items: [], never: [] };
+    pwList.textContent = '';
+    if (!r.items.length) pwList.append(h('div', { class: 'row' }, h('div', { class: 'sub', text: 'Saved passwords will appear here.' })));
+    for (const p of r.items) {
+      const pw = h('span', { class: 'pw', text: '••••••••' }); let shown = false; let timer = null;
+      pwList.append(h('div', { class: 'row pwrow' }, h('div', { class: 'grow ell' }, h('div', { text: p.origin }), h('div', { class: 'sub', text: p.username || '(no username)' })), pw,
+        h('button', { class: 'icon', title: 'Show password', 'aria-label': 'Show password', text: '👁', onclick: async () => {
+          if (shown) { pw.textContent = '••••••••'; shown = false; return; }
+          const v = await safe(api('passwords:reveal', p.id)); if (v == null) return;
+          pw.textContent = v; shown = true; clearTimeout(timer); timer = setTimeout(() => { pw.textContent = '••••••••'; shown = false; }, 30000);
+        } }),
+        h('button', { class: 'icon', title: 'Delete', 'aria-label': 'Delete password', text: '🗑', onclick: async () => { if (await confirmDlg('Delete password?', `${p.username || ''} on ${p.origin}`, 'Delete')) { await safe(api('passwords:delete', p.id), 'Password deleted'); renderPw(); } } })));
+    }
+    never.textContent = '';
+    if (r.never.length) never.append(h('h2', { text: 'Never saved' }), card(...r.never.map((o) => row(o, null, h('button', { class: 'icon', text: '✕', title: 'Remove', onclick: async () => { await safe(api('passwords:removeNever', o)); renderPw(); } })))));
+  }
+  await renderPw();
+  const s = section('autofill', 'Autofill and passwords',
+    h('h2', { text: 'Password Manager', 'data-anchor': 'passwords' }),
+    h('div', { class: 'warnbox', text: `Passwords are encrypted on this PC (${info.passwordsEncrypted === 'os' ? 'Windows DPAPI / OS keychain' : 'OS encryption unavailable - stored with a local key'}). The Jiv Agent can never read, fill or type a password; only you can, by clicking a saved login in the page dropdown.` }),
+    card(toggleRow('Offer to save passwords', null, () => B.passwords.offer, (v) => save({ passwords: { ...B.passwords, offer: v } }, 'Saved')),
+      toggleRow('Show saved logins when you click a sign-in field', 'You still pick the login yourself; nothing is filled automatically.', () => B.passwords.autofill, (v) => save({ passwords: { ...B.passwords, autofill: v } }, 'Saved'))),
+    h('h2', { text: 'Saved passwords' }), pwList, never,
+    h('h2', { text: 'Addresses and more' }),
+    card(toggleRow('Offer to fill addresses from my Jiv profile', 'Off by default. When on, address forms show a "Fill address" suggestion; fields are only filled after you click it.', () => B.addressAutofill, (v) => save({ addressAutofill: v }, v ? 'Address autofill is on' : 'Address autofill is off')),
+      B.incognito ? toggleRow('Use my Jiv profile in this Incognito window', 'Off by default in Incognito (also for the Jiv Agent).', () => info.profileShared, async (v) => { await safe(api('incognito:shareProfile', v)); }) : null,
+      row('Edit profile', 'Name, address, phone and documents live in your Jiv profile', h('button', { text: 'Open', onclick: () => api('jiv:openAiSettings') }))));
+  return s;
+}
+
+// ---------------- Privacy and security ----------------
+const PERM_LABEL = { camera: 'Camera', microphone: 'Microphone', geolocation: 'Location', notifications: 'Notifications', popups: 'Pop-ups and redirects', clipboard: 'Clipboard', midi: 'MIDI devices' };
+async function privacySection() {
+  const sitesBox = h('div');
+  async function renderSites() {
+    const r = await safe(api('sites:list')) || { perms: {}, zoom: {}, httpOk: {}, defaults: B.permDefaults };
+    sitesBox.textContent = '';
+    sitesBox.append(h('h2', { text: 'Default behaviour' }), card(...Object.keys(PERM_LABEL).map((k) => {
+      const opts = k === 'popups' ? [['block', "Don't allow sites to send pop-ups"], ['allow', 'Sites can send pop-ups']] : [['ask', 'Sites can ask'], ['block', "Don't allow sites to ask"]];
+      const sel = h('select', { 'aria-label': PERM_LABEL[k] }, opts.map(([v, l]) => h('option', { value: v, text: l })));
+      sel.value = B.permDefaults[k] || opts[0][0];
+      sel.addEventListener('change', () => save({ permDefaults: { [k]: sel.value } }, 'Saved'));
+      return row(PERM_LABEL[k], null, sel);
+    })));
+    const origins = Object.keys(r.perms);
+    sitesBox.append(h('h2', { text: 'Per-site permissions' }), card(...(origins.length ? origins.map((o) => h('div', { class: 'row' },
+      h('div', { class: 'grow ell' }, h('div', { text: o }), h('div', { class: 'perm', text: Object.entries(r.perms[o]).map(([p, v]) => `${PERM_LABEL[p] || p}: ${v}`).join(' · ') })),
+      h('button', { text: 'Reset', onclick: async () => { await safe(api('sites:reset', o), 'Reset'); renderSites(); } }))) : [row('No sites have special permissions', null)])));
+    const zooms = Object.entries(r.zoom);
+    sitesBox.append(h('h2', { text: 'Zoom levels' }), card(...(zooms.length ? zooms.map(([host, f]) => row(host, Math.round(f * 100) + '%', h('button', { class: 'icon', text: '✕', title: 'Remove', onclick: async () => { await safe(api('sites:reset', 'https://' + host)); renderSites(); } }))) : [row('No per-site zoom levels', null)])));
+    const http = Object.keys(r.httpOk);
+    if (http.length) sitesBox.append(h('h2', { text: 'Sites allowed to load over HTTP' }), card(...http.map((host) => row(host, null, h('button', { class: 'icon', text: '✕', onclick: async () => { await safe(api('sites:reset', 'http://' + host)); renderSites(); } })))));
+    sitesBox.append(h('div', { class: 'row' }, h('button', { class: 'danger', text: 'Reset all site settings', onclick: async () => { if (await confirmDlg('Reset all site settings?', 'Permissions, zoom levels and HTTP exceptions for every site.', 'Reset')) { await safe(api('sites:clear'), 'Site settings reset'); renderSites(); } } })));
+  }
+  // clear browsing data panel
+  const range = h('select', { 'aria-label': 'Time range' }, [['hour', 'Last hour'], ['day', 'Last 24 hours'], ['week', 'Last 7 days'], ['month', 'Last 4 weeks'], ['all', 'All time']].map(([v, l]) => h('option', { value: v, text: l })));
+  const cb = {}; const item = (k, label, sub, on = true) => { cb[k] = h('input', { type: 'checkbox', checked: on, id: 'cb-' + k }); return h('label', { class: 'radio', for: 'cb-' + k }, cb[k], h('div', {}, h('div', { text: label }), sub ? h('div', { class: 'sub', text: sub }) : null)); };
+  const clearCard = card(row('Time range', null, range), item('history', 'Browsing history', 'Clears history and the recently-closed list'), item('downloads', 'Download history', 'Files stay on disk'),
+    item('cookies', 'Cookies and other site data', 'Signs you out of most sites (cleared for all time)'), item('cache', 'Cached images and files', '(cleared for all time)'),
+    item('passwords', 'Passwords', null, false), item('sites', 'Site settings', null, false),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'primary', id: 'clear-run', text: 'Clear data', onclick: async () => {
+      const o = { range: range.value }; for (const k of Object.keys(cb)) o[k] = cb[k].checked; o.closed = o.history;
+      const r = await safe(api('clear:run', o)); if (r) toast(r.done.length ? 'Cleared: ' + r.done.join(', ') + (r.note ? '. ' + r.note : '') : 'Nothing selected');
+    } })));
+  range.value = 'hour';
+  const cookieRadios = [['allow', 'Allow third-party cookies'], ['block3pIncognito', 'Block third-party cookies in Incognito'], ['block3p', 'Block third-party cookies'], ['blockAll', 'Block all cookies (not recommended)']].map(([v, l]) => {
+    const r = h('input', { type: 'radio', name: 'cookies', value: v, checked: B.cookies === v }); r.addEventListener('change', () => save({ cookies: v }, 'Saved'));
+    return h('label', { class: 'radio' }, r, h('span', { text: l }));
+  });
+  await renderSites();
+  return section('privacy', 'Privacy and security',
+    h('h2', { text: 'Clear browsing data', 'data-anchor': 'clear' }), clearCard,
+    h('h2', { text: 'Third-party cookies' }), card(...cookieRadios),
+    h('h2', { text: 'Security' }),
+    card(toggleRow('Safe Browsing (look-alike & phishing warnings)', 'Warns before opening sites that imitate official or well-known sites. Runs on this PC; no URLs are sent anywhere.', () => B.safeBrowsing, (v) => save({ safeBrowsing: v }, 'Saved')),
+      toggleRow('Always use secure connections (HTTPS-First)', 'Upgrades navigations to HTTPS and warns before loading a site that doesn\'t support it.', () => B.httpsFirst, (v) => save({ httpsFirst: v }, 'Saved')),
+      toggleRow('Send a "Do Not Track" request', null, () => B.doNotTrack, (v) => save({ doNotTrack: v }, 'Saved'))),
+    h('h2', { text: 'Site settings' }), sitesBox);
+}
+
+// ---------------- Appearance ----------------
+function appearanceSection() {
+  const theme = h('select', { 'aria-label': 'Theme' }, [['light', 'Light (default)'], ['dark', 'Dark'], ['system', 'Use system setting']].map(([v, l]) => h('option', { value: v, text: l })));
+  theme.value = B.theme; theme.addEventListener('change', async () => { const r = await safe(api('theme:set', theme.value), 'Theme changed'); if (r) B = r; });
+  const home = h('input', { type: 'url', placeholder: 'New tab page', value: B.homeUrl || '', 'aria-label': 'Home page URL' });
+  home.addEventListener('change', () => save({ homeUrl: home.value }, home.value ? 'Home page saved' : 'Home button opens the new-tab page'));
+  return section('appearance', 'Appearance',
+    card(row('Theme', B.incognito ? 'Incognito windows are always dark' : null, theme),
+      toggleRow('Show home button', null, () => B.showHome, (v) => save({ showHome: v }, 'Saved')),
+      row('Home page', 'Leave empty to use the new-tab page', home),
+      toggleRow('Show bookmarks bar', 'Ctrl+Shift+B', () => B.showBookmarksBar, (v) => save({ showBookmarksBar: v }, 'Saved'))));
+}
+
+// ---------------- Search engine ----------------
+async function searchSection() {
+  const box = h('div');
+  async function render() {
+    const c = await safe(api('search:get')); if (!c) return;
+    const def = h('select', { id: 'default-engine', 'aria-label': 'Search engine used in the address bar' }, c.engines.map((e) => h('option', { value: e.id, text: e.name })));
+    def.value = c.defaultId;
+    def.addEventListener('change', async () => { await safe(api('search:setDefault', def.value), 'Default search engine changed'); render(); });
+    const tbl = h('table', { class: 'list engines' }, h('tr', {}, h('th', { text: 'Search engine' }), h('th', { text: 'Shortcut' }), h('th', { text: 'URL with %s in place of query' }), h('th', {})),
+      c.engines.map((e) => h('tr', {}, h('td', {}, e.name, e.id === c.defaultId ? h('span', { class: 'pill', text: 'Default' }) : null), h('td', { class: 'k mono', text: e.keyword }), h('td', { class: 'u ell mono', text: e.url, title: e.url }),
+        h('td', {}, e.id !== c.defaultId ? h('button', { class: 'icon', title: 'Make default', text: '★', onclick: async () => { await safe(api('search:setDefault', e.id), `${e.name} is now the default`); render(); } }) : null,
+          h('button', { class: 'icon', title: 'Edit', text: '✎', onclick: async () => {
+            const f = e.builtin ? [{ name: 'keyword', label: 'Shortcut (type it then a space in the address bar)', value: e.keyword }] : [{ name: 'name', label: 'Search engine', value: e.name }, { name: 'keyword', label: 'Shortcut', value: e.keyword }, { name: 'url', label: 'URL with %s in place of query', value: e.url }];
+            const r = await dialog('Edit search engine', f); if (!r) return;
+            await safe(api('search:save', { ...e, ...r }), 'Saved'); render();
+          } }),
+          !e.builtin && e.id !== c.defaultId ? h('button', { class: 'icon', title: 'Delete', text: '🗑', onclick: async () => { await safe(api('search:remove', e.id), 'Deleted'); render(); } }) : null))));
+    box.textContent = '';
+    box.append(card(row('Search engine used in the address bar', 'The Jiv Agent\'s web search uses it too (with a DuckDuckGo fallback).', def)),
+      h('h2', { text: 'Manage search engines and site search' }),
+      card(h('div', { class: 'row' }, h('div', { class: 'grow sub', text: 'Type a shortcut then Space or Tab in the address bar to search that site.' }),
+        h('button', { text: 'Add', id: 'add-engine', onclick: async () => {
+          const r = await dialog('Add search engine', [{ name: 'name', label: 'Search engine' }, { name: 'keyword', label: 'Shortcut' }, { name: 'url', label: 'URL with %s in place of query', placeholder: 'https://example.com/search?q=%s' }], 'Add');
+          if (!r) return; await safe(api('search:save', r), 'Search engine added'); render();
+        } })), h('div', { class: 'row' }, tbl)),
+      card(toggleRow('Show search suggestions from the search engine', 'Off by default: what you type is sent to the engine as you type. History and bookmark suggestions always work offline.', () => c.remoteSuggest, async (v) => { await safe(api('search:remoteSuggest', v), 'Saved'); })));
+  }
+  await render();
+  return section('search', 'Search engine', box);
+}
+
+// ---------------- Default browser ----------------
+async function defaultSection() {
+  const st = await safe(api('default:status')) || {};
+  const msg = h('div', { class: 'sub' });
+  return section('default', 'Default browser', card(row('Default browser', st.isDefault ? 'Jiv Browser is your default browser' : 'Make Jiv Browser the default browser', st.isDefault ? null : h('button', { class: 'primary', text: 'Make default', onclick: async () => { const r = await safe(api('default:set')); if (r) { msg.textContent = r.note; toast(r.note); } } })), h('div', { class: 'row' }, msg)));
+}
+
+// ---------------- On startup ----------------
+function startupSection() {
+  const pages = h('div');
+  const renderPages = () => {
+    pages.textContent = '';
+    if (B.startup.mode !== 'pages') return;
+    pages.append(...B.startup.pages.map((u, i) => row(u, null, h('button', { class: 'icon', text: '✕', title: 'Remove', onclick: async () => { const p = B.startup.pages.filter((_, j) => j !== i); await save({ startup: { mode: 'pages', pages: p } }); renderPages(); } }))),
+      h('div', { class: 'row' }, h('button', { text: 'Add a new page', onclick: async () => { const r = await dialog('Add a new page', [{ name: 'url', label: 'Site URL', placeholder: 'https://' }], 'Add'); if (!r || !r.url) return; await save({ startup: { mode: 'pages', pages: [...B.startup.pages, /^\w+:/.test(r.url) ? r.url : 'https://' + r.url] } }); renderPages(); } }),
+        h('button', { text: 'Use current pages', onclick: async () => { const r = await safe(api('startup:useCurrent')); if (r) B = r; renderPages(); } })));
+  };
+  const radios = [['newtab', 'Open the New Tab page'], ['continue', 'Continue where you left off'], ['pages', 'Open a specific page or set of pages']].map(([v, l]) => {
+    const r = h('input', { type: 'radio', name: 'startup', value: v, checked: B.startup.mode === v });
+    r.addEventListener('change', async () => { await save({ startup: { mode: v, pages: B.startup.pages } }, 'Saved'); renderPages(); });
+    return h('label', { class: 'radio' }, r, h('span', { text: l }));
+  });
+  renderPages();
+  return section('startup', 'On startup', card(...radios, pages), h('div', { class: 'note', text: 'Pinned tabs are always restored.' }));
+}
+
+// ---------------- Languages ----------------
+function languagesSection() {
+  const langs = h('input', { type: 'text', value: B.spellLangs.join(', '), 'aria-label': 'Spell-check languages' });
+  langs.addEventListener('change', () => save({ spellLangs: langs.value.split(/[\s,]+/).filter(Boolean) }, 'Saved'));
+  return section('languages', 'Languages', card(toggleRow('Spell check', 'Check for spelling errors when you type text on web pages. Suggestions appear in the right-click menu.', () => B.spellcheck, (v) => save({ spellcheck: v }, 'Saved')),
+    row('Spell-check languages', 'Comma-separated, e.g. en-US, en-GB, fr, hi (Windows uses its own dictionaries)', langs)));
+}
+
+// ---------------- Downloads ----------------
+async function downloadsSection() {
+  const info = await safe(api('browser:info')) || {};
+  const loc = h('div', { class: 'sub mono', text: B.downloads.dir || info.downloadsDir || '' });
+  return section('downloads', 'Downloads', card(row('Location', null, loc, h('button', { text: 'Change', onclick: async () => { const r = await safe(api('downloads:pickDir')); if (r) { loc.textContent = r; B.downloads.dir = r; toast('Saved'); } } })),
+    toggleRow('Ask where to save each file before downloading', null, () => B.downloads.ask, (v) => save({ downloads: { ...B.downloads, ask: v } }, 'Saved'))),
+    h('div', { class: 'note', text: 'Executables, scripts and files from look-alike sites are held with a warning until you choose Keep.' }));
+}
+
+// ---------------- Extensions ----------------
+async function extensionsSection() {
+  const box = h('div');
+  async function render(r) {
+    r = r || await safe(api('extensions:list')) || { enabled: false, paths: [], loaded: [] };
+    box.textContent = '';
+    box.append(card(toggleRow('Allow unpacked extensions', 'Off by default. Loads extension folders you choose (developer-mode style).', () => r.enabled, async (v) => render(await safe(api('extensions:setEnabled', v)))),
+      ...r.paths.map((p) => { const l = (r.loaded || []).find((e) => e.path === p); return row(l ? `${l.name} ${l.version || ''}` : p.split(/[\\/]/).pop(), p, l ? h('span', { class: 'pill', text: 'Loaded' }) : null, h('button', { text: 'Remove', onclick: async () => render(await safe(api('extensions:remove', p))) })); }),
+      h('div', { class: 'row' }, h('button', { text: 'Load unpacked', disabled: r.incognito, onclick: async () => { const x = await safe(api('extensions:add')); if (x) render(x); } }))),
+    h('div', { class: 'warnbox', text: 'Limits: the Chrome Web Store cannot install into Jiv Browser, and Electron supports only part of the Chrome extension APIs (content scripts, basic background service workers, some chrome.* APIs). Many extensions (password managers, VPNs, ones needing chrome.tabs UI or native messaging) will not work. Extensions can read the pages you visit - only load ones you trust.' }));
+  }
+  await render();
+  return section('extensions', 'Extensions', box);
+}
+
+// ---------------- Ad blocker ----------------
+async function adblockSection() {
+  const box = h('div');
+  async function render(r) {
+    r = r || await safe(api('adblock:info')) || { enabled: false };
+    box.textContent = '';
+    box.append(card(toggleRow('Block ads and trackers', 'Off by default. Uses the bundled EasyList + EasyPrivacy lists on this PC; it can break some sites.', () => r.enabled, async (v) => render(await safe(api('adblock:set', v)))),
+      row('Filter lists', r.lists && r.lists.lists ? r.lists.lists.map((l) => `${l.name} (${l.version}, ${l.license})`).join(' · ') + ` - bundled ${String(r.lists.builtAt || '').slice(0, 10)}; no automatic list updates` : (r.available ? 'Bundled list' : 'Filter list missing from this build'))));
+  }
+  await render();
+  return section('adblock', 'Ad blocker', box);
+}
+
+// ---------------- Keyboard shortcuts ----------------
+const KEYS = [['New tab', 'Ctrl+T'], ['New Incognito window', 'Ctrl+Shift+N'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Close tab', 'Ctrl+W / Ctrl+F4'], ['Next / previous tab', 'Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp'], ['Go to tab 1-8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9'],
+  ['Search tabs', 'Ctrl+Shift+A'], ['Focus address bar', 'Ctrl+L / Alt+D / F6'], ['Search with default engine', 'Ctrl+K / Ctrl+E'], ['Back / forward', 'Alt+Left / Alt+Right'], ['Home page', 'Alt+Home'], ['Reload / hard reload', 'F5, Ctrl+R / Ctrl+Shift+R, Shift+F5'],
+  ['Find in page / next / previous', 'Ctrl+F / F3, Ctrl+G / Shift+F3, Ctrl+Shift+G'], ['Zoom in / out / reset', 'Ctrl+Plus / Ctrl+Minus / Ctrl+0'], ['Full screen', 'F11'], ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['Open file', 'Ctrl+O'],
+  ['View source', 'Ctrl+U'], ['Developer tools', 'F12 / Ctrl+Shift+I / Ctrl+Shift+J'], ['Bookmark this tab / all tabs', 'Ctrl+D / Ctrl+Shift+D'], ['Show bookmarks bar', 'Ctrl+Shift+B'], ['Bookmark manager', 'Ctrl+Shift+O'], ['History', 'Ctrl+H'], ['Downloads', 'Ctrl+J'],
+  ['Clear browsing data', 'Ctrl+Shift+Delete'], ['Settings', 'Ctrl+,'], ['New window', 'Ctrl+N (opens a new tab - Jiv Browser uses one window)']];
+function shortcutsSection() { return section('shortcuts', 'Keyboard shortcuts', card(...KEYS.map(([a, k]) => row(a, null, h('span', { class: 'mono sub', text: k }))))); }
+
+// ---------------- Reset / About ----------------
+function resetSection() {
+  return section('reset', 'Reset settings', card(row('Restore settings to their original defaults', 'Resets search engines, startup pages, theme, cookies, site defaults and toggles. Bookmarks, history and saved passwords are kept.',
+    h('button', { class: 'danger', text: 'Reset settings', onclick: async () => { if (await confirmDlg('Reset settings?', 'This resets browser settings to their defaults.', 'Reset settings')) { const r = await safe(api('browser:reset'), 'Settings reset'); if (r) { B = r; build(); } } } }))));
+}
+async function aboutSection() {
+  const i = await safe(api('browser:info')) || {};
+  return section('about', 'About Jiv Browser', card(row('Jiv Browser', `Version ${i.version} · Chromium ${i.chrome} · Electron ${i.electron} · V8 ${i.v8} · ${i.platform}/${i.arch}`),
+    row('User agent', i.userAgent), row('Profile path', i.userData), row('Updates', 'Jiv Browser does not update itself. Install a new version to update Chromium.')));
+}
+
+// ---------------- page plumbing ----------------
+const ALIAS = { passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
+function show(id) {
+  const anchor = id; id = ALIAS[id] || id;
+  if (!$('#s-' + id)) id = 'you';
+  for (const s of $$('section.page')) s.classList.toggle('on', s.dataset.s === id);
+  for (const a of $$('#nav a')) a.classList.toggle('on', a.dataset.s === id);
+  window.scrollTo(0, 0);
+  const target = document.querySelector(`[data-anchor="${anchor}"]`); if (target) target.scrollIntoView({ block: 'start' });
+}
+async function build() {
+  B = await api('browser:get');
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), resetSection(), aboutSection()]);
+  main.textContent = '';
+  if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
+  main.append(...parts);
+  show((location.hash || '#you').slice(1));
+  document.title = 'Settings';
+  document.body.dataset.ready = '1';
+}
+window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+$('#q').addEventListener('input', () => {
+  const q = $('#q').value.trim().toLowerCase();
+  for (const el of $$('.searchhit')) el.classList.remove('searchhit');
+  if (!q) { show((location.hash || '#you').slice(1)); return; }
+  for (const s of $$('section.page')) {
+    let any = false;
+    for (const r of $$('.row, label.radio', s)) { const hit = r.textContent.toLowerCase().includes(q); if (hit) { r.classList.add('searchhit'); any = true; } }
+    s.classList.toggle('on', any || s.textContent.toLowerCase().includes(q));
+  }
+});
+build().catch((e) => { main.textContent = 'Could not load settings: ' + e.message; });

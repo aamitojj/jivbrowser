@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Jiv browser test page</title>
+<style>body{font:15px system-ui,sans-serif;margin:32px;color:#202124}h1{font-size:22px}.card{border:1px solid #dadce0;border-radius:8px;padding:16px;max-width:520px;margin:16px 0}label{display:block;margin:8px 0 4px}input{padding:6px 8px;width:260px}</style></head>
+<body>
+<h1>Everyday browsing test page</h1>
+<p>The word jivfind appears here, again here: jivfind, and once more in the box below.</p>
+<div class="card"><p>Last one: jivfind.</p></div>
+<form class="card" id="login" action="/browser.html" method="get" onsubmit="return false">
+  <h2>Sign in (test)</h2>
+  <label for="user">Email</label><input id="user" name="user" autocomplete="username" value="jane@example.com">
+  <label for="pw">Password</label><input id="pw" name="pw" type="password" autocomplete="current-password">
+  <p><button type="submit">Sign in</button></p>
+</form>
+<script>document.getElementById('pw').value = 'S3cret-Smoke-Pw!';</script>
+</body></html>

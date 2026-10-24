@@ -16,9 +16,14 @@ const INVOKE = new Set([
   'capture:page', 'capture:record', 'capture:new', 'capture:arm', 'capture:analyze', 'capture:export', 'capture:pickFolder', 'capture:import', 'capture:refillPlan',
   'agent:start', 'agent:stop', 'agent:pause', 'agent:resume', 'agent:respond', 'agent:status', 'agent:allowDomains', 'audit:list', 'audit:clear',
   'lock:status', 'lock:set', 'lock:unlock', 'lock:now', 'lock:touch', 'upload:prepare', 'upload:pick',
+  // v0.4 everyday browser
+  'downloads:cancel', 'downloads:clear', 'downloads:discard', 'downloads:resume', 'downloads:show',
+  'adblock:info', 'adblock:set', 'bookmarks:export', 'bookmarks:import', 'bookmarks:op', 'bookmarks:toggle', 'bookmarks:tree', 'browser:get', 'browser:info', 'browser:reset', 'browser:save', 'clear:run', 'default:set', 'default:status', 'downloads:keep', 'downloads:list', 'downloads:open', 'downloads:pause', 'downloads:pickDir', 'downloads:remove', 'downloads:retry', 'extensions:add', 'extensions:list', 'extensions:remove', 'extensions:setEnabled', 'find:start', 'find:stop', 'groups:create', 'groups:menu', 'groups:update', 'history:clear', 'history:closed', 'history:delete', 'history:deleteUrl', 'history:search', 'importer:detect', 'importer:run', 'incognito:open', 'incognito:shareProfile', 'infobar:respond', 'jiv:openAiSettings', 'menu:app', 'omnibox:suggest', 'page:action', 'page:openInternal', 'passwords:delete', 'passwords:list', 'passwords:removeNever', 'passwords:respond', 'popup:hide', 'popup:show', 'popup:update', 'reader:get', 'search:get', 'search:remoteSuggest', 'search:remove', 'search:save', 'search:setDefault', 'sites:clear', 'sites:list', 'sites:reset', 'sites:set', 'startup:useCurrent', 'tabs:closed', 'tabs:duplicate', 'tabs:home', 'tabs:menu', 'tabs:move', 'tabs:mute', 'tabs:open', 'tabs:pin', 'tabs:reopen', 'tabs:stop', 'theme:set', 'warning:back', 'warning:proceed', 'zoom:set',
 ]);
 const EVENTS = new Set(['tabs:update', 'page:loaded', 'notice', 'startup', 'detect:done', 'research:progress', 'research:done', 'update:status', 'alerts',
-  'slots:status', 'slots:found', 'slots:attention', 'capture:auto', 'ds160:status', 'agent:update', 'agent:approve', 'agent:ask', 'agent:open', 'audit:changed', 'lock:status', 'files:progress', 'upload:status', 'menu:about']);
+  'slots:status', 'slots:found', 'slots:attention', 'capture:auto', 'ds160:status', 'agent:update', 'agent:approve', 'agent:ask', 'agent:open', 'audit:changed', 'lock:status', 'files:progress', 'upload:status', 'menu:about',
+  'groups:update', 'infobar', 'infobar:close', 'find:open', 'find:result', 'find:close', 'zoom:changed', 'omnibox:focus', 'tabsearch:open', 'bookmark:star', 'bookmarks:changed',
+  'popup:action', 'popup:closed', 'downloads:changed', 'downloads:started', 'theme', 'browser:settings', 'fullscreen', 'menu:route', 'group:rename']);
 
 contextBridge.exposeInMainWorld('aib', {
   invoke: (ch, ...args) => (INVOKE.has(ch) ? ipcRenderer.invoke(ch, ...args) : Promise.reject(new Error('blocked channel ' + ch))),

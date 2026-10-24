@@ -105,6 +105,28 @@ class Store {
   saveTemplates(t) { this.writeJson('templates.json', t || {}); }
 }
 
+/**
+ * Incognito store: shares Jiv settings and API keys with the normal profile (like Chrome shares
+ * settings), but EVERYTHING else written during the session (audit log, captures, reminders,
+ * templates, profile edits …) stays in memory and is gone when the window closes.
+ * The saved Jiv profile is hidden unless the user turns on "Use my Jiv profile in this window".
+ */
+class IncognitoStore extends Store {
+  constructor(dir, safeStorage) { super(dir, safeStorage); this.mem = new Map(); this.profileShared = false; }
+  static passthrough(name) { return name === 'settings.json' || name === 'secrets.bin' || name === '.localkey'; }
+  readJson(name, def) { if (this.mem.has(name)) return JSON.parse(this.mem.get(name)); return super.readJson(name, def); }
+  writeJson(name, obj) { if (IncognitoStore.passthrough(name)) return super.writeJson(name, obj); this.mem.set(name, JSON.stringify(obj)); }
+  readSecretJson(name, def) { if (this.mem.has(name)) return JSON.parse(this.mem.get(name)); return super.readSecretJson(name, def); }
+  writeSecretJson(name, obj) { if (IncognitoStore.passthrough(name)) return super.writeSecretJson(name, obj); this.mem.set(name, JSON.stringify(obj)); }
+  getProfile() {
+    if (this.locked) throw new Error('Profile is locked. Unlock it with your PIN (Settings → Security).');
+    if (this.mem.has('profile.bin')) return JSON.parse(this.mem.get('profile.bin'));
+    return this.profileShared ? super.readSecretJson('profile.bin', {}) : {};
+  }
+  deleteProfile() { this.mem.set('profile.bin', '{}'); }
+  get incognito() { return true; }
+}
+
 /** One-time copy of v0.1 data ("Visa AI Browser" folder) into the new "Jiv Browser" folder. Never deletes the old copy. */
 function migrateLegacy(newDir, oldDir) {
   try {
@@ -120,4 +142,4 @@ function migrateLegacy(newDir, oldDir) {
   } catch { return []; }
 }
 
-module.exports = { Store, migrateLegacy };
+module.exports = { Store, IncognitoStore, migrateLegacy };

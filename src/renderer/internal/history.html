@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>History</title>
+<link rel="stylesheet" href="common.css"><link rel="icon" href="logo.png"></head>
+<body>
+<header class="top"><h1><img class="logo" src="logo.png" alt="">History</h1>
+  <div class="search"><span aria-hidden="true">&#128269;</span><input id="q" type="search" placeholder="Search history" aria-label="Search history"></div></header>
+<div class="layout">
+  <nav class="side" aria-label="History sections">
+    <a href="#" id="nav-all" class="on">&#128339;&nbsp; Jiv history</a>
+    <a href="#closed" id="nav-closed">&#8634;&nbsp; Recently closed</a>
+    <a href="#" id="nav-clear">&#128465;&nbsp; Delete browsing data</a>
+  </nav>
+  <main id="main">
+    <div id="selbar" class="card hidden"><div class="row"><div class="grow" id="selcount"></div><button id="sel-cancel">Cancel</button><button id="sel-del" class="primary">Delete</button></div></div>
+    <div id="list"></div>
+    <div id="more" class="hidden"><button id="more-btn">Show more</button></div>
+  </main>
+</div>
+<script src="common.js"></script><script src="history.js"></script>
+</body></html>
