@@ -40,7 +40,9 @@ function fieldBlockedReason(f) {
   if (f.kind === 'file') return 'file uploads must be chosen by you';
   if (isCardField(f)) return 'payment fields are never filled by the AI';
   if (CAPTCHA_HINT.test([f.name, f.id, f.label].join(' '))) return 'CAPTCHA fields must be solved by you';
-  if (f.disabled || f.readOnly) return 'field is disabled/read-only';
+  if (f.disabled) return 'field is disabled/read-only';
+  // read-only text inputs are allowed only when they belong to a calendar widget (picked via its calendar UI)
+  if (f.readOnly && f.widget !== 'datepicker') return 'field is disabled/read-only';
   return null;
 }
 

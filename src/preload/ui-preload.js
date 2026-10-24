@@ -15,10 +15,10 @@ const INVOKE = new Set([
   'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status',
   'capture:page', 'capture:record', 'capture:new', 'capture:arm', 'capture:analyze', 'capture:export', 'capture:pickFolder', 'capture:import', 'capture:refillPlan',
   'agent:start', 'agent:stop', 'agent:pause', 'agent:resume', 'agent:respond', 'agent:status', 'agent:allowDomains', 'audit:list', 'audit:clear',
-  'lock:status', 'lock:set', 'lock:unlock', 'lock:now', 'lock:touch',
+  'lock:status', 'lock:set', 'lock:unlock', 'lock:now', 'lock:touch', 'upload:prepare', 'upload:pick',
 ]);
 const EVENTS = new Set(['tabs:update', 'page:loaded', 'notice', 'startup', 'detect:done', 'research:progress', 'research:done', 'update:status', 'alerts',
-  'slots:status', 'slots:found', 'slots:attention', 'capture:auto', 'ds160:status', 'agent:update', 'agent:approve', 'agent:ask', 'agent:open', 'audit:changed', 'lock:status']);
+  'slots:status', 'slots:found', 'slots:attention', 'capture:auto', 'ds160:status', 'agent:update', 'agent:approve', 'agent:ask', 'agent:open', 'audit:changed', 'lock:status', 'files:progress', 'upload:status', 'menu:about']);
 
 contextBridge.exposeInMainWorld('aib', {
   invoke: (ch, ...args) => (INVOKE.has(ch) ? ipcRenderer.invoke(ch, ...args) : Promise.reject(new Error('blocked channel ' + ch))),

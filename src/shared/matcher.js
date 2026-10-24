@@ -5,6 +5,7 @@
  * (c) the mock provider for tests, and (d) local value substitution in privacy mode.
  */
 const { KEYS } = require('./profileSchema');
+const widgets = require('./widgets');
 
 // Ordered rules: more specific first. Each rule: key, patterns (regex on normalized text), optional `not`.
 const RULES = [
@@ -99,50 +100,32 @@ function matchField(f) {
 }
 
 // ---------- value formatting ----------
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTH_NAMES = widgets.MONTH_NAMES;
 
 function parseISO(v) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
   return m ? { y: m[1], m: m[2], d: m[3] } : null;
 }
 
-/** Detect the date format a field expects from its type/placeholder/label. */
+/**
+ * Detect the date format a field expects. Order: native type=date, a split Day/Month/Year part,
+ * hint text (placeholder, label, pattern, aria-describedby hint), the portal default for the site, ISO.
+ */
 function dateFormatFor(f) {
   if (f.type === 'date') return 'YYYY-MM-DD';
-  const hint = String(f.placeholder || '') + ' ' + String(f.label || '') + ' ' + String(f.pattern || '');
-  const h = hint.toUpperCase();
-  if (/DD-MMM-YYYY/.test(h)) return 'DD-MMM-YYYY';
-  if (/MM\/DD\/YYYY/.test(h)) return 'MM/DD/YYYY';
-  if (/DD\/MM\/YYYY/.test(h)) return 'DD/MM/YYYY';
-  if (/DD\.MM\.YYYY/.test(h)) return 'DD.MM.YYYY';
-  if (/YYYY\/MM\/DD/.test(h)) return 'YYYY/MM/DD';
-  if (/DD-MM-YYYY/.test(h)) return 'DD-MM-YYYY';
-  if (/YYYY-MM-DD/.test(h)) return 'YYYY-MM-DD';
+  const part = widgets.datePart(f);
+  if (part) return part;
+  const fromHint = widgets.formatFromHint([f.placeholder, f.label, f.pattern, f.dateHint].filter(Boolean).join(' '));
+  if (fromHint && fromHint !== 'SPLIT') return fromHint;
   const n = normalize(f.label + ' ' + f.name + ' ' + f.id);
   if (/\bday\b|\bdd\b/.test(n)) return 'DD';
   if (/\bmonth\b|\bmm\b/.test(n)) return 'MM';
   if (/\byear\b|\byyyy\b/.test(n)) return 'YYYY';
+  if (f.portalDate && f.portalDate !== 'SPLIT') return f.portalDate;
   return 'YYYY-MM-DD';
 }
 
-function formatDate(iso, fmt) {
-  const p = parseISO(iso);
-  if (!p) return iso;
-  const mon = MONTHS[Number(p.m) - 1];
-  switch (fmt) {
-    case 'DD-MMM-YYYY': return `${p.d}-${mon}-${p.y}`;
-    case 'MM/DD/YYYY': return `${p.m}/${p.d}/${p.y}`;
-    case 'DD/MM/YYYY': return `${p.d}/${p.m}/${p.y}`;
-    case 'DD.MM.YYYY': return `${p.d}.${p.m}.${p.y}`;
-    case 'DD-MM-YYYY': return `${p.d}-${p.m}-${p.y}`;
-    case 'YYYY/MM/DD': return `${p.y}/${p.m}/${p.d}`;
-    case 'DD': return p.d;
-    case 'MM': return p.m;
-    case 'YYYY': return p.y;
-    default: return iso;
-  }
-}
+const formatDate = widgets.formatDate;
 
 const ALIASES = {
   'united states': ['usa', 'us', 'united states of america', 'america'],
@@ -187,7 +170,15 @@ function valueFor(f, key, profile) {
   let v = profile[key];
   if (v == null || v === '') return null;
   if (/Date$|^dateOfBirth$/.test(key) || /date/i.test(key)) {
-    if (parseISO(v)) v = formatDate(v, dateFormatFor(f));
+    if (parseISO(v)) {
+      const fmt = dateFormatFor(f);
+      // Day / Month / Year selects: match the option by number or month name ("3", "03", "Mar", "March")
+      if (f.kind === 'select' && ['DD', 'MM', 'YYYY'].includes(fmt)) {
+        const o = widgets.datePartOption(f.options, fmt, v);
+        return o ? o.value : null;
+      }
+      v = formatDate(v, fmt);
+    }
   }
   if (f.kind === 'select' || f.kind === 'radio' || f.kind === 'combobox') {
     const opt = matchOption(f.options, v);
@@ -203,7 +194,7 @@ function valueFor(f, key, profile) {
 function heuristicPlan(fields, profile) {
   const out = [];
   for (const f of fields) {
-    if (f.kind === 'file' || f.kind === 'password' || f.disabled || f.readOnly) continue;
+    if (f.kind === 'file' || f.kind === 'password' || f.disabled || (f.readOnly && f.widget !== 'datepicker')) continue;
     const m = matchField(f);
     if (!m) continue;
     const value = valueFor(f, m.key, profile || {});

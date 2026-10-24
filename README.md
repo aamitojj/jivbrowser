@@ -1,4 +1,4 @@
-# Jiv Browser (v0.3.0)
+# Jiv Browser (v0.3.1)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,20 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.3.1
+See [CHANGELOG.md](CHANGELOG.md) for details.
+- **The Jiv mascot shows in screenshots now, and they include the page.** The bot was always drawn above the page (it's its own transparent view on top of the tab). Screenshots came out blank because they captured only the UI layer: each tab and the bot are separate compositor surfaces. Screenshots now combine the UI, the tab and the bot, and the smoke test checks pixels to prove both are there.
+- **Scanned PDFs are OCR'd offline.** Pages with no text layer are rendered with pdf.js and read with tesseract.js, in English or English + Hindi, with a progress bar. This works for chat attachments, document analysis and profile import.
+- **Custom form controls are supported:**
+  - select2, react-select, ARIA comboboxes and Angular Material `mat-select`;
+  - calendar date pickers, split day/month/year fields, and typed dates in the format the page or portal expects.
+- **Guided file uploads.** Jiv highlights the field and checks the type and size. You choose the file and approve each upload. Only then does Jiv put the file in the field, using Chromium's DevTools protocol (`DOM.setFileInputFiles`). Executables are never uploaded, every attempt is logged in the audit log, and nothing is submitted.
+- **New look.**
+  - A new app icon made from the Jiv logo is used for the exe, the installer, the shortcuts and the window/taskbar.
+  - An animated 3D logo appears on the splash, the new-tab page, the toolbar and the About dialog. It stays still if you turn on reduced motion.
+  - The mascot is restyled in the logo's teal.
+  - There's an optional animated taskbar icon (off by default). Windows exe and shortcut icons can't be animated.
 
 ## What's new in v0.3 — US & Canada, slot finder, capture, Jiv Agent
 - **US & Canada home.** Wizards and field maps for:
@@ -76,7 +90,7 @@ The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied 
 The research documents are in `research/` (Research.docx, Architecture.docx and User_Guide.docx). To regenerate them, run `npm run docs`.
 
 ## Safety rules (enforced in code)
-- It never clicks submit, sign or pay, and it never fills passwords, card details, file uploads or captchas. It doesn't try to bypass captchas.
+- It never clicks submit, sign or pay, and it never fills passwords, card details or captchas. A file goes into an upload field only after you choose it and approve that upload. It doesn't try to bypass captchas.
 - Web pages, files and release notes are all untrusted data. The AI can only propose whitelisted actions, and you have to click each one.
 - API keys and the profile are encrypted with safeStorage (DPAPI). Nothing is sent or published by the app or by the build scripts.
 
@@ -85,6 +99,7 @@ The research documents are in `research/` (Research.docx, Architecture.docx and 
 npm install
 npm start
 npm run lint && npm test && npm run smoke   # smoke needs xvfb on Linux
+npm run fixtures:widgets                    # rebuild the test-only widget libraries in tests/fixtures/vendor
 ```
 
 ## Build Windows artifacts
@@ -92,10 +107,10 @@ npm run lint && npm test && npm run smoke   # smoke needs xvfb on Linux
 npm run dist:all
 ```
 This command builds:
-- `dist/Jiv-Browser-Portable-0.3.0.exe`
-- `dist/Jiv-Browser-0.3.0-win-x64.zip`
+- `dist/Jiv-Browser-Portable-0.3.1.exe`
+- `dist/Jiv-Browser-0.3.1-win-x64.zip`
 - `dist/win-unpacked/`
-- `dist/Jiv-Browser-Setup-0.3.0.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
+- `dist/Jiv-Browser-Setup-0.3.1.exe`, with its `.sig.json`, `.sha256` and `latest.yml`
 
 The installer is built with native `makensis` (3.x) from `build/installer.nsi`. The icon and version info are stamped into the exe by `scripts/after-pack.js`.
 
@@ -108,8 +123,14 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 ## Known limitations
 - The exe files aren't Authenticode-signed, so SmartScreen will warn.
 - The NSIS installer hasn't been run on real Windows yet.
-- Scanned PDFs with no text layer aren't OCR'd. Attach an image of the page instead.
-- OCR accuracy depends on scan quality, so check the review screen.
+- OCR accuracy depends on scan quality, so check the review screen. Hindi OCR is slower and less accurate than English.
+- Custom controls were tested on a local fixture (`tests/fixtures/widgets.html`):
+  - select2, react-select and the jQuery UI datepicker are the real libraries;
+  - `mat-select`, the ARIA combobox and the ARIA date dialog are hand-written copies of the same DOM and ARIA structure, not real Angular or real third-party widgets;
+  - live portals may use other widgets.
+- select2 is set through its underlying `<select>` plus a `change` event, which select2 listens to. Clicking through select2's own menu is only a fallback.
+- Uploads into cross-site embedded frames aren't supported. Choose the file on the page yourself.
+- Uploads need the DevTools protocol for a moment, so close F12 developer tools on that tab first.
 - Drag-and-drop works over the chat dock and UI, but not over the web page area.
 - Record/replay is recommended in the research doc but not implemented.
 - The DS-160, IRCC, ESTA and scheduling field maps and the calendar parser were tested only on local mock pages, not on the live sites. The live sites may differ.

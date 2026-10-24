@@ -189,3 +189,22 @@ tr.same td { opacity: .55; }
 .pre { white-space: pre-wrap; font-size: 12px; }
 #tiles button.feature { border-color: #1a73e8; }
 tr.au-blocked td { color: #c5221f; } tr.au-approved td, tr.au-allowed td { color: #202124; } tr.au-declined td { color: #b06000; }
+/* v0.3.1: file chip progress (scanned-PDF OCR) */
+.chip .prog { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chip .bar { display: inline-block; width: 46px; height: 4px; border-radius: 2px; background: #e8eaed; overflow: hidden; }
+.chip .bar i { display: block; height: 100%; background: var(--accent, #1a73e8); transition: width .2s; }
+.chip .ocr { color: #137333; }
+
+/* v0.3.1 guided uploads */
+.uploads { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.uprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
+.uprow .uplabel { font-weight: 600; margin-right: 4px; }
+
+/* v0.3.1 branding: animated logo in the tab strip, new-tab page and About */
+#brand { width: 30px; height: 30px; margin: 0 6px 3px 0; padding: 0; border: 0; background: transparent; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; flex: none; align-self: center; }
+#brand:hover { background: rgba(15, 160, 170, .12); }
+.ntp-brand { display: flex; align-items: center; gap: 16px; }
+.about { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 6px 12px 10px; }
+.about-logo { height: 190px; display: flex; align-items: center; justify-content: center; }
+.about h3 { margin: 6px 0 0; }
+.tab .fav.brandfav { background: none; object-fit: contain; border-radius: 3px; }

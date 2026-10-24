@@ -6,7 +6,7 @@ const bulb = document.getElementById('bulb');
 const mouth = document.getElementById('mouth');
 const shieldPath = document.getElementById('shieldPath');
 const shieldIcon = document.getElementById('shieldIcon');
-const COLORS = { idle: '#1a73e8', thinking: '#a142f4', working: '#f29900', 'needs-you': '#ea4335', done: '#1e8e3e', paused: '#80868b', stopped: '#80868b', error: '#d93025' };
+const COLORS = { idle: '#0c9aa6', thinking: '#a142f4', working: '#f29900', 'needs-you': '#ea4335', done: '#1e8e3e', paused: '#80868b', stopped: '#80868b', error: '#d93025' };
 const TIPS = { idle: 'Jiv is ready – click to give me a task', thinking: 'Jiv is thinking…', working: 'Jiv is working…', 'needs-you': 'Jiv needs you', done: 'Done!', paused: 'Paused', stopped: 'Stopped', error: 'Something went wrong' };
 
 function render(s) {

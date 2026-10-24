@@ -22,7 +22,7 @@ def table(d, header, rows):
 def bullets(d, items, style='List Bullet'):
     for i in items: d.add_paragraph(i, style=style)
 
-V = '0.3.0'
+V = '0.3.1'
 
 def p(d, text, bold_prefix=None):
     para = d.add_paragraph()
@@ -155,6 +155,14 @@ bullets(d, [
     'Page capture & analysis: full-page capture with live values (iframes, shadow DOM), multi-page application record, AI analysis, exports (PDF, PNG, MHTML, HTML, JSON, CSV, DOCX, XLSX), import to re-fill.',
     'Jiv Agent: tool-calling agent with a guard layer and the Jiv mascot; see Agent_Research.docx.',
 ])
+d.add_heading('13c. New in v0.3.1', 1)
+bullets(d, [
+    'Mascot visibility: the Jiv bot is a separate transparent WebContentsView stacked above the tab view. It was always on screen, but the old smoke screenshots used win.webContents.capturePage(), which captures only the UI layer; each child WebContentsView is its own compositor surface, so both the page and the bot came out blank/white in screenshots. Measured on the old capture: 1 distinct colour and 0 mascot-blue pixels in the page area; on the composite capture: 34 colours and 442 mascot-blue pixels, matching a real X-server screen grab (442). Screenshots now composite UI + active tab + mascot (src/main/screenshot.js), and the smoke test asserts mascot pixels and rendered page content.',
+    'Scanned PDFs: pages without a text layer are rendered with pdf.js in a hidden sandboxed window (network blocked) and read with tesseract.js offline (English; Hindi optional) with page-by-page progress. Used for chat attachments, document analysis and profile self-collection.',
+    'Custom form controls: select2, react-select, ARIA comboboxes/listboxes, Angular Material mat-select, calendar date pickers (jQuery UI style and ARIA dialog grids), split day/month/year selects and inputs, and typed dates in the format the page hints at or the portal is known to use (IN/VFS/France DD/MM/YYYY, IRCC YYYY-MM-DD, GOV.UK split, CEAC DD-MMM-YYYY, US scheduling MM/DD/YYYY, ImmiAccount DD MMM YYYY).',
+    'Guided uploads: Jiv highlights the upload field, reads the accepted types, size limit and document type, suggests a matching attached file, lets the user choose, warns about type/size problems, blocks executables, and asks for approval for every upload. Only then is the file put into the field with Chromium\'s DevTools protocol (DOM.setFileInputFiles via Electron\'s webContents.debugger), which is the sanctioned way to set a file input. Every attempt is audited. Nothing is submitted.',
+    'Branding: new app icon from the supplied Jiv logo (watermark cropped, transparent background) as a multi-size ICO (16-256 px) stamped into the exe by scripts/after-pack.js (resedit, the JS equivalent of rcedit) and used by the NSIS installer/uninstaller, shortcuts (they point at the exe), the window/taskbar and the UI favicon. The app has no tray icon. An animated 3D logo (layered SVG + CSS 3D; float/tilt, rotating orbits, blinking dots, glossy sweep; transform/opacity only; still under prefers-reduced-motion) is shown on the startup splash, new-tab page, toolbar and About dialog; measured 60 fps and ~0.6% UI-renderer CPU under xvfb. Optional "Animated taskbar icon" (off by default) cycles 8 prerendered frames with setIcon at 4 fps; Windows exe/shortcut icons cannot animate. The mascot uses the logo teal.',
+])
 d.add_heading('14. Legal and policy notes', 1)
 bullets(d, [
     'Applicants remain responsible for every answer. Some portals forbid third-party automation in their terms; the app only fills fields the user could type and never submits.',
@@ -176,7 +184,9 @@ table(d, ['File', 'Responsibility'], [
     ['src/main/bridge.js', 'Commands to page-preload in every frame (extract, fill, click, highlight).'],
     ['src/main/store.js', 'settings.json, encrypted secrets.bin, profile.bin, templates, reminders, checklist ticks. safeStorage (DPAPI) with AES-256-GCM fallback.'],
     ['src/main/refresh.js', 'Optional startup check of official visa pages for changes.'],
-    ['src/main/smoke.js', 'End-to-end test (AIB_SMOKE=1), 44 checks.'],
+    ['src/main/smoke.js', 'End-to-end test (AIB_SMOKE=1), 129 checks (smoke_widgets.js, smoke_brand.js add blocks).'],
+    ['src/main/branding.js, src/renderer/logo/*, splash.*', 'App icon path, startup splash, optional animated taskbar icon (setIcon frames); animated 3D logo component (JivLogo.mount).'],
+    ['scripts/make_icons.py, scripts/render-logo.js', 'Build the ICO/PNG icons from the logo; render the logo video/GIF and taskbar frames offscreen (dev only).'],
     ['src/preload/*', 'page-preload (field extraction and safe filling in every frame), ui-preload (whitelisted IPC API).'],
     ['src/renderer/*', 'Chrome-style UI: tabs, omnibox with domain badge, chat dock with attachments and drag-drop, review tables, settings, profile, updates, checklist, reminders.'],
     ['src/shared/providers.js', 'Provider adapters: OpenAI-compatible, Anthropic, Gemini, Ollama, Azure, mock; vision message formats; JSON extraction.'],
@@ -216,13 +226,14 @@ bullets(d, [
     'src/shared/usca.js - US/Canada programmes, DS-160 page map, checklists, India tips, bot policy (single source for the UI and US_Canada_Research.docx).',
     'src/shared/slots.js + src/main/slotMonitor.js - settings sanitising (15-min floor, jitter, backoff, daily cap), challenge classification, date parsing and matching; the monitor only reloads the user\'s own tab in "auto" mode after ToS acknowledgement; notifications (system, sound, focus, optional webhook/Telegram with no personal data; token encrypted under key telegram-bot).',
     'src/shared/capture.js + src/main/captureMain.js - capture, record, analysis, exports with mode 600 files in a user-chosen folder, import/refill.',
+    'v0.3.1: src/main/screenshot.js + src/shared/pixels.js - composite screenshots (UI + tab + mascot) and pixel checks; src/main/pdfRaster.js + src/renderer/raster.html/js - offline PDF page rendering for OCR; src/shared/widgets.js - date formats per portal and per hint, split dates, file hints/checks; page-preload widget drivers (select2, react-select, ARIA combobox, mat-select, calendars); src/main/upload.js - guided, approved uploads via CDP DOM.setFileInputFiles.',
     'src/shared/guard.js, agentTools.js, jivAgent.js + src/main/agentHost.js - agent loop, tool schemas (OpenAI/Anthropic/Gemini/JSON fallback), guard checks, audit log; src/main/lock.js - PIN auto-lock; mascot.html/js - transparent WebContentsView overlay.',
 ])
 d.add_heading('8. Testing', 1)
 bullets(d, [
     'npm run lint - ESLint.',
-    'npm test - 73 node:test unit tests (v0.3 adds usca, slots, capture, guard, agent tools, Jiv Agent with a fake browser, OpenAI tool-call parsing, lock) plus the earlier unit tests: matcher, safety, providers (mock HTTP, vision formats), detection, KB/agent, store, MRZ, all document fixtures (passport OCR, bank PDF, previous visa PDF, itinerary PDF, DOCX, CSV, YAML, TXT, AI JSON), AI normalisation, update verification (valid, tampered, wrong key, downgrade, non-exe), checklist, templates, reminders.',
-    'npm run smoke - real Electron under xvfb: 82 checks. v0.3 adds DS-160 mock fill and refusal of Sign and Submit, capture/export/PDF text checks/import-refill, slot finder found/captcha/passive, Jiv Agent on a 3-page mock IRCC (stops at submit, blocks injection and look-alike, audit), mascot shield, PIN lock. Earlier checks cover form filling, refusal of submit, UI clicks, file ingest/OCR/MRZ, import review, interview, chat with files, checklist, templates, AI-proposed update check, update from a local signed feed (download + verification + declined install), install-from-file (valid and tampered).',
+    'npm test - 92 node:test unit tests (v0.3.1 adds branding assets, OCR merge/raster helpers, widget date/format helpers, split-date options, readonly datepicker safety, file hints/checks/suggestions; v0.3 adds usca, slots, capture, guard, agent tools, Jiv Agent with a fake browser, OpenAI tool-call parsing, lock) plus the earlier unit tests: matcher, safety, providers (mock HTTP, vision formats), detection, KB/agent, store, MRZ, all document fixtures (passport OCR, bank PDF, previous visa PDF, itinerary PDF, DOCX, CSV, YAML, TXT, AI JSON), AI normalisation, update verification (valid, tampered, wrong key, downgrade, non-exe), checklist, templates, reminders.',
+    'npm run smoke - real Electron under xvfb: 129 checks. v0.3.1 adds branding (ICO sizes, PNG alpha, splash, animated toolbar/new-tab logo with fps/CPU, reduced motion, About, mascot teal, taskbar setting), composite screenshots with mascot/page pixel checks, mascot on every tab, drag and state checks, scanned-PDF OCR with progress (English and Hindi), and tests/fixtures/widgets.html with real select2 4.0.13, react-select 5.10.2 and jQuery UI 1.14.1 datepicker plus emulated mat-select, ARIA combobox and ARIA date dialog, split dates, hinted typed dates and uploads (blocked executable, declined, approved, oversized, wrong type, UI flow, audit). v0.3 adds DS-160 mock fill and refusal of Sign and Submit, capture/export/PDF text checks/import-refill, slot finder found/captcha/passive, Jiv Agent on a 3-page mock IRCC (stops at submit, blocks injection and look-alike, audit), mascot shield, PIN lock. Earlier checks cover form filling, refusal of submit, UI clicks, file ingest/OCR/MRZ, import review, interview, chat with files, checklist, templates, AI-proposed update check, update from a local signed feed (download + verification + declined install), install-from-file (valid and tampered).',
     'npm run smoke:packaged - same against the packaged app.asar.',
 ])
 d.save(os.path.join(OUT, 'Architecture.docx'))
@@ -259,12 +270,13 @@ bullets(d, [
     'Every time you get a review screen: tick what to keep, edit values, then Save. Nothing is saved before that. Your profile is stored encrypted on this PC.',
 ])
 d.add_heading('5. Analyse files in the chat', 1)
-d.add_paragraph('Attach PDF, Word (.docx), images, TXT, CSV or JSON files and ask: "Summarise this", "What is the closing balance?", "Does this itinerary match my dates?". With a cloud AI you are asked "Allow once" before any file content leaves your PC. Without an AI the app still reads the file and can add the values to your profile. Scanned PDFs without text are not read yet: attach a photo/PNG of the page instead.')
+d.add_paragraph('Attach PDF, Word (.docx), images, TXT, CSV or JSON files and ask: "Summarise this", "What is the closing balance?", "Does this itinerary match my dates?". With a cloud AI you are asked "Allow once" before any file content leaves your PC. Without an AI the app still reads the file and can add the values to your profile. Scanned PDFs (no text layer) are read with offline OCR; a progress bar shows each page. For Hindi pages enable Hindi OCR in Settings. Check OCR values: they can contain mistakes.')
 d.add_heading('6. Fill a visa form', 1)
 bullets(d, [
     'Portals > open the official site (check the green badge). Log in and solve captchas yourself.',
     'Click "Fill form". Review the table, then "Fill selected". Check every highlighted field (amber = double-check).',
     'Confirm "Next" when asked; the next page is scanned and proposed automatically.',
+    'File uploads: the review shows a "File uploads" section. Click Prepare upload (the field is highlighted and Jiv tells you the accepted types and size limit), then Choose file... or use a suggested file you attached. Jiv asks you to approve each upload, then puts the file into the page field. You still press the site\'s own Upload/Next button. Program files (.exe etc.) are never uploaded.',
     'Submit and pay yourself. Jiv Browser never clicks submit/sign/pay and never fills card numbers or passwords.',
     'Templates: Jiv Browser remembers which of your details went into which field on each portal (not the values), so the next application is faster. Clear them in Settings (Forget templates).',
 ])
@@ -290,7 +302,7 @@ bullets(d, [
 ])
 d.add_heading('9. Troubleshooting', 1)
 bullets(d, [
-    'A field was not filled: custom dropdowns and date pickers are best-effort; file uploads are always done by you.',
+    'A field was not filled: custom dropdowns and date pickers are supported for common libraries (select2, react-select, Angular Material, ARIA, jQuery UI calendars) but unusual widgets can still fail; fill those yourself. Uploads inside embedded third-party frames must be chosen on the page yourself.',
     'Drag-and-drop works on the chat dock (not on the web page area). Use the paperclip otherwise.',
     'OCR got a value wrong: correct it in the review screen. Better scans (flat, bright, 300 dpi) help.',
     '"Weaker fallback encryption": the OS key store was unavailable; normal Windows accounts use DPAPI.',

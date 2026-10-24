@@ -106,6 +106,226 @@ function kindOf(el) {
   return null;
 }
 
+// ---------- v0.3.1: custom widgets ----------
+/** Which custom widget a control belongs to (null for plain controls). */
+function widgetOf(el, kind) {
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (kind === 'select' && (el.classList.contains('select2-hidden-accessible') || el.hasAttribute('data-select2-id'))) return 'select2';
+  if (el.tagName === 'MAT-SELECT' || el.classList.contains('mat-mdc-select') || el.classList.contains('mat-select')) return 'mat-select';
+  if (el.tagName === 'INPUT' && (/^react-select-/.test(el.id) || reactSelectRoot(el))) return 'react-select';
+  if (kind === 'combobox' && el.tagName !== 'INPUT') return 'aria-combobox';
+  if (kind === 'combobox') return 'autocomplete';
+  if (kind === 'text' && (el.classList.contains('hasDatepicker') || /(^|\s)(datepicker|date-picker|mat-datepicker-input|flatpickr-input)/i.test(cls) || el.getAttribute('data-provide') === 'datepicker' || el.hasAttribute('data-datepicker') ||
+    (/dialog|grid/.test(el.getAttribute('aria-haspopup') || '') && /date|dob|birth/i.test(`${el.id} ${el.name} ${labelFor(el)}`)) ||
+    (el.readOnly && calendarButtonFor(el)))) return 'datepicker';
+  return null;
+}
+function reactSelectRoot(el) {
+  for (let n = el.parentElement, i = 0; n && i < 6; n = n.parentElement, i++) {
+    const c = typeof n.className === 'string' ? n.className : '';
+    if (/(^|\s|-)container(\s|$)/.test(c) && n.querySelector('[class*="indicatorContainer"],[class*="indicator-container"],[class*="__indicators"],[class*="IndicatorsContainer"],[class*="indicatorsContainer"]')) return n;
+  }
+  return null;
+}
+function calendarButtonFor(el) {
+  const scope = el.parentElement && el.parentElement.parentElement ? el.parentElement.parentElement : el.parentElement;
+  if (!scope) return null;
+  return [...scope.querySelectorAll('button,[role=button],.ui-datepicker-trigger,img[alt]')].find((b) => /calendar|choose date|pick a date|open date|date picker|select date/i.test(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('alt') || ''} ${b.textContent || ''} ${b.className || ''}`)) || null;
+}
+function hintOf(el) {
+  const root = el.getRootNode();
+  let t = el.getAttribute('aria-describedby') ? clean(textOfIds(el.getAttribute('aria-describedby'), root)) : '';
+  if (!t) {
+    const box = el.closest('.govuk-form-group,.form-group,.field,fieldset') || el.parentElement;
+    const h = box && box.querySelector('.govuk-hint,.hint,.help-block,.form-text,small,[class*="hint"]');
+    if (h) t = clean(h.textContent);
+  }
+  return t.slice(0, 200);
+}
+function listboxFor(el) {
+  const ids = `${el.getAttribute('aria-controls') || ''} ${el.getAttribute('aria-owns') || ''}`.trim();
+  if (!ids) return null;
+  const root = el.getRootNode();
+  for (const id of ids.split(/\s+/)) { const n = (root.getElementById ? root : document).getElementById(id); if (n) return n.getAttribute('role') === 'listbox' ? n : (n.querySelector('[role=listbox]') || n); }
+  return null;
+}
+function displayText(el) {
+  const v = el.querySelector && el.querySelector('.mat-mdc-select-value-text,.mat-select-value-text,[class*="value-text"],[class*="singleValue"],[class*="single-value"]');
+  return v ? v.textContent : el.textContent;
+}
+// eslint-disable-next-line no-misleading-character-class -- whole Devanagari block (incl. combining marks) on purpose
+const normT = (s) => clean(s).toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, ' ').trim();
+function bestOption(opts, want) {
+  const w = normT(want); if (!w) return null;
+  const by = (fn) => opts.find((o) => fn(normT(o.textContent), normT(o.getAttribute('data-value') || o.getAttribute('value') || '')));
+  return by((l, v) => l === w || v === w) || by((l) => l.startsWith(w) || (l.length > 2 && w.startsWith(l))) || by((l) => w.length > 3 && l.includes(w)) || null;
+}
+function mouseClick(el) {
+  for (const t of ['pointerdown', 'mousedown']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  for (const t of ['pointerup', 'mouseup']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  el.click();
+}
+function key(el, k, extra = {}) {
+  const init = { key: k, code: k, bubbles: true, cancelable: true, composed: true, keyCode: { Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38 }[k] || 0, ...extra };
+  el.dispatchEvent(new KeyboardEvent('keydown', init)); el.dispatchEvent(new KeyboardEvent('keyup', init));
+}
+function visibleOptions(el) {
+  const lb = listboxFor(el);
+  let opts = lb ? [...lb.querySelectorAll('[role=option],mat-option')].filter(isVisible) : [];
+  if (!opts.length) opts = [...document.querySelectorAll('.cdk-overlay-container [role=option],.cdk-overlay-container mat-option,[role=listbox] [role=option]')].filter(isVisible);
+  return opts.filter((o) => o.getAttribute('aria-disabled') !== 'true');
+}
+async function waitFor(fn, ms = 1200, step = 40) { const end = Date.now() + ms; let v; while (!(v = fn()) && Date.now() < end) await sleep(step); return v; }
+
+/** Non-input ARIA combobox / Angular Material mat-select: open it, click the matching option, verify the shown text. */
+async function fillAriaCombobox(el, item) {
+  el.focus();
+  el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  let opts = await waitFor(() => { const o = visibleOptions(el); return o.length ? o : null; }, 200);
+  if (!opts) { el.click(); opts = await waitFor(() => { const o = visibleOptions(el); return o.length ? o : null; }, 1200); }
+  if (!opts) { key(el, 'ArrowDown'); opts = await waitFor(() => { const o = visibleOptions(el); return o.length ? o : null; }, 800); }
+  if (!opts) return { fid: item.fid, ok: false, error: 'the dropdown did not open' };
+  const o = bestOption(opts, item.value);
+  if (!o) { key(el, 'Escape'); return { fid: item.fid, ok: false, error: `no option like "${String(item.value).slice(0, 40)}"` }; }
+  const label = clean(o.textContent);
+  try { o.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+  mouseClick(o);
+  const shown = await waitFor(() => { const t = normT(displayText(el)); return t.includes(normT(label)) ? t : null; }, 1200);
+  return { fid: item.fid, ok: !!shown, actual: clean(displayText(el)).slice(0, 80), error: shown ? undefined : `picked "${label}" but the control shows "${clean(displayText(el)).slice(0, 60)}"` };
+}
+
+/** react-select: type into its input, click the matching menu option (Enter as fallback), verify the single-value text. */
+async function fillReactSelect(el, item) {
+  const root = reactSelectRoot(el) || el.closest('[class*="container"]') || el.parentElement;
+  const shownText = () => { const v = root.querySelector('[class*="singleValue"],[class*="single-value"],[class*="multiValue"],[class*="multi-value"]'); return v ? clean(v.textContent) : ''; };
+  el.focus(); fire(el, 'focus', FocusEvent);
+  const ctl = root.querySelector('[class*="control"]'); if (ctl) ctl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+  nativeSet(el, String(item.value));
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, data: String(item.value), inputType: 'insertText' }));
+  const opts = await waitFor(() => { const o = [...document.querySelectorAll('[id^="react-select-"][id*="-option-"],[class*="__option"],[role=option]')].filter(isVisible); return o.length ? o : null; }, 1500);
+  let o = opts && bestOption(opts, item.value);
+  if (o) mouseClick(o); else if (opts) key(el, 'Enter');
+  const shown = await waitFor(() => { const t = shownText(); return t && (!o || normT(t) === normT(o.textContent)) ? t : null; }, 1200);
+  if (!shown && o) { key(el, 'Enter'); await sleep(150); }
+  const t = shownText();
+  const ok = !!t && normT(t).startsWith(normT(o ? o.textContent : item.value).slice(0, 3));
+  return { fid: item.fid, ok, actual: t, error: ok ? undefined : (opts ? 'option click did not stick' : 'no matching options appeared') };
+}
+
+/** select2: set the underlying <select> (select2 listens to its change event); open the widget only as a fallback. */
+async function fillSelect2(el, item) {
+  const container = el.nextElementSibling && el.nextElementSibling.classList.contains('select2') ? el.nextElementSibling : null;
+  const rendered = () => clean((container && container.querySelector('.select2-selection__rendered') || {}).textContent || '');
+  const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
+  if (!opt) return { fid: item.fid, ok: false, error: 'option not found' };
+  const label = clean(opt.textContent);
+  nativeSet(el, opt.value); fire(el, 'input'); fire(el, 'change');
+  let ok = await waitFor(() => !container || normT(rendered()).includes(normT(label)), 600);
+  if (!ok && container) {
+    const sel = container.querySelector('.select2-selection');
+    mouseClick(sel);
+    const search = await waitFor(() => document.querySelector('.select2-container--open .select2-search__field'), 800);
+    if (search) { search.focus(); nativeSet(search, label); fire(search, 'input', InputEvent); search.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' })); }
+    const o = await waitFor(() => bestOption([...document.querySelectorAll('.select2-container--open .select2-results__option')].filter(isVisible), label), 1200);
+    if (o) { o.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); mouseClick(o); }
+    ok = await waitFor(() => normT(rendered()).includes(normT(label)), 800);
+  }
+  return { fid: item.fid, ok: !!ok && el.value === opt.value, actual: rendered() || el.value, error: ok ? undefined : 'select2 did not show the chosen option' };
+}
+
+// ----- calendars -----
+const MONTH_RE = /(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+(\d{4})/i;
+const MONTH_IDX = (t) => ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(String(t).slice(0, 3).toLowerCase());
+function openCalendar() {
+  const jq = document.getElementById('ui-datepicker-div');
+  if (jq && isVisible(jq)) return jq;
+  const c = [...document.querySelectorAll('[role=dialog],.datepicker,.datepicker-dropdown,.flatpickr-calendar.open,.mat-datepicker-content,.calendar,[data-calendar]')].find((n) => isVisible(n) && n.querySelector('[role=grid],table,[role=gridcell],button[data-date]'));
+  return c || null;
+}
+function shownMonth(cal) {
+  const head = cal.querySelector('.ui-datepicker-title,[aria-live],h2,h3,.datepicker-switch,.flatpickr-current-month,.mat-calendar-period-button') || cal;
+  const m = MONTH_RE.exec(head.textContent) || MONTH_RE.exec(cal.textContent);
+  return m ? { y: Number(m[2]), m0: MONTH_IDX(m[1]) } : null;
+}
+function dayCell(cal, iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const jq = [...cal.querySelectorAll(`td[data-handler="selectDay"][data-year="${y}"][data-month="${m - 1}"]`)].find((td) => clean(td.textContent) === String(d));
+  if (jq) return jq.querySelector('a') || jq;
+  const byData = cal.querySelector(`[data-date="${iso}"]:not([aria-disabled="true"]):not([disabled])`);
+  if (byData) return byData;
+  for (const g of cal.querySelectorAll('[role=gridcell],button[aria-label],td[aria-label]')) {
+    if (g.getAttribute('aria-disabled') === 'true' || g.disabled) continue;
+    const a = g.getAttribute('aria-label') || '';
+    const mm = /(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/.exec(a);
+    if (!mm) continue;
+    const mi = MONTH_IDX(mm[2] || mm[4]); if (mi < 0) continue;
+    if (Number(mm[3] || mm[6]) === y && mi === m - 1 && Number(mm[1] || mm[5]) === d) return g.querySelector('button') || g;
+  }
+  return null;
+}
+function navButton(cal, dir) {
+  const sel = dir > 0 ? '.ui-datepicker-next,.next,[aria-label*="next month" i],[aria-label="Next" i],[title*="next" i],.mat-calendar-next-button,.flatpickr-next-month'
+    : '.ui-datepicker-prev,.prev,[aria-label*="previous month" i],[aria-label="Previous" i],[title*="prev" i],.mat-calendar-previous-button,.flatpickr-prev-month';
+  return [...cal.querySelectorAll(sel)].find((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.classList.contains('ui-state-disabled')) || null;
+}
+/** Pick a date in a calendar widget. Uses month/year dropdowns when the widget has them, otherwise next/prev (bounded). */
+async function pickCalendarDate(el, iso) {
+  const [y, m] = iso.split('-').map(Number);
+  el.focus(); fire(el, 'focus', FocusEvent); fire(el, 'focusin', FocusEvent); mouseClick(el);
+  let cal = await waitFor(openCalendar, 500);
+  if (!cal) { const b = calendarButtonFor(el); if (b) { mouseClick(b); cal = await waitFor(openCalendar, 1200); } }
+  if (!cal) return 'the calendar did not open';
+  for (let step = 0; step < 600; step++) {
+    cal = openCalendar(); if (!cal) return 'the calendar closed unexpectedly';
+    const ys = cal.querySelector('select.ui-datepicker-year,select[aria-label*="year" i],select[class*="year"]');
+    if (ys && ys.value !== String(y) && [...ys.options].some((o) => o.value === String(y))) { nativeSet(ys, String(y)); fire(ys, 'change'); await sleep(40); continue; }
+    const ms = cal.querySelector('select.ui-datepicker-month,select[aria-label*="month" i],select[class*="month"]');
+    if (ms && ms.value !== String(m - 1) && [...ms.options].some((o) => o.value === String(m - 1))) { nativeSet(ms, String(m - 1)); fire(ms, 'change'); await sleep(40); continue; }
+    const cell = dayCell(cal, iso);
+    if (cell) { try { cell.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ } mouseClick(cell); await sleep(120); return null; }
+    const cur = shownMonth(cal); if (!cur) return 'could not read the calendar month';
+    const diff = (y * 12 + m - 1) - (cur.y * 12 + cur.m0);
+    if (diff === 0) return 'that day is not selectable in the calendar';
+    const b = navButton(cal, diff); if (!b) return 'the calendar cannot go to that month';
+    mouseClick(b); await sleep(25);
+  }
+  return 'gave up after 600 calendar steps';
+}
+async function fillDatepicker(el, item) {
+  if (!el.readOnly) {
+    nativeSet(el, ''); fire(el, 'input', InputEvent); nativeSet(el, item.value);
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, data: item.value, inputType: 'insertText' }));
+    fire(el, 'change'); key(el, 'Escape'); fire(el, 'blur', FocusEvent);
+    if (String(el.value) === String(item.value)) return { fid: item.fid, ok: true, actual: el.value };
+    if (!item.iso) return { fid: item.fid, ok: false, error: `the date picker changed the value to "${el.value}"` };
+  }
+  if (!item.iso) return { fid: item.fid, ok: false, error: 'no date to pick' };
+  const err = await pickCalendarDate(el, item.iso);
+  const ok = !err && String(el.value) === String(item.value);
+  return { fid: item.fid, ok, actual: el.value, error: err || (ok ? undefined : `calendar wrote "${el.value}" (expected "${item.value}")`) };
+}
+
+// ----- file uploads (main sets files via the debugger after the user picks and approves; never from page/AI) -----
+function markUpload(fid, token) {
+  const el = idToEl.get(fid);
+  if (!el || !el.isConnected || el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') return { ok: false, error: 'upload field not found - scan again' };
+  for (const o of document.querySelectorAll('[data-jiv-upload]')) o.removeAttribute('data-jiv-upload');
+  el.setAttribute('data-jiv-upload', token);
+  const vis = isVisible(el) ? el : ((el.labels && [...el.labels].find(isVisible)) || el.closest('label') || calendarButtonFor(el) || el.parentElement);
+  try { vis.scrollIntoView({ block: 'center' }); } catch { /* ignore */ }
+  highlight(vis, 'review');
+  return { ok: true, label: labelFor(el), accept: el.getAttribute('accept') || '', multiple: !!el.multiple };
+}
+function uploadStatus(fid) {
+  const el = idToEl.get(fid);
+  if (!el) return { ok: false, error: 'upload field not found' };
+  el.removeAttribute('data-jiv-upload');
+  const files = [...(el.files || [])].map((f) => ({ name: f.name, size: f.size, type: f.type }));
+  const vis = isVisible(el) ? el : ((el.labels && [...el.labels].find(isVisible)) || el.parentElement);
+  if (files.length) highlight(vis, 'filled');
+  return { ok: files.length > 0, files };
+}
+
 function extract() {
   const fields = []; const radios = new Map(); const buttons = [];
   for (const el of walk(document)) {
@@ -118,9 +338,12 @@ function extract() {
     }
     if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) && el.getAttribute('role') !== 'combobox' && !(el.isContentEditable && el.getAttribute('contenteditable') !== null)) continue;
     if (tag === 'INPUT' && SKIP_TYPES.has((el.type || '').toLowerCase())) continue;
+    if (el.closest('.select2-container')) continue; // select2's own rendering: the underlying <select> is the field
     const kind = kindOf(el);
     if (!kind) continue;
-    if (!isVisible(el) && kind !== 'radio' && kind !== 'checkbox') continue;
+    const widget = widgetOf(el, kind);
+    // select2 hides the real <select>; sites often hide <input type=file> behind a styled button
+    if (!isVisible(el) && kind !== 'radio' && kind !== 'checkbox' && kind !== 'file' && widget !== 'select2') continue;
     if (kind === 'radio') {
       const key = (el.form ? 'form' : '') + (el.name || idFor(el, 'r'));
       let g = radios.get(key);
@@ -150,6 +373,14 @@ function extract() {
       section: sectionFor(el), value: kind === 'checkbox' ? String(el.checked) : kind === 'contenteditable' ? clean(el.textContent) : (kind === 'password' ? '' : String(el.value || '').slice(0, 300)),
     };
     if (kind === 'select') f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent) })).filter((o) => o.label || o.value);
+    if (widget) f.widget = widget;
+    if (kind === 'combobox' && el.tagName !== 'INPUT') {
+      f.value = clean(displayText(el)).slice(0, 300);
+      const lb = listboxFor(el);
+      if (lb) { const o = [...lb.querySelectorAll('[role=option]')].map((x) => ({ value: x.getAttribute('data-value') || clean(x.textContent), label: clean(x.textContent) })).filter((x) => x.label); if (o.length) f.options = o; }
+    }
+    if (kind === 'text' || kind === 'combobox' || kind === 'file') { const h = hintOf(el); if (h) { if (kind === 'file') f.hint = h; else f.dateHint = h; } }
+    if (kind === 'file') { f.accept = el.getAttribute('accept') || ''; f.multiple = !!el.multiple; f.hidden = !isVisible(el) || undefined; f.files = [...(el.files || [])].map((x) => x.name); }
     fields.push(f);
   }
   const headings = [...document.querySelectorAll('h1,h2,h3,legend')].map((h) => clean(h.textContent)).filter(Boolean).slice(0, 30).join(' | ');
@@ -194,6 +425,11 @@ async function fillOne(item) {
     highlight(el, item.state || 'filled');
     return { fid: item.fid, ok: el.checked === want };
   }
+  const widget = widgetOf(el, kind);
+  if (widget === 'select2') { const r = await fillSelect2(el, item); highlight(el.nextElementSibling || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
+  if (widget === 'aria-combobox' || widget === 'mat-select') { const r = await fillAriaCombobox(el, item); highlight(el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
+  if (widget === 'react-select') { const r = await fillReactSelect(el, item); highlight(reactSelectRoot(el) || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
+  if (widget === 'datepicker') { const r = await fillDatepicker(el, item); highlight(el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
   el.focus();
   fire(el, 'focus', FocusEvent); fire(el, 'focusin', FocusEvent);
   if (kind === 'select') {
@@ -411,6 +647,8 @@ ipcRenderer.on('aib:cmd', async (_e, msg) => {
       case 'slotScan': result = slotScan(); break;
       case 'slotSelect': result = msg.args.ref.startsWith(FRAME_TOKEN + ':') ? await slotSelect(msg.args.ref) : null; break;
       case 'scroll': result = window === window.top ? scrollBy(msg.args && msg.args.dy) : null; break;
+      case 'markUpload': result = msg.args.fid.startsWith(FRAME_TOKEN + ':') ? markUpload(msg.args.fid, msg.args.token) : null; break;
+      case 'uploadStatus': result = msg.args.fid.startsWith(FRAME_TOKEN + ':') ? uploadStatus(msg.args.fid) : null; break;
       case 'ping': result = { frameToken: FRAME_TOKEN, url: location.href }; break;
       default: error = 'unknown command';
     }

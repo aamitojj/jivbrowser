@@ -1,7 +1,7 @@
 {
   "name": "jiv-browser",
   "productName": "Jiv Browser",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Jiv Browser: an AI-guided Windows browser that helps fill visa application forms with any local or cloud LLM, analyses your documents and keeps your profile encrypted. Never submits or pays on its own.",
   "main": "src/main/main.js",
   "author": "Jiv Browser project",
@@ -18,17 +18,25 @@
     "dist:installer": "node scripts/build-installer.js",
     "dist:all": "npm run dist:win && npm run dist:installer",
     "sign:update": "node scripts/sign-update.js",
-    "docs": "python3 scripts/make_docs.py && python3 scripts/make_docs_v03.py"
+    "docs": "python3 scripts/make_docs.py && python3 scripts/make_docs_v03.py",
+    "fixtures:widgets": "node scripts/build_widget_fixtures.js",
+    "icons": "python3 scripts/make_icons.py",
+    "logo:render": "electron scripts/render-logo.js video && electron scripts/render-logo.js taskbar && electron scripts/render-logo.js preview"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0",
+    "esbuild": "0.28.2",
     "eslint": "^9.39.5",
     "globals": "^17.13.0",
+    "jquery": "3.7.1",
+    "jquery-ui": "1.14.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "resedit": "^3.1.0"
+    "react-select": "5.10.2",
+    "resedit": "^3.1.0",
+    "select2": "4.0.13"
   },
   "build": {
     "appId": "com.jivbrowser.app",
@@ -41,6 +49,9 @@
       "src/**/*",
       "kb/**/*",
       "build/icon.png",
+      "build/icon.ico",
+      "build/icons/*.png",
+      "build/taskbar/*.png",
       "package.json",
       "!tests/**",
       "!research/**",
@@ -52,6 +63,7 @@
       "!node_modules/pdfjs-dist/types/**",
       "!node_modules/pdfjs-dist/image_decoders/**",
       "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+      "!node_modules/@tesseract.js-data/hin/4.0.0/**",
       "!node_modules/@napi-rs/**",
       "!node_modules/resedit/**",
       "!node_modules/pe-library/**"
@@ -91,7 +103,8 @@
     "asarUnpack": [
       "node_modules/tesseract.js/**",
       "node_modules/tesseract.js-core/**",
-      "node_modules/@tesseract.js-data/eng/4.0.0_best_int/**"
+      "node_modules/@tesseract.js-data/eng/4.0.0_best_int/**",
+      "node_modules/@tesseract.js-data/hin/4.0.0_best_int/**"
     ],
     "extraMetadata": {
       "name": "jiv-browser"
@@ -100,6 +113,7 @@
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/hin": "1.0.0",
     "electron-updater": "^6.8.11",
     "js-yaml": "^4.3.2",
     "jszip": "^3.10.1",

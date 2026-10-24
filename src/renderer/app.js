@@ -70,7 +70,7 @@ function renderTabs(list) {
   for (const t of list) {
     const h = hostOf(t.url);
     box.append(el('div', { class: 'tab' + (t.active ? ' active' : ''), role: 'tab', title: `${t.title || ''}\n${t.url}`, onclick: () => aib.invoke('tabs:activate', t.id), onauxclick: (e) => { if (e.button === 1) aib.invoke('tabs:close', t.id); } },
-      el('span', { class: 'fav' + (t.loading ? ' loading' : ''), text: t.loading ? '' : (h[0] || 'J').toUpperCase() }),
+      (!t.loading && (!t.url || t.url === 'about:blank')) ? el('img', { class: 'fav brandfav', src: 'assets/favicon.png', alt: '' }) : el('span', { class: 'fav' + (t.loading ? ' loading' : ''), text: t.loading ? '' : (h[0] || 'J').toUpperCase() }),
       el('span', { class: 't', text: t.title && t.title !== t.url ? t.title : (h || 'New tab') }),
       el('button', { class: 'x', title: 'Close tab', onclick: (e) => { e.stopPropagation(); aib.invoke('tabs:close', t.id); }, text: '✕' })));
   }
@@ -107,6 +107,21 @@ function hideMenu() { if (!$('#menu').hidden) { $('#menu').hidden = true; aib.in
 $('#btn-menu').onclick = (e) => { e.stopPropagation(); const m = $('#menu'); m.hidden = !m.hidden; aib.invoke('overlay:set', !m.hidden || !$('#modal').hidden); };
 document.addEventListener('click', (e) => { if (!e.target.closest('.menuwrap')) hideMenu(); });
 const ROUTES = { import: () => importFromFile(), interview: () => startInterview(), checklist: () => openChecklist(), reminders: () => openReminders(), updates: () => openUpdates(), settings: () => openSettings(), portals: () => openPortals() };
+// ---------- branding: animated 3D logo (toolbar, new-tab page, About) ----------
+if (window.JivLogo) { window.JivLogo.mount($('#brand'), { size: 24, mode: 'mini' }); window.JivLogo.mount($('#ntp-logo'), { size: 84 }); }
+async function openAbout() {
+  const info = await aib.invoke('app:info').catch(() => ({ version: '' }));
+  const logo = el('div', { class: 'about-logo' });
+  if (window.JivLogo) window.JivLogo.mount(logo, { size: 150 });
+  openModal('About Jiv Browser', el('div', { class: 'about' }, logo,
+    el('h3', { text: `Jiv Browser ${info.version || ''}` }),
+    el('p', { text: 'AI-guided browsing and visa-form help, specialised for US & Canada.' }),
+    el('p', { class: 'note', text: 'Jiv never submits, pays or books anything for you. Web page content is treated as untrusted. Your AI keys and profile are encrypted on this PC.' }),
+    el('p', { class: 'note', text: 'The animated logo follows your system\'s "reduce motion" setting. Animated taskbar icon: Settings → Appearance (off by default).' })));
+}
+ROUTES.about = openAbout;
+$('#brand').onclick = openAbout;
+aib.on('menu:about', openAbout);
 document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => { hideMenu(); ROUTES[b.dataset.m](); }; });
 document.querySelectorAll('#tiles button').forEach((b) => { b.onclick = () => ROUTES[b.dataset.t](); });
 
@@ -188,6 +203,10 @@ async function openSettings() {
     el('div', {}, el('label', {}, check(s.useTemplates !== false, (v) => save({ useTemplates: v })), ' Remember which profile field goes where on each portal page (saved templates; no personal values stored)'), ' ', tplNote, ' ', el('button', { text: 'Forget templates', onclick: async () => { await aib.invoke('templates:clear'); tplNote.textContent = '0 portal pages remembered'; } })),
     el('div', {}, el('label', {}, check(s.continueAfterNext !== false, (v) => save({ continueAfterNext: v })), ' After I confirm a "Next" click, scan the next page and show a new review (multi-step forms)')),
     el('div', {}, el('label', {}, check(s.autoScanOnNavigate, (v) => save({ autoScanOnNavigate: v })), ' Tell me when a page with a form loads')),
+    el('h3', { text: 'Documents & OCR' }),
+    el('div', {}, 'Text recognition for photos and scanned PDFs (offline, on this PC): ', (() => { const sel = el('select', { onchange: () => save({ ocrLangs: sel.value }) }, el('option', { value: 'eng', text: 'English' }), el('option', { value: 'eng+hin', text: 'English + Hindi (slower)' })); sel.value = s.ocrLangs === 'eng+hin' ? 'eng+hin' : 'eng'; return sel; })()),
+    el('h3', { text: 'Appearance' }),
+    el('div', {}, el('label', {}, check(!!s.animatedTaskbarIcon, (v) => save({ animatedTaskbarIcon: v })), ' Animated taskbar icon (cycles a few frames slowly while Jiv is open; the .exe and shortcut icons always stay still)')),
     el('h3', { text: 'On launch' }),
     el('div', {}, el('label', {}, check(s.startupDetect, (v) => save({ startupDetect: v })), ' Detect local AI servers when the app opens')),
     el('div', {}, el('label', {}, check(s.startupResearch.enabled, (v) => save({ startupResearch: { ...s.startupResearch, asked: true, enabled: v } })), ' Check official visa pages for changes when the app opens (read-only, at most once a day)'), ' ', el('button', { text: 'Check now', onclick: () => { closeModal(); runResearch(); } })),
@@ -298,8 +317,11 @@ function showReview(r) {
   if (r.questions && r.questions.length) box.append(el('div', { class: 'note' }, el('b', { text: 'The AI needs your input: ' }), r.questions.map((q) => q.question).join(' · ')));
   const unf = (r.unfilled || []).filter((u) => !u.blocked);
   if (unf.length) box.append(el('div', { class: 'note' }, `Not filled (${unf.length}): ${unf.map((u) => u.label || u.fid).slice(0, 15).join(', ')} `, el('button', { text: 'Ask me for missing details', onclick: () => startInterview() })));
-  const blocked = (r.unfilled || []).filter((u) => u.blocked);
+  const blocked = (r.unfilled || []).filter((u) => u.blocked && u.kind !== 'file');
   if (blocked.length) box.append(el('div', { class: 'note', text: `🔒 You must fill these yourself: ${blocked.map((u) => `${u.label || u.fid} (${u.blocked})`).join(', ')}` }));
+  const uploads = (r.unfilled || []).filter((u) => u.kind === 'file');
+  if (uploads.length) box.append(el('div', { class: 'uploads' }, el('b', { text: '📎 File uploads (you choose each file and approve each upload):' }),
+    uploads.map((u) => uploadRow(u))));
   box.append(el('div', { class: 'rev-bar' },
     el('button', { class: 'primary', text: 'Fill selected', onclick: async () => {
       const items = rows.filter((x) => x.cb.checked).map((x) => ({ ...x.p, value: x.val.value, confidence: x.p.confidence }));
@@ -312,6 +334,31 @@ function showReview(r) {
     el('button', { text: 'Select all', onclick: () => rows.forEach((x) => { x.cb.checked = true; }) }),
     el('button', { text: 'Clear highlights', onclick: () => aib.invoke('agent:clear') }),
     el('button', { text: 'Close', onclick: () => { box.hidden = true; } })));
+}
+
+function uploadRow(u) {
+  const info = el('span', { class: 'note' });
+  const row = el('div', { class: 'uprow', 'data-fid': u.fid }, el('span', { class: 'uplabel', text: u.label || u.fid }), info);
+  const go = async (docId) => {
+    info.textContent = 'Waiting for your choice…';
+    try {
+      const res = await aib.invoke('upload:pick', { fid: u.fid, docId });
+      info.textContent = res.ok ? `✅ ${res.file}` : (res.cancelled ? '' : `⚠ ${res.message || 'not uploaded'}`);
+      if (res.ok) sys(res.message + (res.problems && res.problems.length ? ' ⚠ ' + res.problems.join(' ') : ''));
+    } catch (e) { info.textContent = '⚠ ' + cleanErr(e); }
+  };
+  const btn = el('button', { text: 'Prepare upload', onclick: async () => {
+    btn.disabled = true;
+    try {
+      const p = await aib.invoke('upload:prepare', u.fid);
+      info.textContent = `Accepts: ${p.types}${p.max ? ` · max ${p.max}` : ''}${p.docType ? ` · looks like: ${p.docType.replace('_', ' ')}` : ''}. The field is highlighted on the page.`;
+      btn.remove();
+      row.append(el('button', { class: 'primary', text: 'Choose file…', onclick: () => go() }),
+        ...p.suggestions.map((sg) => el('button', { text: `Use ${sg.name}${sg.problems.length ? ' ⚠' : ''}`, title: sg.problems.join(' ') || 'One of the files you attached in the chat', onclick: () => go(sg.docId) })));
+    } catch (e) { btn.disabled = false; info.textContent = '⚠ ' + cleanErr(e); }
+  } });
+  row.append(btn);
+  return row;
 }
 
 async function clickNav(bid) {
@@ -334,17 +381,31 @@ function renderAttachments() {
     box.append(el('span', { class: 'chip' + (a.busy ? ' busy' : '') + (a.error ? ' err' : ''), title: a.error || (a.warnings || []).join(' ') || a.preview || '' },
       el('span', { text: a.busy ? '⏳' : a.error ? '⚠' : a.kind === 'image' ? '🖼' : a.kind === 'pdf' ? '📕' : '📄' }),
       el('span', { class: 'n', text: a.name }),
+      a.busy && a.progress && el('span', { class: 'k prog', text: a.progress }),
+      a.busy && a.pct != null && el('span', { class: 'bar' }, (() => { const i = el('i'); i.style.width = `${Math.max(4, Math.min(100, a.pct))}%`; return i; })()),
+      !a.busy && !a.error && a.ocrPages && el('span', { class: 'k ocr', title: `Scanned pages read with OCR (confidence ${a.ocrConfidence}%)`, text: `OCR ${a.ocrPages}p` }),
       !a.busy && !a.error && el('span', { class: 'k', text: a.docType && a.docType !== 'details' ? a.docType.replace('_', ' ') : `${Math.round(a.chars / 100) / 10}k chars` }),
       !a.busy && el('button', { title: 'Remove', text: '✕', onclick: () => { state.attached = state.attached.filter((x) => x !== a); if (a.id) aib.invoke('files:remove', a.id); renderAttachments(); renderQuick(); } })));
   }
   renderQuick();
 }
+// OCR / extraction progress (scanned PDFs: render page -> OCR page), shown on the file chip
+const STAGE = { read: 'Reading…', render: 'Rendering', ocr: 'OCR', done: '' };
+function progressText(p) { return p.stage === 'read' ? STAGE.read : p.of ? `${STAGE[p.stage] || p.stage} page ${p.page}/${p.of}${p.stage === 'ocr' && p.pct != null ? ' · ' + p.pct + '%' : ''}` : (STAGE[p.stage] || ''); }
+aib.on('files:progress', (p) => {
+  if (!p || p.stage === 'done') return;
+  let a = state.attached.find((x) => x.busy && x.token === p.token);
+  if (!a && String(p.token).startsWith('pick:')) { a = { name: p.name, busy: true, token: p.token, pick: true }; state.attached.push(a); }
+  if (!a) return;
+  a.progress = progressText(p); a.pct = p.pct; renderAttachments();
+});
+let tokenN = 0;
 async function ingestFile(file) {
-  const ph = { name: file.name, busy: true }; state.attached.push(ph); renderAttachments();
+  const ph = { name: file.name, busy: true, token: `drop:${Date.now()}:${tokenN++}` }; state.attached.push(ph); renderAttachments();
   try {
     const buf = new Uint8Array(await file.arrayBuffer());
-    const r = await aib.invoke('files:ingest', { name: file.name, bytes: buf });
-    Object.assign(ph, r, { busy: false });
+    const r = await aib.invoke('files:ingest', { name: file.name, bytes: buf, token: ph.token });
+    Object.assign(ph, r, { busy: false, progress: null, pct: null });
   } catch (e) { Object.assign(ph, { busy: false, error: cleanErr(e) }); sys(`Could not read ${file.name}: ${cleanErr(e)}`, true); }
   renderAttachments();
   return ph;
@@ -358,8 +419,9 @@ async function afterAttach(list) {
   });
 }
 $('#attach').onclick = async () => {
-  const before = state.attached.length;
   const r = await aib.invoke('files:pick');
+  state.attached = state.attached.filter((x) => !x.pick);
+  const before = state.attached.length;
   for (const x of r) state.attached.push(x.error ? { name: x.name, error: x.error } : x);
   renderAttachments();
   if (state.attached.length > before) afterAttach(r);
@@ -381,6 +443,7 @@ $('#attach').onclick = async () => {
 // ---------- import review (files -> profile) ----------
 async function importFromFile() {
   const r = await aib.invoke('files:pick');
+  state.attached = state.attached.filter((x) => !x.pick);
   const ok = r.filter((x) => x.id);
   for (const x of r) state.attached.push(x.error ? { name: x.name, error: x.error } : x);
   renderAttachments();

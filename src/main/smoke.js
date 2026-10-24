@@ -8,6 +8,10 @@
 const fs = require('fs');
 const path = require('path');
 
+const { captureComposite } = require('./screenshot');
+const px = require('../shared/pixels');
+const { runWidgets } = require('./smoke_widgets');
+const { runBrand } = require('./smoke_brand');
 function waitLoad(wc) { return new Promise((r) => { if (!wc.isLoading()) r(); else wc.once('did-finish-load', r); }); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -16,6 +20,7 @@ async function run(ctx) {
   fs.mkdirSync(outDir, { recursive: true });
   const report = { startedAt: new Date().toISOString(), steps: [], pass: false };
   const step = (name, ok, detail) => { report.steps.push({ name, ok: !!ok, detail }); console.log(`[smoke] ${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' :: ' + JSON.stringify(detail).slice(0, 400) : ''}`); };
+  const shot = async (name) => { try { const c = await captureComposite(ctx.win()); fs.writeFileSync(path.join(outDir, name), c.image.toPNG()); return c; } catch (e) { step(`screenshot ${name}`, false, e.message); return null; } };
   try {
     await new Promise((r) => (ctx.win().webContents.isLoading() ? ctx.win().webContents.once('did-finish-load', r) : r()));
     const fixtures = process.env.AIB_FIXTURES || path.join(__dirname, '..', '..', 'tests', 'fixtures');
@@ -25,6 +30,14 @@ async function run(ctx) {
     s.providers = [{ id: 'mock1', presetId: 'mock', name: 'Mock', type: 'mock', baseUrl: '', model: 'mock' }];
     s.activeProviderId = 'mock1'; s.startupResearch = { asked: true, enabled: false }; ctx.store.saveSettings(s);
     step('encrypted store round-trip', JSON.stringify(ctx.store.getProfile()) === JSON.stringify(profile), { mode: ctx.store.encryptionMode });
+    if (process.env.AIB_SMOKE_ONLY === 'brand') {
+      await runBrand({ ...ctx, report }, { step, shot, outDir });
+      throw Object.assign(new Error('only'), { only: true });
+    }
+    if (process.env.AIB_SMOKE_ONLY === 'widgets') { // quick dev loop for the custom-controls block
+      await runWidgets(ctx, { step, shot, fixtures });
+      throw Object.assign(new Error('only'), { only: true });
+    }
 
     const url = process.env.AIB_SMOKE_URL || 'file://' + path.join(fixtures, 'form.html');
     const t = ctx.createTab(url);
@@ -101,7 +114,7 @@ async function run(ctx) {
     step('UI: chat round-trip with mock provider', /Mock AI/.test(reply), reply.slice(0, 160));
     const v3 = await evalPage('window.__readState()');
     step('UI flow did not submit', !v3.submitted);
-    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-chrome.png'), img.toPNG()); } catch { /* ignore */ }
+    await shot('ui-chrome.png');
 
     // ================= v0.2: files, import, self-collection, updates, checklist, templates =================
     const ff = path.join(fixtures, 'files');
@@ -118,6 +131,40 @@ async function run(ctx) {
     let exeRefused = false;
     try { await ctx.files.ingest({ name: 'evil.exe', bytes: new Uint8Array(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(100)])) }); } catch { exeRefused = true; }
     step('file: executables refused', exeRefused);
+
+    // ---- v0.3.1: scanned PDFs (no text layer) -> pdf.js render in Chromium -> tesseract OCR, with progress ----
+    const prog = [];
+    const scanBank = await ctx.files.ingest({ name: 'bank_statement_scanned.pdf', bytes: new Uint8Array(fs.readFileSync(path.join(ff, 'bank_statement_scanned.pdf'))) }, (p) => prog.push(p));
+    step('ocr: scanned bank statement PDF rendered + OCR\'d', scanBank.docType === 'bank_statement' && scanBank.ocrPages === 2 && scanBank.ocrConfidence > 70 && /652,340\.50/.test(ctx.files.get(scanBank.id).text), { docType: scanBank.docType, ocrPages: scanBank.ocrPages, conf: scanBank.ocrConfidence, warnings: scanBank.warnings });
+    step('ocr: progress events (render + ocr per page)', prog.some((p) => p.stage === 'render' && p.of === 2) && prog.some((p) => p.stage === 'ocr' && p.page === 2 && p.of === 2) && prog.some((p) => p.stage === 'done'), { n: prog.length, stages: [...new Set(prog.map((p) => p.stage))] });
+    const scanVisa = await ing('previous_visa_scanned.pdf');
+    step('ocr: scanned previous visa classified', scanVisa.docType === 'previous_visa' && scanVisa.ocrPages === 1, { docType: scanVisa.docType, warnings: scanVisa.warnings });
+    const ocrProp = await ctx.proposeImport({ fileIds: [scanBank.id, scanVisa.id], useAI: false });
+    const opv = Object.fromEntries(ocrProp.proposals.map((p) => [p.key, p.value]));
+    step('ocr: self-collection proposals from scanned docs (bank balance)', /652,?340/.test(String(opv.bankBalance || '')), { keys: Object.keys(opv), bankBalance: opv.bankBalance, bankName: opv.bankName });
+    const cso = await ctx.chatSend({ text: 'What is my closing balance?', history: [], fileIds: [scanBank.id] });
+    step('ocr: OCR text reaches chat as an attachment', /I read 1 attached file/.test(cso.text || ''), (cso.text || '').slice(0, 160));
+    ctx.files.configure({ langs: 'eng+hin' });
+    const hi = await ing('hindi_english_scanned.pdf');
+    const hiText = ctx.files.get(hi.id).text;
+    step('ocr: eng+hin reads Devanagari (bundled hin model, offline)', /आवेदक/.test(hiText) && /Jane Marie Doe/.test(hiText), { conf: hi.ocrConfidence, sample: hiText.slice(0, 120) });
+    ctx.files.configure({ langs: 'eng' });
+    // UI: drop the scanned PDF on the dock; the chip shows "Rendering/OCR page n/N · %" then the result
+    const ui0 = ctx.win().webContents;
+    const b64 = fs.readFileSync(path.join(ff, 'bank_statement_scanned.pdf')).toString('base64');
+    await ui0.executeJavaScript(`(() => { const b = Uint8Array.from(atob(${JSON.stringify(b64)}), (c) => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([b], 'bank_statement_scanned.pdf', { type: 'application/pdf' })); window.__progSeen = []; const mo = new MutationObserver(() => { const p = document.querySelector('.chip .prog'); if (p && !window.__progSeen.includes(p.textContent)) window.__progSeen.push(p.textContent); }); mo.observe(document.body, { subtree: true, childList: true, characterData: true }); window.__progMo = mo; document.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); return true; })()`, true);
+    let progSeen = []; let shotTaken = false;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      progSeen = await ui0.executeJavaScript('window.__progSeen', true);
+      if (!shotTaken && progSeen.some((x) => /OCR page/.test(x))) { await shot('ui-ocr-progress.png'); shotTaken = true; }
+      const done = await ui0.executeJavaScript("[...document.querySelectorAll('.chip')].some((c) => /bank_statement_scanned/.test(c.textContent) && /OCR 2p/.test(c.textContent))", true);
+      if (done) break;
+    }
+    const chipDone = await ui0.executeJavaScript("[...document.querySelectorAll('.chip')].map((c) => c.textContent).find((t) => /bank_statement_scanned/.test(t) && /OCR 2p/.test(t)) || ''", true);
+    await ui0.executeJavaScript('window.__progMo && window.__progMo.disconnect(); true', true);
+    step('ocr: UI chip shows progress, then "OCR 2p" result', progSeen.some((x) => /^Rendering page \d\/2/.test(x)) && progSeen.some((x) => /^OCR page \d\/2 · \d+%/.test(x)) && !!chipDone, { seen: progSeen.slice(0, 12), chipDone });
+    await shot('ui-ocr-done.png');
 
     const before = JSON.stringify(ctx.store.getProfile());
     const prop = await ctx.proposeImport({ fileIds: [pass.id, bank.id, itin.id, aiJson.id], useAI: true });
@@ -146,17 +193,17 @@ async function run(ctx) {
       const ua = await ctx.chatSend({ text: 'Is there an update for Jiv Browser?', history: [] });
       step('update via AI: assistant proposes check_update action (no code changes)', (ua.actions || []).some((a) => a.type === 'check_update') && !(ua.actions || []).some((a) => /install|exec|run/.test(a.type)), ua.actions);
       const chk = await ctx.updater.check({ silent: true });
-      step('update: feed check finds 0.3.1 with notes', chk.status === 'available' && chk.available && chk.available.version === '0.3.1', { status: chk.status, error: chk.error, available: chk.available && { version: chk.available.version, notes: chk.available.notes.slice(0, 80) } });
+      step('update: feed check finds 0.3.2 with notes', chk.status === 'available' && chk.available && chk.available.version === '0.3.2', { status: chk.status, error: chk.error, available: chk.available && { version: chk.available.version, notes: chk.available.notes.slice(0, 80) } });
       let dl;
       try { dl = await ctx.updater.download(); } catch (e) { dl = { status: 'error', error: e.message }; }
       const signed = process.env.AIB_FEED_SIGNED === '1';
       step('update: download verified (sha512 + Ed25519)', signed ? dl.status === 'ready' && /Ed25519/.test(dl.downloaded && dl.downloaded.signature) : dl.status === 'error', { status: dl.status, error: dl.error, downloaded: dl.downloaded });
       let inst; try { inst = await ctx.updater.installDownloaded(); } catch (e) { inst = { error: e.message }; }
       step('update: install needs confirmation (declined in smoke, nothing run)', !inst.ok, inst);
-      const exe = path.join(process.env.AIB_FEED_DIR, 'Jiv-Browser-Setup-0.3.1.exe');
+      const exe = path.join(process.env.AIB_FEED_DIR, 'Jiv-Browser-Setup-0.3.2.exe');
       const vf = await ctx.updater.verifyFile({ filePath: exe });
       step('update from file: signed package verified', signed ? vf.ok && !!vf.token : !vf.ok, { ok: vf.ok, method: vf.method, reasons: vf.reasons });
-      const bad = path.join(path.dirname(exe), 'tampered', 'Jiv-Browser-Setup-0.3.1.exe');
+      const bad = path.join(path.dirname(exe), 'tampered', 'Jiv-Browser-Setup-0.3.2.exe');
       fs.mkdirSync(path.dirname(bad), { recursive: true });
       const b = fs.readFileSync(exe); b[b.length - 1] ^= 1; fs.writeFileSync(bad, b);
       fs.copyFileSync(exe + '.sig.json', bad + '.sig.json');
@@ -172,14 +219,14 @@ async function run(ctx) {
     for (let i = 0; i < 30 && !irows; i++) { await sleep(250); irows = await uiEval("document.querySelector('#modal').hidden ? 0 : document.querySelectorAll('#modal-body table tr').length - 1"); }
     step('UI: import review screen lists proposals before saving', irows >= 5, { rows: irows });
     await sleep(400);
-    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-import-review.png'), img.toPNG()); } catch { /* ignore */ }
+    await shot('ui-import-review.png');
     await uiEval("document.querySelector('#modal-close').click()");
     await uiEval("document.querySelector('#btn-update').click()");
     let ut = '';
-    for (let i = 0; i < 20 && !/0\.3\.1/.test(ut); i++) { await sleep(250); ut = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
-    step('UI: Updates screen shows available version', /0\.3\.1/.test(ut), ut.slice(0, 160));
+    for (let i = 0; i < 20 && !/0\.3\.2/.test(ut); i++) { await sleep(250); ut = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
+    step('UI: Updates screen shows available version', /0\.3\.2/.test(ut), ut.slice(0, 160));
     await sleep(400);
-    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-updates.png'), img.toPNG()); } catch { /* ignore */ }
+    await shot('ui-updates.png');
     await uiEval("document.querySelector('#modal-close').click()");
     // ======================= v0.3: US & Canada, capture, slots, Jiv Agent, guard, lock =======================
     const origin = new URL(url).origin; const port = new URL(url).port;
@@ -302,7 +349,7 @@ async function run(ctx) {
     await sleep(300);
     const agUi = await uiEval("({ steps: document.querySelectorAll('#ag-steps .ag-step').length, state: document.querySelector('#ag-state').textContent, panel: !document.querySelector('#agent-panel').hidden })");
     step('UI: Agent panel shows the live step list', agUi.panel && agUi.steps >= 2, agUi);
-    try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, 'ui-agent.png'), img.toPNG()); } catch { /* ignore */ }
+    await shot('ui-agent.png');
     await uiEval("ROUTES.audit()");
     let arow = 0; for (let i = 0; i < 20 && !arow; i++) { await sleep(200); arow = await uiEval("document.querySelectorAll('#modal-body table tr').length - 1"); }
     step('UI: audit log viewer lists entries', arow >= 10, { rows: arow });
@@ -311,7 +358,7 @@ async function run(ctx) {
       await uiEval(`ROUTES.${route}()`); let txt = '';
       for (let i = 0; i < 20 && !re.test(txt); i++) { await sleep(200); txt = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
       step(`UI: ${route} screen opens`, re.test(txt), txt.slice(0, 120));
-      if (route === 'usca' || route === 'slots') { try { const img = await ui.capturePage(); fs.writeFileSync(path.join(outDir, `ui-${route}.png`), img.toPNG()); } catch { /* ignore */ } }
+      if (route === 'usca' || route === 'slots') { await shot(`ui-${route}.png`); }
       await uiEval("document.querySelector('#modal-close').click()");
     }
     const mv = ctx.mascot();
@@ -319,6 +366,77 @@ async function run(ctx) {
     const shieldFill = async () => (mv ? mv.webContents.executeJavaScript("(document.getElementById('shieldPath') || {getAttribute(){return 'none'}}).getAttribute('fill')", true) : 'none');
     const sh1 = await shieldFill();
     step('mascot: SVG rendered with green guard shield', sh1 === '#1e8e3e', sh1);
+
+    // ---- v0.3.1: mascot really visible above web content (composited pixel checks), on every tab, draggable, states ----
+    const W = ctx.win();
+    const isTop = () => { const ch = W.contentView.children; return ch[ch.length - 1] === mv; };
+    const MBLUE = px.hexToRgb('#0c9aa6'); // mascot outline (brand teal since v0.3.1)
+    const MGREEN = px.hexToRgb('#1e8e3e');
+    ctx.activate(tI.id); await sleep(700);
+    const comp = await shot('ui-mascot-page.png');
+    if (comp && mv) {
+      const mb = mv.getBounds(); const k = comp.scale;
+      const mr = { x: mb.x * k, y: mb.y * k, width: mb.width * k, height: mb.height * k };
+      const blue = px.countNear(comp.bitmap, comp.width, comp.height, mr, MBLUE, 30);
+      const green = px.countNear(comp.bitmap, comp.width, comp.height, mr, MGREEN, 30);
+      step('mascot: visible in the composited screenshot over a real page (pixel check)', mv.getVisible() && blue >= 40 && green >= 20, { bounds: mb, bluePx: blue, greenPx: green });
+      const tb = tI.view.getBounds();
+      const pr = { x: tb.x * k, y: tb.y * k, width: (tb.width - 140) * k, height: tb.height * k };
+      const st = px.regionStats(comp.bitmap, comp.width, comp.height, pr);
+      step('screenshot: web page content is rendered (not blank)', st.distinct >= 8 && st.darkRatio > 0.002 && st.whiteRatio < 0.995, { tabBounds: tb, ...st });
+      const plain = await W.webContents.capturePage(); const pb = plain.toBitmap(); const ps = plain.getSize();
+      const pst = px.regionStats(pb, ps.width, ps.height, pr);
+      report.mascotRootCause = { uiOnlyCapture: { pageRegion: pst, mascotBluePx: px.countNear(pb, ps.width, ps.height, mr, MBLUE, 30) }, composite: { pageRegion: st, mascotBluePx: blue } };
+      // independent proof from the real screen (X server framebuffer) when a screen source is available
+      try {
+        const { desktopCapturer, screen } = require('electron');
+        const d = screen.getPrimaryDisplay(); const sf = d.scaleFactor || 1;
+        const srcs = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: d.size.width * sf, height: d.size.height * sf } });
+        const scr = srcs[0] && srcs[0].thumbnail;
+        if (scr && !scr.isEmpty()) {
+          const cb = W.getContentBounds(); const sb = scr.toBitmap(); const ss = scr.getSize(); const r = ss.width / d.size.width;
+          const onScreen = { x: (cb.x + mb.x) * r, y: (cb.y + mb.y) * r, width: mb.width * r, height: mb.height * r };
+          const sblue = px.countNear(sb, ss.width, ss.height, onScreen, MBLUE, 30);
+          fs.writeFileSync(path.join(outDir, 'screen-real.png'), scr.toPNG());
+          step('mascot: visible on the real screen (desktopCapturer)', sblue >= 40, { bluePx: sblue, screen: ss });
+        } else report.notes = (report.notes || []).concat('desktopCapturer returned no screen source; on-screen check skipped');
+      } catch (e) { report.notes = (report.notes || []).concat('desktopCapturer check skipped: ' + e.message); }
+    }
+    const onTabs = [];
+    for (const tb of [t, tI]) { ctx.activate(tb.id); await sleep(250); onTabs.push({ tab: tb.id, top: isTop(), visible: mv.getVisible() }); }
+    const tN = await openTab(origin + '/form.html', 300); onTabs.push({ tab: tN.id, top: isTop(), visible: mv.getVisible(), newTab: true });
+    step('mascot: stays on top and visible on every tab (incl. a new tab)', onTabs.every((x) => x.top && x.visible), onTabs);
+    await uiEval("aib.invoke('overlay:set', true)"); await sleep(150); const hidOverlay = !mv.getVisible();
+    await uiEval("aib.invoke('overlay:set', false)"); await sleep(150);
+    step('mascot: steps aside while a dialog/menu is open and comes back after', hidOverlay && mv.getVisible(), { hidOverlay });
+    // drag with real input events (pointer events in the mascot view)
+    ctx.activate(tI.id); await sleep(300);
+    const b0 = mv.getBounds(); const cb0 = W.getContentBounds();
+    const g = (x, y) => ({ globalX: cb0.x + b0.x + x, globalY: cb0.y + b0.y + y });
+    mv.webContents.focus();
+    mv.webContents.sendInputEvent({ type: 'mouseDown', x: 46, y: 50, button: 'left', clickCount: 1, ...g(46, 50) });
+    for (let i = 1; i <= 6; i++) { mv.webContents.sendInputEvent({ type: 'mouseMove', x: 46 - i * 10, y: 50 - i * 6, button: 'left', modifiers: ['leftButtonDown'], ...g(46 - i * 10, 50 - i * 6) }); await sleep(40); }
+    mv.webContents.sendInputEvent({ type: 'mouseUp', x: -14, y: 14, button: 'left', clickCount: 1, ...g(-14, 14) });
+    await sleep(300);
+    const b1 = mv.getBounds(); const saved = ctx.store.getSettings().mascotPos;
+    step('mascot: drag moves it and the position is remembered', b1.x < b0.x - 20 && b1.y < b0.y - 10 && saved && saved.right > 22, { before: b0, after: b1, saved });
+    await shot('ui-mascot-dragged.png');
+    await uiEval("aib.invoke('mascot:reset')"); await sleep(150);
+    // states
+    const states = ['idle', 'thinking', 'working', 'needs-you', 'done', 'paused', 'error'];
+    const strip = Buffer.alloc(states.length * 92 * 104 * 4, 255); const seen = [];
+    for (let i = 0; i < states.length; i++) {
+      ctx.setMascot({ state: states[i], note: 'smoke' }); await sleep(250);
+      const cls = await mv.webContents.executeJavaScript("document.getElementById('wrap').className", true);
+      const im = await mv.webContents.capturePage(); const sz = im.getSize();
+      const one = Buffer.alloc(92 * 104 * 4, 255); px.blend(one, 92, 104, im.resize({ width: 92, height: 104 }).toBitmap(), 92, 104, 0, 0);
+      for (let y = 0; y < 104; y++) one.copy(strip, (y * 92 * states.length + i * 92) * 4, y * 92 * 4, (y + 1) * 92 * 4);
+      seen.push({ state: states[i], cls: String(cls).split(' ')[0], size: sz });
+    }
+    const { nativeImage } = require('electron');
+    fs.writeFileSync(path.join(outDir, 'mascot-states.png'), nativeImage.createFromBitmap(strip, { width: 92 * states.length, height: 104 }).toPNG());
+    step('mascot: renders every agent state', seen.every((x) => x.cls === x.state), seen);
+    ctx.setMascot({ state: 'idle', note: '' });
     // ---- profile lock ----
     const lk = ctx.lock();
     const sp = lk.setPin({ pin: '2468', enabled: true, minutes: 5 });
@@ -332,11 +450,16 @@ async function run(ctx) {
     let prof = null; try { prof = ctx.store.getProfile(); } catch { /* */ }
     step('lock: PIN lock blocks profile use until unlocked', !sp.error && /locked/i.test(lockedErr) && !!bad.error && !good.locked && prof && prof.surname === 'DOE', { lockedErr, bad: bad.error, good: good.locked });
     lk.setPin({ pin: '', current: '2468' });
+    // ---- v0.3.1: custom dropdowns / date pickers / guided uploads ----
+    await runWidgets(ctx, { step, shot, fixtures });
+    // ---- v0.3.1: app icon, animated logo, splash, About, taskbar animation ----
+    await runBrand({ ...ctx, report }, { step, shot, outDir });
     const v4 = await evalPage('window.__readState()');
     step('nothing submitted at the very end', !v4.submitted);
     report.pass = report.steps.every((x) => x.ok);
   } catch (e) {
-    step('exception', false, String(e && e.stack || e));
+    if (e && e.only) report.pass = report.steps.every((x) => x.ok);
+    else step('exception', false, String(e && e.stack || e));
   }
   report.finishedAt = new Date().toISOString();
   fs.writeFileSync(path.join(outDir, 'smoke-report.json'), JSON.stringify(report, null, 2));

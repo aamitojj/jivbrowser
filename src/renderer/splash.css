@@ -1,0 +1,9 @@
+html, body { margin: 0; height: 100%; font-family: "Segoe UI", system-ui, sans-serif; background: radial-gradient(circle at 50% 35%, #ffffff 0%, #eaf8f8 70%, #dff3f4 100%); color: #12343a; -webkit-app-region: drag; user-select: none; overflow: hidden; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 1px solid #c9e7e9; box-sizing: border-box; }
+#logo { height: 150px; display: flex; align-items: center; }
+h1 { margin: 14px 0 0; font-size: 22px; font-weight: 600; letter-spacing: -.3px; }
+#ver { margin: 0; font-size: 12px; color: #4b6b70; }
+#bar { width: 120px; height: 3px; border-radius: 2px; background: #cdeced; overflow: hidden; margin-top: 10px; }
+#bar i { display: block; width: 40%; height: 100%; background: #0fb5bd; border-radius: 2px; animation: sp-load 1.2s ease-in-out infinite; will-change: transform; }
+@keyframes sp-load { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { #bar i { animation: none; width: 100%; } }

@@ -94,17 +94,23 @@ async function extractPdf(buf, warnings) {
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 0, stopAtErrors: false }).promise;
   const n = Math.min(doc.numPages, MAX_PDF_PAGES);
   if (doc.numPages > n) warnings.push(`Only the first ${n} of ${doc.numPages} pages were read.`);
-  const parts = [];
+  const parts = []; const scanPages = [];
   for (let i = 1; i <= n; i++) {
     const page = await doc.getPage(i);
     const tc = await page.getTextContent();
-    parts.push(tc.items.map((it) => (it.str || '') + (it.hasEOL ? '\n' : ' ')).join(''));
+    const t = tc.items.map((it) => (it.str || '') + (it.hasEOL ? '\n' : ' ')).join('');
+    parts.push(t);
+    if (isScanPage(t)) scanPages.push(i);
   }
   await doc.destroy();
-  const text = parts.join('\n\n--- page break ---\n\n');
-  if (text.replace(/[\s-]|page break/g, '').length < 20) warnings.push('This PDF has no text layer (probably a scan). Export the page as an image (PNG/JPG) and attach it to use OCR.');
-  return { text, pages: doc.numPages };
+  const text = joinPages(parts);
+  // Pages without a text layer are rasterised + OCR'd by the caller (main/files.js -> pdfRaster + ocr in this worker).
+  return { text, pages: doc.numPages, pageTexts: parts, scanPages };
 }
+
+/** A page "has no text layer" when it yields almost no characters (scanned image, or only a page number). */
+function isScanPage(t) { return String(t || '').replace(/[\s\d\-–.|]/g, '').length < 12; }
+function joinPages(parts) { return parts.join('\n\n--- page break ---\n\n'); }
 
 async function extractDocx(buf) {
   const mammoth = require('mammoth');
@@ -116,11 +122,27 @@ function defaultLangPath() {
   try { return path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int'); } catch { return null; }
 }
 
-async function ocrImage(buf, { langPath, mrz = true } = {}) {
-  const T = require('tesseract.js');
+const OCR_LANGS = ['eng', 'hin'];
+function normLangs(l) { const a = String(l || 'eng').split('+').filter((x) => OCR_LANGS.includes(x)); return (a.length ? [...new Set(a)] : ['eng']).join('+'); }
+function resolveLangPath(langPath) {
   const lp = (langPath || defaultLangPath() || '').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
   if (!lp) throw new Error('OCR language data not found.');
-  const worker = await T.createWorker('eng', 1, { langPath: lp, cacheMethod: 'none', gzip: true });
+  return lp;
+}
+
+async function makeWorker({ langPath, langs, onProgress } = {}) {
+  const T = require('tesseract.js');
+  const lp = resolveLangPath(langPath);
+  // tesseract.js 7 hangs (never rejects) when a language file is missing, so check first.
+  const fs = require('fs');
+  for (const l of normLangs(langs).split('+')) if (!fs.existsSync(path.join(lp, `${l}.traineddata.gz`))) throw new Error(`OCR language data "${l}" is missing (looked in ${lp}).`);
+  const logger = onProgress ? (m) => { if (m && m.status === 'recognizing text') onProgress(m.progress); } : () => {};
+  // errorHandler: report load errors through the rejected promise instead of an uncaught throw in the worker.
+  return T.createWorker(normLangs(langs).split('+'), 1, { langPath: lp, cacheMethod: 'none', gzip: true, logger, errorHandler: () => {} });
+}
+
+async function ocrImage(buf, { langPath, langs, mrz = true, onProgress } = {}) {
+  const worker = await makeWorker({ langPath, langs, onProgress });
   try {
     const r = await worker.recognize(Buffer.from(buf));
     let text = r.data.text || '';
@@ -134,6 +156,34 @@ async function ocrImage(buf, { langPath, mrz = true } = {}) {
   } finally {
     await worker.terminate();
   }
+}
+
+/** OCR several page images with one tesseract worker. onProgress({page, of, pct}). */
+async function ocrPages(images, { langPath, langs, onProgress } = {}) {
+  let cur = 0;
+  const worker = await makeWorker({ langPath, langs, onProgress: onProgress ? (p) => onProgress({ page: cur + 1, of: images.length, pct: Math.round(((cur + (p || 0)) / images.length) * 100) }) : null });
+  const out = [];
+  try {
+    for (cur = 0; cur < images.length; cur++) {
+      const r = await worker.recognize(Buffer.from(images[cur]));
+      out.push({ text: r.data.text || '', confidence: r.data.confidence });
+    }
+  } finally { await worker.terminate(); }
+  return out;
+}
+
+/** Merge OCR text into a PDF extraction result for the scanned pages (pure; used by main/files.js). */
+function mergePdfOcr(r, pagesOcr) {
+  const parts = [...(r.pageTexts || [])];
+  const conf = [];
+  (r.scanPages || []).forEach((pg, i) => { const o = pagesOcr[i]; if (!o) return; parts[pg - 1] = `${parts[pg - 1] ? parts[pg - 1].trim() + '\n' : ''}[OCR page ${pg}]\n${o.text.trim()}`; conf.push(o.confidence); });
+  const avg = conf.length ? conf.reduce((a, b) => a + b, 0) / conf.length : 0;
+  const warnings = (r.warnings || []).slice();
+  if (conf.length) {
+    warnings.push(`${conf.length === (r.pageTexts || []).length ? 'This PDF is a scan' : `Page(s) ${r.scanPages.slice(0, conf.length).join(', ')} are scanned images`}: text was read with OCR (confidence ${Math.round(avg)}%). Check every value carefully.`);
+    if (avg < 60) warnings.push(`OCR confidence is low (${Math.round(avg)}%).`);
+  }
+  return { ...r, text: cap(joinPages(parts)), ocrPages: conf.length, ocrConfidence: conf.length ? avg : undefined, warnings };
 }
 
 /**
@@ -178,4 +228,4 @@ async function extractFile(file, opts = {}) {
   return out;
 }
 
-module.exports = { extractFile, sniff, parseCsv, ocrImage, defaultLangPath, MAX_BYTES };
+module.exports = { extractFile, sniff, parseCsv, ocrImage, ocrPages, mergePdfOcr, isScanPage, normLangs, OCR_LANGS, defaultLangPath, MAX_BYTES };

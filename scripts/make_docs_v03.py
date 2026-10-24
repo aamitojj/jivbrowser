@@ -5,7 +5,7 @@ from docx import Document
 from docx.shared import Pt
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 OUT = os.path.join(ROOT, 'research')
-V = '0.3.0'
+V = '0.3.1'
 U = json.loads(subprocess.check_output(['node', '-e', "const u=require('./src/shared/usca.js');process.stdout.write(JSON.stringify({SRC:u.SRC,BOT:u.BOT_POLICY,TIPS:u.INDIA_TIPS,PAGES:u.DS160_PAGES,PROGRAMS:u.PROGRAMS,CHECK:u.CHECKLISTS}))"], cwd=ROOT))
 S = U['SRC']
 

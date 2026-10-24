@@ -1,0 +1,32 @@
+/* Jiv animated 3D logo: layered SVG/DOM planes in CSS 3D. Only transform/opacity are animated, so the
+   compositor (GPU) runs it at display rate without re-painting. Honours prefers-reduced-motion. */
+.jl { --s: 96px; --d: calc(var(--s) * .06); width: var(--s); height: var(--s); perspective: calc(var(--s) * 6); display: inline-block; position: relative; flex: none; }
+.jl-rig { position: absolute; inset: 0; transform-style: preserve-3d; animation: jl-float 6s ease-in-out infinite alternate; will-change: transform; }
+.jl.flat .jl-rig { animation: none; transform: none; }
+.jl.mini .jl-rig { animation-name: jl-float-mini; }
+.jl-l { position: absolute; inset: 0; }
+.jl-l > svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.jl-base { transform: translateZ(0); border-radius: 22%; box-shadow: 0 calc(var(--s) * .06) calc(var(--s) * .12) rgba(0, 60, 70, .28); }
+.jl.mini .jl-base, .jl.flat .jl-base { box-shadow: none; }
+.jl-body { transform: translateZ(calc(var(--d) * .6)); }
+.jl-j { transform: translateZ(var(--d)); }
+.jl-top { transform: translateZ(calc(var(--d) * 1.6)); }
+.jl-gloss { transform: translateZ(calc(var(--d) * 2)); border-radius: 22%; overflow: hidden; pointer-events: none; }
+.jl-sweep { position: absolute; top: -30%; bottom: -30%; width: 45%; left: -60%; background: linear-gradient(100deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, .34) 50%, rgba(255, 255, 255, 0) 100%); transform: translateX(0) rotate(12deg); animation: jl-sweep 5.5s cubic-bezier(.45, .05, .35, 1) infinite; will-change: transform; }
+.jl-dot { position: absolute; width: 3.4%; height: 3.4%; border-radius: 50%; background: #e8fdfc; top: 16.3%; box-shadow: 0 0 calc(var(--s) * .015) rgba(255, 255, 255, .7); animation: jl-blink 2.4s ease-in-out infinite; will-change: opacity; }
+.jl-dot.d1 { left: 21.3%; } .jl-dot.d2 { left: 27.3%; animation-delay: .3s; } .jl-dot.d3 { left: 33.3%; animation-delay: .6s; }
+.jl-atom { position: absolute; left: 32%; top: 43%; width: 20%; height: 20%; transform: translateZ(calc(var(--d) * 2.2)); transform-style: preserve-3d; }
+.jl-atom > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.jl-orb { animation: jl-spin 7s linear infinite; will-change: transform; }
+.jl-orb.o2 { animation-duration: 11s; animation-direction: reverse; }
+@keyframes jl-float { 0% { transform: translateY(2%) rotateX(9deg) rotateY(-14deg); } 100% { transform: translateY(-3%) rotateX(-5deg) rotateY(12deg); } }
+@keyframes jl-float-mini { 0% { transform: rotateX(6deg) rotateY(-10deg); } 100% { transform: rotateX(-4deg) rotateY(10deg); } }
+@keyframes jl-sweep { 0%, 55% { transform: translateX(0) rotate(12deg); } 100% { transform: translateX(420%) rotate(12deg); } }
+@keyframes jl-blink { 0%, 60%, 100% { opacity: 1; } 75% { opacity: .25; } }
+@keyframes jl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .jl-rig, .jl-sweep, .jl-dot, .jl-orb { animation: none !important; }
+  .jl-rig { transform: rotateX(6deg) rotateY(-8deg); }
+  .jl.flat .jl-rig, .jl.mini .jl-rig { transform: none; }
+  .jl-sweep { opacity: 0; }
+}

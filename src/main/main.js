@@ -4,12 +4,14 @@ const path = require('path');
 const fs = require('fs');
 const { Store, migrateLegacy } = require('./store');
 const files = require('./files');
+const { rasterize } = require('./pdfRaster');
+const { normLangs } = require('../shared/fileExtract');
 const { Updater } = require('./updater');
 const importer = require('../shared/importer');
 const checklist = require('../shared/checklist');
 const templates = require('../shared/templates');
 const reminders = require('../shared/reminders');
-const { valueFor } = require('../shared/matcher');
+const { valueFor, dateFormatFor } = require('../shared/matcher');
 const bridge = require('./bridge');
 const { runRefresh } = require('./refresh');
 const { KnowledgeBase } = require('../shared/kb');
@@ -24,6 +26,9 @@ const { createSlotMonitor } = require('./slotMonitor');
 const { createCapture } = require('./captureMain');
 const { createAgentHost } = require('./agentHost');
 const { createLock } = require('./lock');
+const { createUploader } = require('./upload');
+const widgets = require('../shared/widgets');
+const branding = require('./branding');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 app.setName('Jiv Browser');
@@ -36,14 +41,14 @@ if (SMOKE) {
   app.commandLine.appendSwitch('host-resolver-rules', 'MAP ircc-canada-visa.test 127.0.0.1, MAP evil-collector.test 127.0.0.1');
 }
 
-let win; let store; let kb; let updater;
+let win; let store; let kb; let updater; let splash = null; let taskbarAnim = null;
 let lastPlanKeys = new Map(); // fid -> profile key from the last reviewed plan (for per-portal templates)
 let migrated = [];
 const tabs = new Map(); let activeTabId = null; let nextTabId = 1;
 let viewport = { x: 0, y: 90, width: 1200, height: 500 };
 let overlay = false;
 let lastPage = null; // last extracted page for the active tab
-let slotMon; let cap; let agentHost; let lock; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
+let slotMon; let cap; let agentHost; let lock; let uploader; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
 const ds160 = { timer: null, lastNav: 0, warned: false };
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -68,7 +73,9 @@ function normalizeUrl(input) {
 
 function layout() {
   for (const t of tabs.values()) {
-    const show = t.id === activeTabId && !overlay;
+    // an empty tab shows the UI's new-tab page (#blank) underneath instead of a white about:blank view
+    const u = t.view.webContents.getURL();
+    const show = t.id === activeTabId && !overlay && !!u && u !== 'about:blank';
     t.view.setVisible(show);
     if (show) t.view.setBounds({ x: Math.round(viewport.x), y: Math.round(viewport.y), width: Math.max(0, Math.round(viewport.width)), height: Math.max(0, Math.round(viewport.height)) });
   }
@@ -122,7 +129,7 @@ function createTab(url) {
   raiseMascot();
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url: u }) => { createTab(u); return { action: 'deny' }; });
-  const upd = () => pushTabs();
+  const upd = () => { pushTabs(); if (id === activeTabId) layout(); };
   wc.on('page-title-updated', upd); wc.on('did-start-loading', upd); wc.on('did-stop-loading', upd);
   wc.on('did-navigate', upd); wc.on('did-navigate-in-page', upd);
   wc.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape' && agentHost && agentHost.running()) { agentHost.stop(); send('notice', { level: 'info', text: 'Jiv Agent stopped (Esc).' }); } });
@@ -154,6 +161,8 @@ function activeProvider() {
 async function scan() {
   const t = activeTab(); if (!t) throw new Error('No tab');
   const page = await bridge.extractPage(t.view.webContents);
+  const portalDate = widgets.portalDateFormat(page.url);
+  if (portalDate) page.fields = page.fields.map((f) => ({ ...f, portalDate }));
   page.domain = safety.domainVerdict(page.url, kb.data);
   page.guide = kb.guessGuide({ url: page.url, title: page.title, text: page.headings });
   page.buttons = page.buttons.map((b) => ({ ...b, cls: safety.classifyButton(b) }));
@@ -211,7 +220,12 @@ async function fill(items) {
   const page = lastPage || await scan();
   // re-validate in main: the UI may have edited values
   const { ok, rejected } = safety.validatePlan(items, page.fields);
-  const withState = ok.map((i) => ({ fid: i.fid, value: i.value, state: (i.confidence ?? 1) < 0.6 ? 'review' : 'filled' }));
+  const byId = new Map(page.fields.map((f) => [f.fid, f]));
+  const withState = ok.map((i) => {
+    const f = byId.get(i.fid); const o = { fid: i.fid, value: i.value, state: (i.confidence ?? 1) < 0.6 ? 'review' : 'filled' };
+    if (f && f.widget === 'datepicker') o.iso = widgets.parseDate(i.value, dateFormatFor(f)) || undefined; // lets the page pick it in the calendar
+    return o;
+  });
   const results = await bridge.fillPage(t.view.webContents, withState);
   if (store.getSettings().useTemplates !== false) {
     const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
@@ -465,6 +479,9 @@ function registerIpc() {
   handle('capture:pickFolder', () => cap.pickFolder());
   handle('capture:import', (o) => cap.importFile(o));
   handle('capture:refillPlan', () => cap.refillPlan());
+  // v0.3.1 guided uploads (user picks the file and approves each upload)
+  handle('upload:prepare', (fid) => uploader.prepare(String(fid)));
+  handle('upload:pick', (o) => uploader.pick({ fid: String(o && o.fid), docId: o && o.docId ? String(o.docId) : undefined }));
   // Jiv Agent
   handle('agent:start', (o) => agentHost.start(o));
   handle('agent:stop', () => agentHost.stop());
@@ -497,8 +514,10 @@ function registerIpc() {
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
+    if ('animatedTaskbarIcon' in partial) { s.animatedTaskbarIcon = !!partial.animatedTaskbarIcon; if (taskbarAnim) taskbarAnim.apply(s.animatedTaskbarIcon); }
     const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'homepage', 'useTemplates', 'dockCollapsed', 'continueAfterNext'];
     for (const k of allowed) if (k in partial) s[k] = partial[k];
+    if ('ocrLangs' in partial) { s.ocrLangs = normLangs(partial.ocrLangs); files.configure({ langs: s.ocrLangs }); }
     if (partial.update && typeof partial.update === 'object') {
       const u = partial.update;
       s.update = { ...s.update,
@@ -555,12 +574,13 @@ function registerIpc() {
   handle('open:external', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
 
   // files (chat attachments)
-  handle('files:ingest', ({ name, bytes }) => files.ingest({ name, bytes }));
+  const fileProgress = (token, name) => (p) => send('files:progress', { token: String(token || name || '').slice(0, 80), name, ...p });
+  handle('files:ingest', ({ name, bytes, token }) => files.ingest({ name, bytes }, fileProgress(token, name)));
   handle('files:pick', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Attach files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'txt', 'md', 'csv', 'json', 'yaml', 'yml'] }, { name: 'All files', extensions: ['*'] }] });
     if (r.canceled) return [];
     const out = [];
-    for (const fp of r.filePaths.slice(0, 10)) { try { out.push(await files.ingest({ name: path.basename(fp), bytes: fs.readFileSync(fp) })); } catch (e) { out.push({ name: path.basename(fp), error: e.message }); } }
+    for (const fp of r.filePaths.slice(0, 10)) { try { out.push(await files.ingest({ name: path.basename(fp), bytes: fs.readFileSync(fp), filePath: fp }, fileProgress('pick:' + path.basename(fp), path.basename(fp)))); } catch (e) { out.push({ name: path.basename(fp), error: e.message }); } }
     return out;
   });
   handle('files:list', () => files.list());
@@ -594,7 +614,7 @@ function registerIpc() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1360, height: 900, minWidth: 900, minHeight: 600, title: 'Jiv Browser', backgroundColor: '#f8fafd', show: true,
-    icon: path.join(ROOT, 'build', 'icon.png'),
+    icon: branding.iconPath(),
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -602,6 +622,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.on('resize', layout);
   win.webContents.once('did-finish-load', () => {
+    if (splash) setTimeout(() => splash && splash.close(), SMOKE ? 1500 : 250);
     createMascot();
     if (!SMOKE) createTab(store.getSettings().homepage || 'about:blank');
     startup().catch((e) => send('notice', { level: 'warn', text: `Startup task failed: ${e.message}` }));
@@ -633,19 +654,27 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'File', submenu: [{ label: 'New tab', accelerator: 'CmdOrCtrl+T', click: () => createTab('about:blank') }, { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: () => send('menu:about') }] },
     { label: 'View', submenu: [{ label: 'Reload page', accelerator: 'F5', click: () => activeTab()?.view.webContents.reload() }, { label: 'Page DevTools', accelerator: 'F12', click: () => activeTab()?.view.webContents.openDevTools({ mode: 'detach' }) }, { role: 'toggleDevTools', label: 'App DevTools' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
   ]));
   lockDownSession();
+  files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
   lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });
   lock.startTimer();
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
+  uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
   agentHost = createAgentHost({ store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
     addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },
     activeProvider, SMOKE, onState: (st) => setMascot({ state: st.state, note: st.note }), autoApprove: SMOKE ? (kind, p) => (global.__smokeApprove ? global.__smokeApprove(kind, p) : true) : null });
   registerIpc();
+  splash = branding.createSplash({ version: app.getVersion(), minMs: SMOKE ? 2500 : 1100 });
+  if (SMOKE) splash.win.webContents.once('did-finish-load', () => setTimeout(() => { if (!splash.win.isDestroyed()) splash.win.webContents.capturePage().then((img) => { global.__splashPng = img.toPNG(); }).catch(() => {}); }, 1200));
   createWindow();
-  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend, slotMon: () => slotMon, cap: () => cap, agentHost: () => agentHost, lock: () => lock, mascot: () => mascot, mascotState: () => mascotState, bridge });
+  taskbarAnim = branding.createTaskbarAnimator(() => win);
+  global.__taskbarAnim = taskbarAnim;
+  if (store.getSettings().animatedTaskbarIcon) taskbarAnim.apply(true);
+  if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend, slotMon: () => slotMon, cap: () => cap, agentHost: () => agentHost, lock: () => lock, mascot: () => mascot, mascotState: () => mascotState, setMascot, activate, bridge, uploader: () => uploader });
 });
 
 app.on('window-all-closed', () => app.quit());

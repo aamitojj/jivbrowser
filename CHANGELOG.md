@@ -1,0 +1,82 @@
+# Changelog
+
+## 0.3.1 — 2026-10-24
+### Fixed
+- **Mascot missing from screenshots, and blank page area.**
+  - **Root cause:** `win.webContents.capturePage()` captures only the UI's own web contents. Each tab and the Jiv mascot are separate `WebContentsView`s, and each one is its own compositor surface, so the capture never included them. On screen the mascot was already stacked above the tab.
+  - **Measurements:**
+
+    | Capture | Page area | Mascot-blue pixels |
+    |---|---|---|
+    | Old (UI-only) | 1 colour, 100% white | 0 |
+    | New composite | 34 colours | 442 |
+    | Real X-server screen grab | — | 442 |
+
+  - **Fix:** `src/main/screenshot.js` composites the UI, the active tab and the mascot.
+  - **Smoke test now checks** with pixel checks that the mascot is visible above a real page, is on every tab, can be dragged and shows all its states, and that page content renders.
+
+### Added
+- **Offline OCR for scanned PDFs.**
+  - Pages with no text layer are rendered with pdf.js in a hidden, sandboxed, network-blocked window, then read with tesseract.js 7 (English, and Hindi as an option). Language data is bundled, so nothing is downloaded.
+  - A progress bar shows in the chat.
+  - It's used for chat attachments, document analysis and profile self-collection (bank statements, previous visas).
+- **Custom dropdowns:**
+  - select2 is set through its underlying `<select>` plus a `change` event, falling back to its UI;
+  - react-select is driven by typing, then clicking the option;
+  - ARIA comboboxes and listboxes, including select-only ones;
+  - Angular Material `mat-select`, including options in the CDK overlay;
+  - every value is checked against the displayed text afterwards.
+- **Date pickers:**
+  - read-only calendar inputs: jQuery UI month/year selects and day cells, `data-date` cells, ARIA grid cells with next/previous navigation;
+  - split day/month/year selects (numbers or month names) and split inputs (GOV.UK style);
+  - typed dates use the format from the field's hint or placeholder (including examples such as "For example, 10 Dec 2026", and French and German letters);
+  - otherwise the format is the known format of the portal: IN/VFS/France-Visas, IRCC, GOV.UK, CEAC, US scheduling, ImmiAccount.
+- **Guided file uploads.**
+  - The upload field is highlighted, and Jiv reads the accepted types, size limit and document type, then suggests a matching file you attached.
+  - The user picks the file. Type and size problems are shown, and executables are blocked.
+  - The user approves each upload. Only then is the file set with `DOM.setFileInputFiles` through Electron's `webContents.debugger`, after which the debugger is detached.
+  - Jiv checks that the page received the file. Every attempt is audited, and nothing is submitted.
+- **Test fixtures:**
+  - `tests/fixtures/widgets.html` with real select2 4.0.13, react-select 5.10.2 (bundled with esbuild) and the jQuery UI 1.14.1 datepicker;
+  - emulated `mat-select`, ARIA combobox and ARIA date dialog;
+  - split dates, a hinted typed date and two upload fields;
+  - a scanned bank statement, a scanned previous visa and a Hindi/English scanned PDF.
+  - These are dev-only; none of them ship in the app.
+
+### Branding
+- **New app icon from the Jiv logo.**
+  - Made from the supplied logo (teal rounded square, "J"-shaped browser window, three dots, atom/globe): cropped (the watermark is removed), with a transparent background.
+  - `build/icon.ico` has 16, 24, 32, 48, 64, 128 and 256 px; PNGs are in `build/icons/` (`npm run icons` regenerates them).
+  - It's stamped into the exe by `scripts/after-pack.js` (resedit, the JavaScript equivalent of rcedit). It's also used for the installer and uninstaller (NSIS `MUI_ICON`/`MUI_UNICON`), the shortcuts and the Apps & features entry (they point at the exe), the window and taskbar icon, and the UI favicon and new-tab tab icon.
+  - There is no tray icon, because the app has no tray.
+- **Animated 3D logo.**
+  - It's built from layered SVG and CSS 3D (`src/renderer/logo/`): a gentle float and tilt, two orbits rotating, the three dots blinking and a glossy sweep.
+  - Only `transform` and `opacity` are animated, so the compositor does the work. Measured under xvfb: 60 fps, about 0.6% UI-renderer CPU.
+  - It stays still when the system asks for reduced motion.
+  - It's used on the new startup splash, the new-tab page, the top-left toolbar button and the new About dialog (Help → About Jiv Browser, or click the logo).
+- **The mascot is restyled in the logo's teal** and has an atom on its chest.
+- **Optional "Animated taskbar icon" setting** (Settings → Appearance, off by default).
+  - It cycles 8 prerendered frames with `setIcon` at 4 fps and stops when reduced motion is on.
+  - Windows exe and shortcut icons can't be animated, so those stay static. Pinned taskbar buttons may keep showing the shortcut's icon.
+- **New tab shows the new-tab page.** The about:blank tab view used to cover it with a white page; it's now hidden for empty tabs.
+- `dist/smoke/` has a short MP4 and GIF of the animated logo (`npm run logo:render`).
+
+### Tests
+- New unit tests: `tests/unit/v031_ocr.test.js`, `tests/unit/v031_widgets.test.js` and `tests/unit/v031_brand.test.js` (icon sizes, frames, reduced motion, default off).
+- New smoke checks cover OCR, the mascot pixel checks, the widgets, uploads, and branding (icon, splash, animated logo, fps/CPU, reduced motion, About, taskbar setting).
+
+## 0.3.0
+- US & Canada wizards.
+- India slot finder: off by default and never books.
+- Page capture and analysis.
+- Jiv Agent with a guard layer and audit log.
+- The Jiv mascot.
+- PIN lock.
+
+## 0.2.0
+- Renamed to Jiv Browser, with a Chrome-style UI.
+- Verified self-update.
+- File analysis, import and profile self-collection.
+
+## 0.1.0
+- First version, released as Visa AI Browser.

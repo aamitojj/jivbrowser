@@ -4,11 +4,14 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
 <title>Jiv Browser</title>
+<link rel="icon" href="assets/favicon.png">
+<link rel="stylesheet" href="logo/logo3d.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header id="top">
   <div id="tabstrip">
+    <button id="brand" title="About Jiv Browser" aria-label="About Jiv Browser"></button>
     <div id="tabs" role="tablist"></div>
     <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
   </div>
@@ -45,13 +48,14 @@
         <button data-m="security">Security &amp; lock</button>
         <button data-m="audit">Agent audit log</button>
         <button data-m="settings">Settings</button>
+        <button data-m="about">About Jiv Browser</button>
       </div>
     </div>
   </div>
 </header>
 <main id="viewport">
   <div id="blank">
-    <div class="logo"><span>J</span>iv</div>
+    <div class="ntp-brand"><div id="ntp-logo"></div><div class="logo"><span>J</span>iv</div></div>
     <p class="tag">AI-guided browsing &amp; visa forms, specialised for US &amp; Canada. Nothing is submitted, paid or booked without you.</p>
     <input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL">
     <div id="tiles">
@@ -111,6 +115,7 @@
 </section>
 
 <div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="icon" aria-label="Close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<script src="logo/logo3d.js"></script>
 <script src="app.js"></script>
 <script src="v03.js"></script>
 </body>
