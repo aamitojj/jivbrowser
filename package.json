@@ -1,0 +1,76 @@
+{
+  "name": "visa-ai-browser",
+  "productName": "Visa AI Browser",
+  "version": "0.1.0",
+  "description": "AI-guided browser that helps fill visa application forms with any local or cloud LLM. Never submits or pays on its own.",
+  "main": "src/main/main.js",
+  "author": "Visa AI Browser project",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "lint": "eslint src tests scripts",
+    "test": "node --test tests/unit/",
+    "smoke": "node scripts/run-smoke.js",
+    "build:kb": "python3 scripts/build_kb.py",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:win:nsis": "electron-builder --win nsis --x64 --publish never",
+    "smoke:packaged": "node scripts/run-smoke.js --packaged"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "^9.39.5",
+    "globals": "^17.13.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "build": {
+    "appId": "org.visaaibrowser.app",
+    "productName": "Visa AI Browser",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "kb/**/*",
+      "build/icon.png",
+      "package.json",
+      "!tests/**",
+      "!research/**",
+      "!scripts/**"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
+    },
+    "publish": null
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "surname": "DOE", "givenNames": "JANE MARIE", "sex": "Female", "maritalStatus": "Single", "dateOfBirth": "1990-03-14",
+  "nationality": "India", "passportNumber": "Z1234567", "email": "jane.doe@example.com", "phone": "+91 98765 43210",
+  "city": "Mumbai", "country": "India", "occupation": "Software engineer", "employerName": "Acme Software Pvt Ltd",
+  "fatherSurname": "DOE", "purposeOfTrip": "Tourism", "intendedArrivalDate": "2026-12-10", "previousRefusals": "No",
+  "destinationCountry": "United Kingdom"
+}

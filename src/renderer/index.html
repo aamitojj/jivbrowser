@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<title>Visa AI Browser</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <div id="tabstrip"><div id="tabs"></div><button id="newtab" title="New tab (Ctrl+T)">+</button></div>
+  <div id="navbar">
+    <button id="back" title="Back">&#8592;</button>
+    <button id="fwd" title="Forward">&#8594;</button>
+    <button id="reload" title="Reload">&#8635;</button>
+    <span id="badge" class="badge none" title="Domain check">&#9679;</span>
+    <input id="address" spellcheck="false" placeholder="Search or enter address, e.g. ceac.state.gov/genniv">
+    <button id="btn-guides" title="Official visa portals">Portals</button>
+    <button id="btn-fill" class="primary" title="Scan this page and propose values">&#10024; Fill form</button>
+    <button id="btn-profile" title="My profile">&#128100; Profile</button>
+    <button id="btn-settings" title="AI providers & settings">&#9881; Settings</button>
+  </div>
+</header>
+<main id="viewport"><div id="blank"><h2>Visa AI Browser</h2><p>Open an official visa portal (button <b>Portals</b>) or type an address. The assistant below can see the page and fill forms. It will never submit or pay for you.</p></div></main>
+<div id="resizer" title="Drag to resize"></div>
+<section id="dock">
+  <div id="dock-head">
+    <span id="ai-status" class="pill">AI: none</span>
+    <select id="provider-select" title="Active AI"></select>
+    <span id="page-info"></span>
+    <span class="spacer"></span>
+    <button id="btn-collapse" title="Collapse/expand chat">&#9660;</button>
+  </div>
+  <div id="dock-body">
+    <div id="messages" aria-live="polite"></div>
+    <div id="review" hidden></div>
+    <div id="composer">
+      <div id="quick">
+        <button data-q="__fill">Fill this page</button>
+        <button data-q="What documents do I need for this visa?">Documents I need</button>
+        <button data-q="Explain this page and what each section asks for.">Explain this page</button>
+        <button data-q="Is this the official government site?">Is this site official?</button>
+      </div>
+      <div id="inputrow"><textarea id="input" rows="2" placeholder="Ask about this page or say what to fill… (Enter to send, Shift+Enter for new line)"></textarea><button id="send" class="primary">Send</button></div>
+    </div>
+  </div>
+</section>
+
+<div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,198 @@
+'use strict';
+/**
+ * Pluggable LLM provider layer. One small adapter per wire protocol:
+ *   openai    - OpenAI Chat Completions and every OpenAI-compatible server
+ *               (OpenAI, Groq, Mistral, OpenRouter, xAI, DeepSeek, Together, LM Studio, Jan,
+ *                GPT4All, LocalAI, llama.cpp server, vLLM, KoboldCpp, text-generation-webui ...)
+ *   azure     - Azure OpenAI (deployment URL + api-key header)
+ *   anthropic - Anthropic Messages API
+ *   gemini    - Google Gemini generateContent
+ *   ollama    - Ollama native API (/api/chat, /api/tags)
+ *   mock      - deterministic offline provider used for tests / demo (no network)
+ * API keys are passed in by the caller (main process reads them from the OS-encrypted store);
+ * nothing here persists or logs keys.
+ */
+
+const PRESETS = [
+  // local / open-source
+  { id: 'ollama', name: 'Ollama (local)', type: 'ollama', baseUrl: 'http://127.0.0.1:11434', local: true, needsKey: false },
+  { id: 'lmstudio', name: 'LM Studio (local)', type: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', local: true, needsKey: false },
+  { id: 'jan', name: 'Jan (local)', type: 'openai', baseUrl: 'http://127.0.0.1:1337/v1', local: true, needsKey: false },
+  { id: 'gpt4all', name: 'GPT4All (local)', type: 'openai', baseUrl: 'http://127.0.0.1:4891/v1', local: true, needsKey: false },
+  { id: 'localai', name: 'LocalAI (local)', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', local: true, needsKey: false },
+  { id: 'llamacpp', name: 'llama.cpp server (local)', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', local: true, needsKey: false },
+  { id: 'vllm', name: 'vLLM (local)', type: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', local: true, needsKey: false },
+  { id: 'koboldcpp', name: 'KoboldCpp (local)', type: 'openai', baseUrl: 'http://127.0.0.1:5001/v1', local: true, needsKey: false },
+  { id: 'textgen', name: 'text-generation-webui (local)', type: 'openai', baseUrl: 'http://127.0.0.1:5000/v1', local: true, needsKey: false },
+  // paid / cloud
+  { id: 'openai', name: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', needsKey: true, jsonMode: true },
+  { id: 'anthropic', name: 'Anthropic (Claude)', type: 'anthropic', baseUrl: 'https://api.anthropic.com', needsKey: true },
+  { id: 'gemini', name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', needsKey: true, jsonMode: true },
+  { id: 'mistral', name: 'Mistral', type: 'openai', baseUrl: 'https://api.mistral.ai/v1', needsKey: true, jsonMode: true },
+  { id: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', needsKey: true, jsonMode: true },
+  { id: 'openrouter', name: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', needsKey: true },
+  { id: 'xai', name: 'xAI', type: 'openai', baseUrl: 'https://api.x.ai/v1', needsKey: true, jsonMode: true },
+  { id: 'deepseek', name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', needsKey: true, jsonMode: true },
+  { id: 'together', name: 'Together AI', type: 'openai', baseUrl: 'https://api.together.xyz/v1', needsKey: true },
+  { id: 'azure', name: 'Azure OpenAI', type: 'azure', baseUrl: 'https://YOUR-RESOURCE.openai.azure.com', apiVersion: '2024-10-21', needsKey: true, jsonMode: true },
+  { id: 'custom', name: 'Custom OpenAI-compatible', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', needsKey: false },
+  { id: 'mock', name: 'Mock (offline demo, no AI)', type: 'mock', baseUrl: '', local: true, needsKey: false },
+];
+
+function trimSlash(u) { return String(u || '').replace(/\/+$/, ''); }
+
+function isLocalUrl(u) {
+  try {
+    const h = new URL(u).hostname;
+    return h === 'localhost' || h === '::1' || h === '[::1]' || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  } catch { return false; }
+}
+function isLocalProvider(p) { return p.type === 'mock' || isLocalUrl(p.baseUrl); }
+
+class ProviderError extends Error {
+  constructor(msg, status, body) { super(msg); this.status = status; this.body = body; }
+}
+
+async function httpJson(fetchImpl, url, { method = 'GET', headers = {}, body, timeoutMs = 120000, signal } = {}) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+  if (signal) signal.addEventListener('abort', () => ctrl.abort(signal.reason), { once: true });
+  try {
+    const res = await fetchImpl(url, {
+      method, signal: ctrl.signal,
+      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json; try { json = text ? JSON.parse(text) : {}; } catch { json = null; }
+    if (!res.ok) {
+      const msg = (json && (json.error?.message || json.error || json.message)) || text.slice(0, 300);
+      throw new ProviderError(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`, res.status, text.slice(0, 2000));
+    }
+    if (json === null) throw new ProviderError('Response was not JSON', res.status, text.slice(0, 2000));
+    return json;
+  } catch (e) {
+    if (e instanceof ProviderError) throw e;
+    throw new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
+  } finally { clearTimeout(t); }
+}
+
+function splitSystem(messages) {
+  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+  const rest = messages.filter((m) => m.role !== 'system');
+  return { system, rest };
+}
+
+const adapters = {
+  async openai(p, key, messages, opts, f) {
+    const body = { model: p.model, messages, temperature: opts.temperature ?? 0.1 };
+    if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
+    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    const headers = key ? { authorization: `Bearer ${key}` } : {};
+    if (p.id === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/visa-ai-browser'; headers['X-Title'] = 'Visa AI Browser'; }
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/chat/completions`, { method: 'POST', headers, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
+    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
+  },
+  async azure(p, key, messages, opts, f) {
+    const url = `${trimSlash(p.baseUrl)}/openai/deployments/${encodeURIComponent(p.deployment || p.model)}/chat/completions?api-version=${encodeURIComponent(p.apiVersion || '2024-10-21')}`;
+    const body = { messages, temperature: opts.temperature ?? 0.1 };
+    if (opts.json && p.jsonMode) body.response_format = { type: 'json_object' };
+    const j = await httpJson(f, url, { method: 'POST', headers: { 'api-key': key || '' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
+    return { text: j.choices?.[0]?.message?.content ?? '', usage: j.usage };
+  },
+  async anthropic(p, key, messages, opts, f) {
+    const { system, rest } = splitSystem(messages);
+    const body = { model: p.model, max_tokens: opts.maxTokens || 4096, temperature: opts.temperature ?? 0.1, system: system || undefined, messages: rest };
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1/messages`, {
+      method: 'POST', headers: { 'x-api-key': key || '', 'anthropic-version': '2023-06-01' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal,
+    });
+    return { text: (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''), usage: j.usage };
+  },
+  async gemini(p, key, messages, opts, f) {
+    const { system, rest } = splitSystem(messages);
+    const body = {
+      contents: rest.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      generationConfig: { temperature: opts.temperature ?? 0.1, ...(opts.json ? { responseMimeType: 'application/json' } : {}) },
+    };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    const model = String(p.model || '').replace(/^models\//, '');
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': key || '' }, body, timeoutMs: opts.timeoutMs, signal: opts.signal,
+    });
+    return { text: (j.candidates?.[0]?.content?.parts || []).map((x) => x.text || '').join(''), usage: j.usageMetadata };
+  },
+  async ollama(p, key, messages, opts, f) {
+    const body = { model: p.model, messages, stream: false, options: { temperature: opts.temperature ?? 0.1 } };
+    if (opts.json) body.format = 'json';
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/api/chat`, { method: 'POST', headers: key ? { authorization: `Bearer ${key}` } : {}, body, timeoutMs: opts.timeoutMs, signal: opts.signal });
+    return { text: j.message?.content ?? '', usage: { prompt_tokens: j.prompt_eval_count, completion_tokens: j.eval_count } };
+  },
+  async mock(p, key, messages, opts) {
+    // Offline deterministic behaviour: fill tasks are answered by the heuristic matcher,
+    // chat questions get a canned answer that quotes the knowledge-base context.
+    const { heuristicPlan } = require('./matcher');
+    if (opts.task && opts.task.kind === 'fill') {
+      const plan = heuristicPlan(opts.task.fields, opts.task.profileForMock || {}).map((x) => ({
+        fid: x.fid, profileKey: x.key, value: opts.task.valuesShared ? x.value : undefined, confidence: 0.9, reason: 'mock: label match',
+      }));
+      return { text: JSON.stringify({ fills: plan, questions: [], notes: 'Mock provider: heuristic matching only.' }) };
+    }
+    const last = [...messages].reverse().find((m) => m.role === 'user');
+    return { text: `(Mock AI) I received your message: "${String(last?.content || '').split('\n').pop().slice(0, 200)}". Connect a real AI in Settings for real answers.` };
+  },
+};
+
+const modelListers = {
+  async openai(p, key, f) {
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, timeoutMs: 8000 });
+    return (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean);
+  },
+  async azure(p) { return p.deployment ? [p.deployment] : []; },
+  async anthropic(p, key, f) {
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1/models?limit=100`, { headers: { 'x-api-key': key || '', 'anthropic-version': '2023-06-01' }, timeoutMs: 8000 });
+    return (j.data || []).map((m) => m.id);
+  },
+  async gemini(p, key, f) {
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/v1beta/models?pageSize=200`, { headers: { 'x-goog-api-key': key || '' }, timeoutMs: 8000 });
+    return (j.models || []).filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent')).map((m) => m.name.replace(/^models\//, ''));
+  },
+  async ollama(p, key, f) {
+    const j = await httpJson(f, `${trimSlash(p.baseUrl)}/api/tags`, { timeoutMs: 5000 });
+    return (j.models || []).map((m) => m.name);
+  },
+  async mock() { return ['mock-heuristic']; },
+};
+
+/**
+ * @param {object} provider  {type, baseUrl, model, ...}
+ * @param {string|null} apiKey
+ * @param {Array<{role:string,content:string}>} messages
+ * @param {object} opts {json, temperature, maxTokens, timeoutMs, signal, task, fetch}
+ */
+async function chat(provider, apiKey, messages, opts = {}) {
+  const a = adapters[provider.type];
+  if (!a) throw new ProviderError(`Unknown provider type ${provider.type}`);
+  if (provider.type !== 'mock' && !provider.model && provider.type !== 'azure') throw new ProviderError('No model selected for this provider. Open Settings and pick a model.');
+  return a(provider, apiKey, messages, opts, opts.fetch || globalThis.fetch);
+}
+
+async function listModels(provider, apiKey, fetchImpl) {
+  const l = modelListers[provider.type];
+  if (!l) return [];
+  return l(provider, apiKey, fetchImpl || globalThis.fetch);
+}
+
+/** Extract the first JSON object/array from model text (handles ```json fences and chatter). */
+function parseJsonLoose(text) {
+  const s = String(text || '').trim();
+  try { return JSON.parse(s); } catch { /* continue */ }
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
+  if (fence) { try { return JSON.parse(fence[1]); } catch { /* continue */ } }
+  for (const [open, close] of [['{', '}'], ['[', ']']]) {
+    const i = s.indexOf(open); const j = s.lastIndexOf(close);
+    if (i >= 0 && j > i) { try { return JSON.parse(s.slice(i, j + 1)); } catch { /* continue */ } }
+  }
+  return null;
+}
+
+module.exports = { PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };
