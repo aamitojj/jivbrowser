@@ -68,7 +68,9 @@ class JivAgent extends EventEmitter {
     this.setState('working', act.tool);
     try {
       let args = act.args || {};
-      let ctx = await this.context(); ctx.approvals = this.approvals;
+      // one-shot approvals (e.g. clicking a form-submit "Continue") are valid for this single action only
+      const once = new Set();
+      let ctx = await this.context(); ctx.approvals = this.approvals; ctx.onceApprovals = once;
       if (this.exec.prepare) args = await this.exec.prepare(act.tool, args, ctx);
       let v = guard.check({ tool: act.tool, args }, ctx);
       for (let k = 0; k < 4 && v.decision === 'approve'; k++) {
@@ -78,14 +80,16 @@ class JivAgent extends EventEmitter {
         if (this.stopped) return { ok: false, error: 'stopped' };
         const host = guard.siteVerdict((ctx.page && ctx.page.url) || '', ctx.kbData, ctx.settings).host;
         if (yes) {
-          this.approvals.add(v.approvalKey);
-          for (const n of (v.items && v.items.need) || []) this.approvals.add(`${host}|${n.profileKey}`);
+          if (v.approvalKey && v.approvalKey.startsWith('once|')) once.add(v.approvalKey);
+          else if (v.approvalKey) this.approvals.add(v.approvalKey); // per-origin approvals persist for this task (reset in run())
+          // a value can carry several sensitive keys: the user approved all of them for this site
+          for (const n of (v.items && v.items.need) || []) for (const k of (n.sensitiveKeys || [n.profileKey])) this.approvals.add(`${host}|${k}`);
         } else if (v.approvalKey && v.approvalKey.startsWith('sens|') && v.items) {
           args = { ...args, items: v.items.ok }; // fill the non-sensitive values only
           if (!args.items.length) { this.update(s, 'blocked', 'You declined.'); return { ok: false, refused: 'user declined' }; }
         } else { this.update(s, 'blocked', 'You declined.'); return { ok: false, refused: 'user declined: ' + v.reason }; }
         this.setState('working', act.tool);
-        ctx = await this.context(); ctx.approvals = this.approvals;
+        ctx = await this.context(); ctx.approvals = this.approvals; ctx.onceApprovals = once;
         v = guard.check({ tool: act.tool, args }, ctx);
       }
       if (v.decision === 'block' || v.decision === 'approve') {

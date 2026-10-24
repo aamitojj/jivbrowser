@@ -766,7 +766,7 @@ async function plan({ instruction, mode } = {}) {
   res.plan = res.plan.map((p) => ({ ...p, kind: fieldsById.get(p.fid)?.kind, options: fieldsById.get(p.fid)?.options }));
   res.unfilled = page.fields.filter((f) => !res.plan.some((p) => p.fid === f.fid) && !f.value).map((f) => ({ fid: f.fid, label: f.label, kind: f.kind, blocked: f.blocked }));
   res.provider = prov ? `${prov.name}${prov.model ? ' / ' + prov.model : ''}` : 'Built-in matching (no AI)';
-  res.page = { url: page.url, title: page.title, guide: page.guide, hasCaptcha: page.hasCaptcha, finalButtons: page.buttons.filter((b) => b.cls === 'final').map((b) => b.text), navButtons: page.buttons.filter((b) => b.cls === 'nav').map((b) => ({ bid: b.bid, text: b.text })) };
+  res.page = { url: page.url, title: page.title, guide: page.guide, hasCaptcha: page.hasCaptcha, finalButtons: page.buttons.filter((b) => b.cls === 'final').map((b) => b.text), navButtons: page.buttons.filter((b) => b.cls === 'nav' || b.cls === 'submit').map((b) => ({ bid: b.bid, text: b.text, submitsForm: b.cls === 'submit' || undefined })) };
   return res;
 }
 
@@ -861,6 +861,8 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     kbContext: guide ? kb.contextForGuide(guide, docs.length ? 3000 : 6000) : '', kbHits: docs.length ? kbHits.slice(0, 3) : kbHits,
     profileSummary: filled.length ? `${filled.length} fields filled (${filled.slice(0, 40).join(', ')}); destination: ${profile.destinationCountry || 'not set'}` : 'empty: suggest the user imports a details file or lets you ask for missing fields',
     files: docs, updateStatus: /\b(update|upgrade|version|release)\b/i.test(text) ? updateStatusLine() : '', images, translateTo,
+    // F6: field values are masked/redacted unless the provider is local or the user shares profile data with cloud AIs
+    profile: profile || {}, shareValues: !!(local || store.getSettings().shareProfileWithCloud),
   });
   const res = await providers.chat(prov, store.getKey(prov.id), messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000 });
   const parsed = agent.parseChatActions(res.text);

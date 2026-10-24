@@ -14,7 +14,7 @@ const SENSITIVE_LABEL = /(password|passcode|\bpin\b|otp|one[- ]time|cvv|cvc|card
 function normalizePage(raw = {}) {
   const fields = [];
   for (const f of raw.fields || []) {
-    const masked = f.kind === 'password' || safety.isCardField(f) || SENSITIVE_LABEL.test(`${f.label} ${f.name} ${f.id}`);
+    const masked = safety.isSecretField(f) || SENSITIVE_LABEL.test(`${f.label} ${f.name} ${f.id}`);
     fields.push({
       section: String(f.section || '').slice(0, 200), label: String(f.label || f.name || f.id || '').slice(0, 300), kind: f.kind || 'text', type: f.type || '',
       name: f.name || '', id: f.id || '', value: masked ? '' : String(f.value ?? '').slice(0, 4000), display: masked ? '[not captured: sensitive]' : String(f.display ?? f.value ?? '').slice(0, 4000),

@@ -5,7 +5,8 @@
  */
 const { chat, parseJsonLoose, isLocalProvider } = require('./providers');
 const { heuristicPlan, valueFor, matchOption } = require('./matcher');
-const { validatePlan, wrapUntrusted, injectionSignals } = require('./safety');
+const { validatePlan, wrapUntrusted, injectionSignals, isSecretField } = require('./safety');
+const guard = require('./guard');
 const { FIELDS: PROFILE_FIELDS, SENSITIVE } = require('./profileSchema');
 
 const SYSTEM_RULES = `You are the form-filling assistant inside "Jiv Browser".
@@ -138,13 +139,29 @@ const CHAT_SYSTEM = `You are the assistant docked at the bottom of "Jiv Browser"
 - Only suggest official government sites for applications; warn about look-alike sites.
 - Be concise and practical.`;
 
-function buildChatMessages({ history = [], userText, page, kbContext, kbHits = [], profileSummary, files = [], updateStatus, images, translateTo }) {
+// Labels of identity fields whose typed values stay on the device unless the user shares profile data with cloud AIs.
+const SENSITIVE_FIELD_LABEL = /(passport|date of birth|birth ?date|\bdob\b|national (id|identity)|aadhaa?r|\bssn\b|social security|\bpan\b|tax (id|number)|licen[cs]e number|\bphone|mobile|e-?mail|address|postal|zip|income|salary|bank)/i;
+
+/**
+ * How a filled form value is shown to the chat AI. Password / card / CVV / one-time-code / CAPTCHA values are
+ * NEVER included. Unless `shareValues` (local provider, or the user opted to share profile data with cloud AIs),
+ * profile values are replaced by {{profile.key}} placeholders and identity-field values are masked.
+ */
+function chatFieldValue(f, { profile = {}, shareValues = false } = {}) {
+  if (f.value == null || f.value === '') return '';
+  if (isSecretField(f) || f.kind === 'password') return '[hidden]';
+  if (shareValues) return String(f.value);
+  if (SENSITIVE_FIELD_LABEL.test([f.label, f.name, f.id].filter(Boolean).join(' '))) return '[filled]';
+  return guard.redact(String(f.value), profile || {}).text;
+}
+
+function buildChatMessages({ history = [], userText, page, kbContext, kbHits = [], profileSummary, files = [], updateStatus, images, translateTo, profile = {}, shareValues = false }) {
   const ctx = [];
   if (page && page.url) {
     ctx.push(`CURRENT PAGE: ${page.title || ''} (${page.url})`);
     if (page.domain && page.domain.level !== 'none') ctx.push(`DOMAIN CHECK: ${page.domain.level}: ${page.domain.message}`);
     if (page.textSample) ctx.push(wrapUntrusted('page-text', page.textSample, translateTo ? 12000 : 6000));
-    if (page.fields && page.fields.length) ctx.push(`FORM FIELDS ON PAGE: ${page.fields.length}\n` + wrapUntrusted('form-fields', page.fields.slice(0, 60).map((f) => `${f.fid}: ${f.label}${f.value ? ' = ' + f.value : ''}`).join('\n'), 4000));
+    if (page.fields && page.fields.length) ctx.push(`FORM FIELDS ON PAGE: ${page.fields.length}\n` + wrapUntrusted('form-fields', page.fields.slice(0, 60).map((f) => { const v = chatFieldValue(f, { profile, shareValues }); return `${f.fid}: ${f.label}${v ? ' = ' + v : ''}`; }).join('\n'), 4000));
     if (page.buttons && page.buttons.length) ctx.push('BUTTONS:\n' + wrapUntrusted('buttons', page.buttons.slice(0, 30).map((b) => `${b.bid}: ${b.text} (${b.cls})`).join('\n'), 2000));
   }
   if (files.length) {
@@ -185,4 +202,4 @@ function parseChatActions(reply) {
   return { text: String(reply).replace(m[0], '').trim(), actions };
 }
 
-module.exports = { ACTION_TYPES, CHAT_SYSTEM, planFill, buildFillMessages, buildChatMessages, parseChatActions, resolveItem, compactField, profileForPrompt, SYSTEM_RULES };
+module.exports = { ACTION_TYPES, CHAT_SYSTEM, planFill, buildFillMessages, buildChatMessages, chatFieldValue, parseChatActions, resolveItem, compactField, profileForPrompt, SYSTEM_RULES };

@@ -130,7 +130,7 @@ function createCapture(ctx) {
       plan: v.ok.map((p) => ({ ...p, kind: byId.get(p.fid)?.kind, options: byId.get(p.fid)?.options })), rejected: v.rejected, warnings: page.domain && ['danger', 'warn'].includes(page.domain.level) ? [page.domain.message] : [],
       notes: `Values from saved capture "${imported.name}". Review before filling.`, questions: [], provider: 'Saved capture (no AI)',
       unfilled: page.fields.filter((f) => !v.ok.some((p) => p.fid === f.fid) && !f.value).map((f) => ({ fid: f.fid, label: f.label, kind: f.kind, blocked: f.blocked })),
-      page: { url: page.url, title: page.title, guide: page.guide, hasCaptcha: page.hasCaptcha, finalButtons: page.buttons.filter((b) => b.cls === 'final').map((b) => b.text), navButtons: page.buttons.filter((b) => b.cls === 'nav').map((b) => ({ bid: b.bid, text: b.text })) },
+      page: { url: page.url, title: page.title, guide: page.guide, hasCaptcha: page.hasCaptcha, finalButtons: page.buttons.filter((b) => b.cls === 'final').map((b) => b.text), navButtons: page.buttons.filter((b) => b.cls === 'nav' || b.cls === 'submit').map((b) => ({ bid: b.bid, text: b.text, submitsForm: b.cls === 'submit' || undefined })) },
     };
   }
 

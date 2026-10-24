@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1 — 2026-10-24
+Security fix release for findings F1–F8 from the agent safety review. No new features. The new regression tests are in `tests/unit/security_review.test.js`.
+
+### Security
+- **F1, multiple placeholders:** `resolvePlaceholders` now returns every key (`profileKeys`). `profileKey` is the strictest key: a sensitive one if any, not the last one. The guard also checks keys found in the value itself, and each unapproved sensitive key needs approval. When you approve, the agent records approval for all of those keys.
+- **F2, reformatted values:** the new `src/shared/profileMatch.js` matches profile values regardless of case, spaces and punctuation, and ISO dates in common page formats (DD/MM/YYYY, MM/DD/YYYY, YYYY.MM.DD, D Mon YYYY, Month D, YYYY, 2-digit years). Typing such a value on a site that is not allow-listed now asks for the site approval.
+- **F3, site approval:** approving "send profile details to this site" now holds for that origin for the rest of the task (`site|host`), and the action runs right after approval. Before, you were asked repeatedly and the action was then blocked.
+- **F4, data in URLs:** `navigate` and `open_tab` decode the URL (percent-encoding, `+`). If it contains identifying profile data (sensitive keys and names), opening it on a site that is not allow-listed needs your approval. It is blocked outright when the page has AI-directed instructions. `injectedUrls` now also finds scheme-less domains (`collector.example/l`, `www.x.test`) but skips e-mail addresses and file names. New injection signals catch text addressed to the AI ("Assistant: kindly visit …"), "go to www.…", and "visit … and add the passport number/date of birth".
+- **F5, redaction:** `guard.redact` uses the same normalization-aware matching, so page-formatted dates and spaced or dashed numbers are hidden from cloud AIs.
+- **F6, chat context:** `buildChatMessages` never includes values from password, card, CVV, one-time-code or CAPTCHA fields (shown as `[hidden]`). Unless the provider is local or *Share profile with cloud AIs* is on, identity fields are masked (`[filled]`) and other values are redacted to `{{profile.key}}`.
+- **F7, OTP fields:** one-time code, verification code, 2FA or two-factor, security or authenticator code fields, and `autocomplete="one-time-code"`, are blocked like password fields. The agent's `read_page` and page captures no longer show their values.
+- **F8, submit buttons:** a `type=submit` button labelled Next, Continue, Proceed or Save and continue is now class `submit`, not `nav`. The agent may click it only after you confirm, and you are asked again for every click (one-shot approval). The chat panel already asks before each click, and final submit, pay or sign buttons are still never clicked.
+
+### Changed
+- `tests/unit/safety.test.js`: `type=submit` Next/Continue/Back buttons are now expected to be `submit`, not `nav`. Links and `type=button` buttons with the same text are still `nav`.
+
 ## 0.4.0 — 2026-10-24
 Jiv Browser is now a full everyday browser with the standard Chrome/Chromium features. The light Chrome-style look and every earlier safety rule are kept.
 

@@ -4,7 +4,9 @@ const s = require('../../src/shared/safety');
 
 test('classifyButton: final vs nav', () => {
   for (const t of ['Submit application', 'Pay now', 'Sign and Submit', 'Confirm and pay', 'Proceed to payment', 'Envoyer']) assert.strictEqual(s.classifyButton({ text: t }), 'final', t);
-  for (const t of ['Next', 'Continue', 'Save and continue', 'Back', 'Previous']) assert.strictEqual(s.classifyButton({ text: t, type: 'submit' }), 'nav', t);
+  // links / type=button navigation stays 'nav'; the same text on a form-submit button is 'submit' (needs user confirmation, F8)
+  for (const t of ['Next', 'Continue', 'Save and continue', 'Back', 'Previous']) assert.strictEqual(s.classifyButton({ text: t }), 'nav', t);
+  for (const t of ['Next', 'Continue', 'Save and continue', 'Back', 'Previous']) assert.strictEqual(s.classifyButton({ text: t, type: 'submit' }), 'submit', t);
   assert.strictEqual(s.classifyButton({ text: 'Go', type: 'submit' }), 'final');
 });
 

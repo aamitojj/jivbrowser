@@ -58,7 +58,7 @@ function createAgentHost(ctx) {
       }
       if (tool === 'fill_fields') {
         const pr = profile() || {};
-        return { items: (Array.isArray(args.items) ? args.items : []).slice(0, 80).map((i) => { const r = guard.resolvePlaceholders(i.value, pr); return { fid: String(i.fid), value: r.value, profileKey: r.profileKey || undefined }; }) };
+        return { items: (Array.isArray(args.items) ? args.items : []).slice(0, 80).map((i) => { const r = guard.resolvePlaceholders(i.value, pr); return { fid: String(i.fid), value: r.value, profileKey: r.profileKey || undefined, profileKeys: r.profileKeys }; }) };
       }
       return args;
     },

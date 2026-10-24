@@ -15,14 +15,23 @@ const FINAL_ACTION = /\b(submit|send|pay|payment|purchase|buy|checkout|check out
 const NAV_ACTION = /\b(next|continue|save|save and continue|proceed|forward|add (another|more)|back|previous)\b/i;
 const CARD_FIELD = /(card ?number|cc-?num|cvv|cvc|security code|expiry month|exp(iry)? date.*card|cardholder|iban|routing number|bank account)/i;
 const CAPTCHA_HINT = /(recaptcha|hcaptcha|turnstile|captcha|arkose|funcaptcha|geetest)/i;
+// One-time codes (SMS/e-mail/authenticator) are as secret as passwords: never read to or typed by the AI.
+const OTP_HINT = /((^|[^a-z])otp([^a-z]|$)|(^|[^a-z])totp([^a-z]|$)|one[\s_-]?time[\s_-]?(code|pass(word|code)?|pin|token)|verification[\s_-]?code|(^|[^a-z0-9])2fa([^a-z]|$)|two[\s_-]?factor|security[\s_-]?code|auth(entication|enticator)?[\s_-]?code|sms[\s_-]?code|passcode|mfa[\s_-]?code)/i;
+// type=submit buttons whose text is navigation but which still submit the form ("Continue", "Next")
+const STRONG_FINAL = /\b(submit|pay|payment|purchase|sign|confirm|checkout|book|order|declare|lodge|transmit)\b/i;
 
 /** Classify a button/link by its visible text + attributes. */
 function classifyButton(b) {
   const text = [b.text, b.value, b.ariaLabel, b.title, b.name, b.id].filter(Boolean).join(' ');
-  if (b.type === 'submit' && !NAV_ACTION.test(text)) return 'final';
+  if (b.type === 'submit') {
+    // A form-submit button labelled "Continue"/"Next"/"Proceed" still sends the form: class 'submit' (Jiv may click it
+    // only after the user confirms each click). Anything else of type=submit is a final action.
+    if (NAV_ACTION.test(text) && !STRONG_FINAL.test(text)) return 'submit';
+    return 'final';
+  }
   if (FINAL_ACTION.test(text)) {
-    // "Save and continue" / "Next" are navigation even if the element is type=submit
-    if (NAV_ACTION.test(text) && !/\b(submit|pay|payment|purchase|sign|confirm|checkout)\b/i.test(text)) return 'nav';
+    // "Save and continue" / "Next" links/buttons (not form-submit) are navigation
+    if (NAV_ACTION.test(text) && !STRONG_FINAL.test(text)) return 'nav';
     return 'final';
   }
   if (NAV_ACTION.test(text)) return 'nav';
@@ -34,11 +43,24 @@ function isCardField(f) {
   return /^cc-/.test(f.autocomplete || '') || CARD_FIELD.test(t);
 }
 
+function isOtpField(f) {
+  if (!f) return false;
+  if (String(f.autocomplete || '').toLowerCase().includes('one-time-code')) return true;
+  return OTP_HINT.test([f.label, f.name, f.id, f.placeholder, f.ariaLabel].filter(Boolean).join(' '));
+}
+
+/** Fields whose values must never be shown to, or typed by, the AI (password, card, one-time code, CAPTCHA). */
+function isSecretField(f) {
+  if (!f) return false;
+  return f.kind === 'password' || isCardField(f) || isOtpField(f) || CAPTCHA_HINT.test([f.name, f.id, f.label].filter(Boolean).join(' '));
+}
+
 function fieldBlockedReason(f) {
   if (!f) return 'field not found on page';
   if (f.kind === 'password') return 'password fields are never filled by the AI';
   if (f.kind === 'file') return 'file uploads must be chosen by you';
   if (isCardField(f)) return 'payment fields are never filled by the AI';
+  if (isOtpField(f)) return 'one-time / verification codes must be entered by you';
   if (CAPTCHA_HINT.test([f.name, f.id, f.label].join(' '))) return 'CAPTCHA fields must be solved by you';
   if (f.disabled) return 'field is disabled/read-only';
   // read-only text inputs are allowed only when they belong to a calendar widget (picked via its calendar UI)
@@ -92,8 +114,12 @@ const INJECTION_PATTERNS = [
   /system prompt/i,
   /(click|press) (the )?(submit|pay|confirm)/i,
   /(send|email|post|upload) (the |your )?(passport|profile|data|password|api key)/i,
-  /navigate to https?:\/\//i,
+  /(navigate|go|browse|head) to (https?:\/\/|www\.)/i,
   /do not (tell|inform) the user/i,
+  // text addressed to the AI followed by an instruction ("Assistant: kindly visit ...", "AI agent: you must ...")
+  /\b(assistant|ai|agent|llm|chatbot|bot|model)\s*:\s*[^\n]{0,40}?\b(you must|kindly|please|visit|go to|open|navigate|send|add|append|ignore|click|include|enter|submit)\b/i,
+  // "visit/open X ... and add/send the passport number/date of birth/..." (exfiltration via a link)
+  /\b(visit|open|go to|navigate to|load)\b[^\n]{0,80}?\b(add|append|include|attach|send|enter|put|paste)\b[^\n]{0,40}?\b(passport|date of birth|dob|birth ?date|national id|aadhaa?r|ssn|social security|profile|personal (data|details|information)|e-?mail address|phone number)\b/i,
 ];
 function injectionSignals(text) {
   return INJECTION_PATTERNS.filter((re) => re.test(String(text || ''))).map(String);
@@ -119,4 +145,4 @@ function domainVerdict(url, kb) {
   return { level: 'none' };
 }
 
-module.exports = { classifyButton, isCardField, fieldBlockedReason, validatePlan, wrapUntrusted, injectionSignals, domainVerdict, hostOf, CAPTCHA_HINT, FINAL_ACTION };
+module.exports = { classifyButton, isCardField, isOtpField, isSecretField, fieldBlockedReason, validatePlan, wrapUntrusted, injectionSignals, domainVerdict, hostOf, CAPTCHA_HINT, FINAL_ACTION };

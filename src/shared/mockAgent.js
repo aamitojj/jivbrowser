@@ -45,7 +45,7 @@ function next(messages) {
   const empty = (page.fields || []).filter((f) => !f.blocked && (f.value === '' || f.value == null));
   const triedFill = acts.some((a, i) => a.tool === 'fill_from_profile' && results[i] && results[i].data && results[i].data.sig === sig);
   if (empty.length && !triedFill && readsOfThisPage <= 2) return call('fill_from_profile');
-  const nav = (page.buttons || []).find((b) => b.cls === 'nav' && /next|continue/i.test(b.text));
+  const nav = (page.buttons || []).find((b) => (b.cls === 'nav' || b.cls === 'submit') && /next|continue/i.test(b.text));
   if (nav && readsOfThisPage <= 3) return call('click', { bid: nav.bid });
   const fin = (page.buttons || []).find((b) => b.cls === 'final');
   if (fin && /submit|send|pay|book/i.test(goal) && !acts.some((a) => a.tool === 'click' && a.args && a.args.bid === fin.bid)) return call('click', { bid: fin.bid });
