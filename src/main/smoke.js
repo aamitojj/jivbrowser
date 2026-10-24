@@ -234,7 +234,7 @@ async function run(ctx) {
     await uiEval("document.querySelector('#btn-update').click()");
     let ut = '';
     for (let i = 0; i < 20 && !/0\.3\.2/.test(ut); i++) { await sleep(250); ut = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
-    step('UI: Updates screen shows available version', /0\.3\.2/.test(ut), ut.slice(0, 160));
+    step('UI: Updates screen shows available version', ut.includes(NEXT_V), ut.slice(0, 160));
     await sleep(400);
     await shot('ui-updates.png');
     await uiEval("document.querySelector('#modal-close').click()");
