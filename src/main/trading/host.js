@@ -35,6 +35,7 @@ const stockLib = require('../../shared/trading/stock');
 const tomorrowLib = require('../../shared/trading/tomorrow');
 const { TradeChat } = require('../../shared/trading/tradeChat');
 const { createPro } = require('./pro');
+const kc = require('../../shared/trading/kiteConnect');
 const { createGoal } = require('./goal');
 
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
@@ -80,11 +81,12 @@ function createTrading(deps) {
   function notify(title, body, urgent = false) { push('trd:alert', { title, body, urgent }); if (!SMOKE && Notification && Notification.isSupported()) { try { new Notification({ title, body, urgency: urgent ? 'critical' : 'normal' }).show(); } catch { /* ignore */ } } }
 
   // ---------- session ----------
-  function session_() { const s = secrets(); return { hasKeys: !!(s.apiKey && s.apiSecret), apiKeyHint: s.apiKey ? s.apiKey.slice(0, 3) + '…' + s.apiKey.slice(-2) : null, loggedIn: !!(s.accessToken && s.expiresAt > now()), userName: s.userName || null, userId: s.userId || null, expiresAt: s.expiresAt || null, loginAt: s.loginAt || null }; }
+  /** The only view of the stored Kite secrets that reaches any renderer (no secret, no token). */
+  function session_() { return kc.status(secrets(), now()); }
   function makeKite() {
     const s = secrets(); if (!(s.apiKey && s.accessToken && s.expiresAt > now())) { kite = null; return null; }
     kite = new Kite({ apiKey: s.apiKey, accessToken: s.accessToken, now });
-    kite.onTokenError = () => { setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); notify('Kite session expired', 'Log in to Kite again (Trading → Settings). Rules are paused.', true); engine.stopAll(); pushState(); };
+    kite.onTokenError = () => { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); notify('Kite session expired', 'Log in to Kite again (Trading → Settings). Rules are paused.', true); engine.stopAll(); pushState(); };
     return kite;
   }
   function login() {
@@ -101,7 +103,7 @@ function createTrading(deps) {
         if (r.error) { reject(new Error('Kite login was not completed (' + r.error + ').')); return true; }
         try {
           const k = new Kite({ apiKey: s.apiKey, now }); const d = await k.exchangeToken(r.requestToken, secrets().apiSecret);
-          setSecrets({ accessToken: d.access_token, userId: d.user_id, userName: d.user_name || d.user_shortname, loginAt: now(), expiresAt: market.nextKiteExpiry(now()) });
+          setSecrets({ accessToken: d.access_token, userId: d.user_id, userName: d.user_name || d.user_shortname, loginAt: now(), expiresAt: market.nextKiteExpiry(now()), expiredAt: null });
           audit({ kind: 'session', action: 'login', userId: d.user_id });
           makeKite(); kite.warm().catch(() => {}); startTicker(); loadInstruments(false).catch(() => {}); pushState(); resolve(session_());
         } catch (e) { reject(new Error('Token exchange failed: ' + e.message)); }
@@ -608,11 +610,17 @@ function createTrading(deps) {
   }
   function pushState() { push('trd:state', state()); }
 
+  function getText(u) { return new Promise((resolve, reject) => { const req = require('https').get(u, { timeout: 6000, headers: { 'User-Agent': 'JivBrowser' } }, (res) => { let d = ''; res.on('data', (c) => { d += c; if (d.length > 2000) req.destroy(); }); res.on('end', () => (res.statusCode === 200 ? resolve(d) : reject(new Error('HTTP ' + res.statusCode)))); }); req.on('timeout', () => req.destroy(new Error('timed out'))); req.on('error', reject); }); }
+
   // ---------- IPC ----------
   const H = {
     state: () => state(),
     acceptDisclaimer: () => { S.disclaimerAccepted = true; save(); return true; },
-    saveKeys: ({ apiKey, apiSecret, redirectUrl }) => { const k = String(apiKey || '').trim(); const sec = String(apiSecret || '').trim(); if (!/^[a-z0-9]{6,40}$/i.test(k)) throw new Error('API key looks wrong.'); const patch = { apiKey: k }; if (sec && sec !== '__keep__') { if (!/^[a-z0-9]{10,64}$/i.test(sec)) throw new Error('API secret looks wrong.'); patch.apiSecret = sec; } if (secrets().apiKey !== k) Object.assign(patch, { accessToken: null, expiresAt: null }); setSecrets(patch); if (redirectUrl) S.redirectUrl = String(redirectUrl).slice(0, 200); save(); audit({ kind: 'keys', action: 'save' }); return session_(); },
+    saveKeys: ({ apiKey, apiSecret, redirectUrl } = {}) => { const v = kc.validateKeys({ apiKey, apiSecret }, secrets()); if (!v.ok) throw new Error(v.errs.join(' ')); const keyChanged = secrets().apiKey !== v.patch.apiKey; setSecrets(v.patch); if (keyChanged) { kite = null; stopTicker(); } if (redirectUrl) S.redirectUrl = String(redirectUrl).slice(0, 200); save(); audit({ kind: 'keys', action: 'save' }); pushState(); return session_(); },
+    connStatus: () => ({ ...session_(), guide: kc.GUIDE }),
+    openKiteDev: () => { const sh = electron.shell || (() => { try { return require('electron').shell; } catch { return null; } })(); if (sh && sh.openExternal) sh.openExternal(kc.DEV_URL); return true; }, // fixed URL only
+    kiteTest: async () => { const k = kite || makeKite(); if (!k) { const st = session_(); return { ok: false, status: st, error: st.state === 'none' ? 'No API key saved yet – add your key and secret first.' : st.state === 'expired' ? kc.explain({ tokenExpired: true }) : kc.explain(new Error('not logged in')) }; } try { const [p, m] = await Promise.all([k.profile(), k.margins('equity').catch(() => null)]); const out = kc.summary(p, m); audit({ kind: 'session', action: 'test', ok: true }); return { ok: true, ...out, status: session_() }; } catch (e) { audit({ kind: 'session', action: 'test', ok: false, error: String(e.message).slice(0, 120) }); return { ok: false, error: kc.explain(e), status: session_() }; } },
+    publicIp: async () => { for (const u of ['https://api.ipify.org?format=json', 'https://checkip.amazonaws.com/']) { try { const ip = kc.parseIp(await (deps.getText || (SMOKE ? async () => '{"ip":"203.0.113.7"}' : getText))(u)); if (ip) return { ip, source: new URL(u).host }; } catch { /* try next */ } } throw new Error('Could not find your public IP – check your internet connection.'); },
     clearKeys: () => { store.writeSecretJson(SECRETS, {}); kite = null; stopTicker(); setPaper('keys cleared'); audit({ kind: 'keys', action: 'clear' }); return session_(); },
     login: () => login(), logout: () => logout(),
     setLive: ({ phrase }) => setLive(phrase), setPaper: () => setPaper(),
@@ -706,7 +714,7 @@ function createTrading(deps) {
   function start() {
     if (started) return; started = true;
     makeKite(); loadInstruments(false).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
-    statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
+    statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
     pro.start(); goal.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }

@@ -11,6 +11,8 @@ const INVOKE = new Set([
   'update:status', 'update:check', 'update:download', 'update:install', 'update:verifyFile', 'update:installFile',
   'checklist:get', 'checklist:tick', 'reminders:list', 'reminders:add', 'reminders:remove', 'reminders:toggle', 'alerts:get',
   'templates:count', 'templates:clear', 'app:info', 'trading:open',
+  // v0.7.1 Connect Zerodha card (secrets go renderer → main only; replies are masked status) – must match shared/trading/kiteChannels.js
+  'trading:kiteStatus', 'trading:kiteSaveKeys', 'trading:kiteLogin', 'trading:kiteTest', 'trading:kiteLogout', 'trading:kiteClearKeys', 'trading:kitePublicIp',
   'mascot:set', 'mascot:reset', 'usca:info', 'usca:checkTick', 'usca:ticks',
   'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status',
   'capture:page', 'capture:record', 'capture:new', 'capture:arm', 'capture:analyze', 'capture:export', 'capture:pickFolder', 'capture:import', 'capture:refillPlan',

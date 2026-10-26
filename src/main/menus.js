@@ -94,7 +94,6 @@ function appMenu(A, st) {
     { label: 'Cast, save and share', submenu: [{ label: 'Save page as…', accelerator: 'Ctrl+S', click: A.savePage }, { label: 'Copy link', click: A.copyLink }] },
     { label: 'More tools', submenu: [{ label: 'Search tabs', accelerator: 'Ctrl+Shift+A', click: A.tabSearch }, { label: 'View page source', accelerator: 'Ctrl+U', click: A.viewSource }, { label: 'Developer tools', accelerator: 'F12', click: A.devtools }, { label: 'Hard reload', accelerator: 'Ctrl+Shift+R', click: A.hardReload }] },
     { type: 'separator' },
-    { label: '📈 Jiv Trade (Zerodha)', click: () => A.jiv('trading') },
     { label: 'Jiv AI', submenu: [
       { label: 'Fill this form', click: () => A.jiv('fill') }, { label: 'Ask Jiv (chat)', click: () => A.jiv('chat') }, { label: 'Jiv Agent', click: () => A.jiv('agent') },
       { label: 'My profile', click: () => A.jiv('profile') }, { label: 'Documents checklist', click: () => A.jiv('checklist') }, { label: 'US & Canada visas', click: () => A.jiv('usca') },
@@ -187,6 +186,7 @@ function pageMenu(A, wc, p, st) {
     sep();
     items.push({ label: 'View page source', click: A.viewSource });
   }
+  items.push({ label: '📈 Open Jiv Trade', click: () => A.jiv('trading') }, { type: 'separator' });
   items.push({ label: 'Inspect', click: () => { wc.inspectElement(p.x, p.y); if (!wc.isDevToolsOpened()) wc.openDevTools({ mode: 'detach' }); } });
   return Menu.buildFromTemplate(items);
 }

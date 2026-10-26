@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.0)
+# Jiv Browser (v0.7.1)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,28 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.7.1: easy to open Jiv Trade, and Connect Zerodha
+### How to open Jiv Trade
+- Click **📈 Trade** in the top toolbar (next to 🤖 Agent).
+- Or right-click anywhere on a page (plain page, link, selected text, text box or image) and choose **📈 Open Jiv Trade**.
+- Or use **▾ → 📈 Jiv Trade**, or press **Ctrl+Shift+Y**.
+
+### How to connect your Zerodha account
+You can do this in the browser's **Settings → Zerodha (Kite Connect)**, or inside Jiv Trade. There you can click the **🔑 Connect Zerodha** pill in the top bar, click the **Connect Zerodha** banner on the Dashboard, or use **Settings**. It is the same card in all three places.
+1. Sign up at <https://developers.kite.trade> with your Zerodha login and create a **Kite Connect** app. It is a paid plan, needed for live data and orders.
+2. Set the app's **Redirect URL** to `http://127.0.0.1:5010/kite/callback`. Use the **Copy** button next to it.
+3. Click **Get my public IP**, then **Copy**. Register this as your **static IP** in the Kite developer console (SEBI rule for API orders).
+4. Paste the **API key** and **API secret**, then click **Save keys** and **Connect / Login with Kite**.
+5. Click **Test connection**. You should see your name and available margin, or a plain-language reason why it failed.
+
+The status line shows **Not set**, **Keys saved**, **Connected as <name> until ~06:00 IST** or **Session expired**. Kite logins end every day at about 06:00 IST, so connect again each morning. **Disconnect** logs out and keeps your keys. **Remove keys** deletes them.
+
+About your keys:
+- The key and secret go from the screen to the main process only. They are stored encrypted (Windows DPAPI via Electron safeStorage).
+- They are never shown again: you only see a mask like `abc…12`.
+- They are never logged and never sent to any AI.
+- Jiv still starts in **PAPER** mode. LIVE needs the toggle plus a typed confirmation, and every order needs your click.
 
 ## What's new in v0.7.0: Daily Goal mode
 Open **Jiv Trade → 🎯 Daily Goal**, or type "daily goal" in Ask Jiv. It is PAPER by default.
@@ -97,7 +119,7 @@ Open it from **Jiv menu → Trading (Zerodha)**, or go to **Settings → Trading
 ### Connecting Zerodha (Kite Connect)
 1. Create an app at <https://developers.kite.trade> (Kite Connect costs **₹500/month**). Set the **redirect URL** to `http://127.0.0.1:5010/kite/callback`.
 2. SEBI/exchange rules for API trading require a **static IP** to be registered for API order placement. Register the public IP of the PC running Jiv in the Kite developer console.
-3. In **Trading → Settings**, paste the API key and secret, then click **Login with Kite**. The access token expires every day at about 06:00 IST, so log in again each morning.
+3. In **Settings → Zerodha (Kite Connect)** (or Jiv Trade → 🔑 Connect Zerodha / Settings), paste the API key and secret, then click **Save keys** → **Connect / Login with Kite** → **Test connection**. The access token expires every day at about 06:00 IST, so log in again each morning. See *How to connect your Zerodha account* above.
 
 ### Safety (enforced in code)
 - The API key, secret and access token are **encrypted with safeStorage** (DPAPI on Windows). They are never logged, never shown to the renderer and **never sent to any AI**. All Kite calls are made from the **main process only**.

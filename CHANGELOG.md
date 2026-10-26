@@ -2,11 +2,44 @@
 
 ## 0.7.1 — 2026-10-26
 ### Fixed
-- Jiv Trade was hard to find. It is now:
-  - the first item in the ▾ Jiv tools menu, as "📈 Jiv Trade (Zerodha)";
-  - a 📈 Jiv Trade tile on the new-tab page;
-  - an item in the main ⋮ menu;
-  - opened with the shortcut **Ctrl+Shift+Y**.
+- Jiv Trade was hard to find. It now has a **📈 Trade** button in the top toolbar and **📈 Open Jiv Trade** in the right-click menu on any page. It is also the first item in the ▾ Jiv tools menu, and **Ctrl+Shift+Y** opens it.
+- The header in Jiv Trade no longer overflows when it is narrow. If the tabs still don't fit, a few more of them move into **More ▾**.
+
+### Added
+- **Connect Zerodha with your API key.**
+  - **Browser Settings** has a new **Zerodha (Kite Connect)** card with:
+    - masked API key and secret fields (password inputs that show only a hint like `abc…12`);
+    - the read-only redirect URL `http://127.0.0.1:5010/kite/callback` with **Copy**;
+    - **Get my public IP** with **Copy** and the note "register this as your static IP in the Kite developer console";
+    - **Save keys**, **Connect / Login with Kite**, **Test connection** (your name and available margin, or a plain-language error), **Disconnect** and **Remove keys**;
+    - a status line: Not set / Keys saved / Connected as X until ~06:00 IST / Session expired;
+    - a 4-step guide and a developers.kite.trade link.
+  - **Jiv Trade:**
+    - a **🔑 Connect Zerodha** pill in the top bar (it shows **Connected ✓** once you're connected);
+    - a **Connect Zerodha** banner at the top of the Dashboard while you're not connected;
+    - **Trading → Settings** now uses the same card. The old key form was removed; **Refresh instruments** and the SEBI note stay.
+
+### Security
+- The browser window talks to the trading module only through 7 fixed `trading:kite*` channels. They are checked against the sender and listed in the preload allowlist.
+- Keys travel from the screen to the main process only. Every reply is the masked status, so the secret and access token are never sent back to any window.
+- The public IP is looked up from the main process.
+- Saving keys is recorded in the audit log, without the keys.
+- Nothing changed in paper mode, live mode, order confirmation or rate limits.
+
+### Tests
+- 247 unit tests, up from 239:
+  - key checks;
+  - the four status states, and a check that the status never contains the secret or token;
+  - the plain-language error messages and public IP parsing;
+  - the IPC allowlist matches the channels the main process registers;
+  - the right-click item is present in every context;
+  - the toolbar button's position;
+  - the Jiv Trade wiring.
+- The trading smoke test has 97 steps. It covers:
+  - the toolbar button fitting at 1280, 1100 and 1000 px, and a real click opening Jiv Trade;
+  - the real right-click menu built for 5 contexts;
+  - the pill, banner and card flow (wrong key, saving keys, a secret that is never returned, Test connection, removing keys);
+  - the Settings card in the main browser window.
 
 ## 0.7.0 — 2026-10-26
 **Daily Goal mode** in Jiv Trade (🎯 Daily Goal tab, also reachable from Ask Jiv). You set a daily ₹ target and a max loss. Jiv builds a plan of at most N setups, you approve it with **one real click**, and Jiv runs only that plan. PAPER is the default. A target is a discipline tool, not a promise. This is not investment advice.

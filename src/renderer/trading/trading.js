@@ -13,8 +13,16 @@
   // ---------- tabs ----------
   // narrow windows (most laptops: 1366–1536 px): fold the last main tabs into More so Pro/More stay visible
   const FOLD = ['rules', 'scanner', 'tomorrow', 'journal', 'tools'];
+  // if the header is still too wide (long active Pro label, Connect Zerodha pill, 125% scaling) fold these too, in this order
+  const FOLD2 = ['planner', 'holdings', 'depth', 'positions'];
   function renderTabs() {
-    const fold = window.innerWidth < 1600 ? FOLD : [];
+    const base = window.innerWidth < 1600 ? FOLD : [];
+    for (let n = 0; n <= FOLD2.length; n++) {
+      const fold = [...base, ...FOLD2.slice(0, base.length ? n : 0)]; renderTabsWith(fold); J.foldedTabs = fold.slice();
+      const t = $('#tabs'); if (!base.length || !t.clientWidth || t.scrollWidth <= t.clientWidth + 1) break;
+    }
+  }
+  function renderTabsWith(fold) {
     const MAINV = MAIN.filter(([id]) => !fold.includes(id)); const MOREV = [...MAIN.filter(([id]) => fold.includes(id)), ...MORE];
     const inMore = MOREV.some(([id]) => id === S.tab); const moreLab = inMore ? MOREV.find(([id]) => id === S.tab)[1] + ' ▾' : 'More ▾';
     const PRO = J.PRO_TABS || []; const inPro = PRO.some(([id]) => id === S.tab); const proLab = inPro ? PRO.find(([id]) => id === S.tab)[1] + ' ▾' : 'Pro ▾';
@@ -35,6 +43,7 @@
     const mp = $('#modePill'); mp.textContent = live ? 'LIVE · real money' : 'PAPER'; mp.className = 'badge ' + (live ? 'live' : 'paper'); document.body.classList.toggle('live', live);
     const m = ST.market.nse; $('#mkt').textContent = 'NSE ' + m.label; $('#mkt').className = 'pill ' + (m.session === 'open' ? 'ok' : '');
     const s = ST.session; $('#sess').textContent = s.loggedIn ? `Kite: ${s.userName || s.userId || 'logged in'}` : s.hasKeys ? 'Kite: login needed' : 'Demo data (no Kite key)'; $('#sess').title = s.loggedIn ? 'Token expires ' + tm(s.expiresAt) : 'Paper trading on the built-in demo feed. Add a Kite Connect key in Settings for real data.'; $('#sess').className = 'pill ' + (s.loggedIn ? 'ok' : s.hasKeys ? 'bad' : '');
+    { const kp = J.kitePill(s); const kb = $('#kiteBtn'); if (kb.textContent !== kp.text) kb.textContent = kp.text; kb.className = 'pill ' + kp.cls; kb.dataset.state = s.state || 'none'; kb.title = s.text || ''; }
     $('#tick').textContent = 'ticker ' + (ST.ticker.state || 'off'); $('#tick').className = 'pill ' + (ST.ticker.state === 'open' ? 'ok' : '');
     const k = $('#killBtn'); k.textContent = ST.guard.killed ? 'KILLED · resume' : 'KILL SWITCH'; k.classList.toggle('on', !!ST.guard.killed);
     const l = ST.latency; if (l) $('#lat').textContent = l.count ? `p50 ${l.p50} ms · p95 ${l.p95} ms` : 'latency –';
@@ -47,6 +56,7 @@
     put(el, ...kids);
   }
   async function loadCues() { cuesCache = await safe(T.invoke('cues')); renderCues(); }
+  $('#kiteBtn').addEventListener('click', () => J.openConnect());
   $('#killBtn').addEventListener('click', async () => {
     if (S.ST && S.ST.guard.killed) { if (confirm('Resume trading? Rules and plans stay disarmed until you arm them again.')) { await call('resume', {}, 'Resumed. Re-arm rules/plans manually.'); refresh(); } return; }
     const r = await call('kill', {}); toast(`KILL SWITCH ON – cancelled ${r && r.cancelled != null ? r.cancelled : ''} entry order(s); rules & plans disarmed. Protective exits kept.`, 'urgent'); refresh();
@@ -215,7 +225,7 @@
     const chartEl = h('div', { class: 'chart-sm' });
     const mvRow = (x) => h('tr', { onclick: () => { S.selected = x.i; openDetail(x.i); }, style: 'cursor:pointer' }, h('td', {}, x.i.tradingsymbol), h('td', { class: 'n' }, inr(x.t.last_price)), h('td', { class: 'n ' + cls(x.t.change_pct) }, pct(x.t.change_pct)));
     const c = cuesCache;
-    root.append(greet,
+    root.append(J.kiteBanner(st.session) || '', greet,
       h('div', { class: 'grid g4' }, stat(isLive() ? 'Equity margin available' : 'Paper account', mg && mg.equity ? '₹' + inr(mg.equity.net) : isLive() ? '–' : 'Simulated', isLive() ? 'From Kite /margins' : 'No real money moves in paper mode'), stat("Today's P&L", '₹' + inr(pnl), `${open.length} open position(s)`, cls(pnl)), stat('Orders today', `${st.guard.ordersToday} / ${st.guard.limits.maxOrdersPerDay}`, st.guard.killed ? 'KILL SWITCH ON' : st.guard.halted ? 'HALTED – daily loss limit' : 'Within safety limits'), stat('Automation', `${armedRules} rule(s) · ${livePlans} plan(s)`, 'armed and watching ticks')),
       h('div', { class: 'grid g2' },
         card(['Market overview', h('span', { class: 'grow' }), h('button', { class: 'link', onclick: loadCues }, '↻')], kv([['NIFTY 50 (close)', c && c.nifty ? inr(c.nifty.close) : '–'], ['Change', c && c.nifty ? pct(c.nifty.pct) : '–', c && c.nifty ? cls(c.nifty.pct) : ''], ['GIFT NIFTY', c && c.gift ? inr(c.gift.last) : '–'], ['GIFT change', c && c.gift ? pct(c.gift.pct) : '–', c && c.gift ? cls(c.gift.pct) : ''], ['Implied Nifty gap', c && c.impliedGapPct != null ? pct(c.impliedGapPct) : '–', c ? cls(c.impliedGapPct) : ''], ['NSE session', st.market.nse.label], ['AMO window', st.market.amo.open ? 'OPEN' : 'closed'], ['Next open in', st.market.msToOpen > 0 ? `${Math.floor(st.market.msToOpen / 3600e3)}h ${Math.floor((st.market.msToOpen % 3600e3) / 60e3)}m` : '–']]), h('div', { class: 'mut', style: 'font-size:11px;margin-top:8px' }, (c && c.notes ? c.notes.join(' ') : '') + ' Source: NSE public market status (unofficial).')),

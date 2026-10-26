@@ -5,7 +5,7 @@
 // Never logs in to Kite and never places a live order.
 const fs = require('fs'); const path = require('path');
 
-async function runTrading(ctx, { step, outDir }) {
+async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   const trading = global.__trading; step('trading host created', !!trading);
   if (!trading) return;
   const shotsDir = process.env.AIB_TRADING_SHOTS || path.join(outDir, 'trading_screens'); fs.mkdirSync(shotsDir, { recursive: true });
@@ -33,7 +33,7 @@ async function runTrading(ctx, { step, outDir }) {
   step('watchlist is virtualised (absolute rows in a sized spacer)', virt.rows > 0 && virt.h >= virt.rows * 44 - 1, virt);
   const tabs = await js("[...document.querySelectorAll('#tabs button')].map(b => b.dataset.tab)");
   const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more', 'pro'];
-  const folded = await js("window.innerWidth < 1600") ? ['rules', 'scanner', 'tomorrow', 'journal', 'tools'] : [];
+  const folded = await js("window.J.foldedTabs || []");
   step('Kite-style main tabs present (narrow windows fold Rules/Scanner/Tomorrow/Journal/Tools into More)', want.every((t) => tabs.includes(t) || folded.includes(t)), { tabs, folded });
   step('header fits: More and Pro menus are visible without scrolling', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
   await wait(1500); await go('dash', 2500); await shot('01-dashboard');
@@ -231,12 +231,93 @@ async function runTrading(ctx, { step, outDir }) {
   step('Daily Goal: stop for today (real click) ends the run', await until("!/RUNNING/.test((document.querySelector('#view .pill') || {}).innerText || '')", 8000) && (await H.goalState()).run.state === 'stopped');
   await go('dash', 400);
 
+
+  // v0.7.1 Connect Zerodha: header pill + Dashboard banner + one shared card (modal / Trading → Settings). Never logs in to Kite.
+  await go('dash', 900);
+  const c0 = await H.connStatus({});
+  step('Connect Zerodha: no keys → status "none", pill "🔑 Connect Zerodha" and a Dashboard banner', c0.state === 'none' && await js("document.querySelector('#kiteBtn').textContent === '🔑 Connect Zerodha' && !!document.querySelector('#view #kiteBanner') && document.querySelector('#view').firstElementChild.id === 'kiteBanner'"), { state: c0.state });
+  await shot('34-dashboard-connect-banner');
+  await realClick('#kiteBtn');
+  step('Connect Zerodha: header pill opens the connect card (key, secret, redirect, IP, guide, buttons)', await until("(() => { const c = document.querySelector('#kiteModalCard'); return !!c && !!c.querySelector('.kc-key') && c.querySelector('.kc-key').type === 'password' && c.querySelector('.kc-secret').type === 'password' && /127\\.0\\.0\\.1:5010\\/kite\\/callback/.test([...c.querySelectorAll('input')].map(i => i.value).join(' ')) && c.querySelectorAll('.kc-guide li').length === 4 && ['Save keys', 'Test connection', 'Disconnect'].every(t => [...c.querySelectorAll('button')].some(b => b.textContent === t)); })()", 6000));
+  await js("[...document.querySelectorAll('#kiteModalCard button')].find(b => b.textContent === 'Get my public IP').click()");
+  step('Connect Zerodha: public IP shown with Copy (main process fetch; fixed TEST-NET IP in smoke)', await until("document.querySelector('#kiteModalCard .kc-ip').value === '203.0.113.7'", 6000));
+  await js("(() => { const c = document.querySelector('#kiteModalCard'); c.querySelector('.kc-key').value = 'bad key!'; c.querySelector('.kc-save').click(); })()");
+  step('Connect Zerodha: invalid key → plain-language error, nothing saved', await until("/key/i.test((document.querySelector('#kiteModalCard .kc-res.kc-bad') || {}).textContent || '')", 6000) && (await H.connStatus({})).state === 'none');
+  await js("(() => { const c = document.querySelector('#kiteModalCard'); c.querySelector('.kc-key').value = 'smokekey1234'; c.querySelector('.kc-secret').value = 'smokesecret0987654321'; c.querySelector('.kc-save').click(); })()");
+  const savedOk = await until("document.querySelector('#kiteModalCard [data-state]') && document.querySelector('#kiteModalCard [data-state]').dataset.state === 'keys'", 6000);
+  const c1 = await H.connStatus({}); const c1s = JSON.stringify(c1) + JSON.stringify(await H.state({}));
+  step('Connect Zerodha: Save keys → "Keys saved", masked hint, secret never returned to the renderer', savedOk && c1.state === 'keys' && c1.apiKeyHint === 'smo…34' && !c1s.includes('smokesecret0987654321') && !c1s.includes('smokekey1234') && await js("!document.body.innerHTML.includes('smokesecret0987654321')"), { state: c1.state, hint: c1.apiKeyHint });
+  await js("document.querySelector('#kiteModalCard .kc-test').click()");
+  step('Connect Zerodha: Test connection without a Kite login explains what to do', await until("/log ?in/i.test((document.querySelector('#kiteModalCard .kc-res.kc-bad') || {}).textContent || '')", 8000));
+  step('Connect Zerodha: header pill follows the status (keys saved → "Log in to Kite")', await until("document.querySelector('#kiteBtn').dataset.state === 'keys'", 4000));
+  await shot('35-jivtrade-connect-card');
+  await js("window.J.closeModal()"); await go('settings', 1200);
+  step('Trading → Settings uses the same connect card', await js("!!document.querySelector('#view #kiteSettingsCard .kc-key') && !document.querySelector('#view #kiteSettingsCard input[value*=\"smoke\"]') && /Refresh instruments/.test(document.querySelector('#view').innerText)"));
+  await shot('36-trading-settings-kite');
+  await H.clearKeys({}); await wait(1200);
+  step('Connect Zerodha: Remove keys → back to "Not set"', (await H.connStatus({})).state === 'none');
+  await go('dash', 600);
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
   step('trading renderer is sandboxed (no node, narrow bridge)', leak === 'invoke,on', leak);
   const forbid = await js("window.trd.invoke('../x').then(() => 'allowed', (e) => 'blocked')");
   step('trading bridge rejects bad channel names', forbid === 'blocked');
   step('no renderer errors in trading window', errors.length === 0, errors.slice(0, 5));
-  step('trading screenshots saved', shots.length >= 31, { dir: shotsDir, count: shots.length });
-  tw.close();
+  step('trading screenshots saved', shots.length >= 34, { dir: shotsDir, count: shots.length });
+  tw.close(); await wait(800);
+  await runEntryPoints(ctx, { step, shot: mainShot, outDir, shotsDir, wait });
+}
+
+// v0.7.1: the browser toolbar "📈 Trade" button and the right-click "📈 Open Jiv Trade" item.
+async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
+  const { BrowserWindow } = require('electron'); const menus = require('./menus');
+  const win = ctx.win(); const mj = (c) => win.webContents.executeJavaScript(c, true);
+  const tradeWins = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && /^Jiv Trad/.test(w.getTitle()));
+  for (const w of tradeWins()) w.close(); await wait(600);
+  const fits = [];
+  for (const width of [1280, 1100, 1000]) {
+    try { win.setSize(width, 820); } catch { /* ignore */ } await wait(700);
+    fits.push(await mj("(() => { const b = document.querySelector('#btn-trade'); const nb = document.querySelector('#navbar'); const r = b.getBoundingClientRect(); const o = document.querySelector('#omnibox').getBoundingClientRect(); const last = [...nb.children].filter(e => e.offsetParent).pop().getBoundingClientRect(); return { w: innerWidth, visible: !!b.offsetParent && r.width > 30, inside: r.left >= 0 && r.right <= innerWidth && last.right <= innerWidth + 1, noOverflow: nb.scrollWidth <= nb.clientWidth + 1, omni: Math.round(o.width), text: b.textContent.trim() }; })()"));
+  }
+  step('toolbar "📈 Trade" button is visible and fits at 1280 px and narrower (1100, 1000)', fits.every((f) => f.visible && f.inside && f.noOverflow && f.omni >= 200 && /Trade/.test(f.text)), fits);
+  try { win.setSize(1280, 820); } catch { /* ignore */ } await wait(700);
+  const c = await shot('32-toolbar-trade-button.png'); const f32 = path.join(shotsDir, '32-toolbar-trade-button.png'); if (c) fs.copyFileSync(path.join(outDir, '32-toolbar-trade-button.png'), f32);
+  step('toolbar screenshot saved', fs.existsSync(f32), { file: f32 });
+  const r = await mj("(() => { const b = document.querySelector('#btn-trade').getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()");
+  win.focus(); win.webContents.focus(); win.webContents.sendInputEvent({ type: 'mouseDown', x: r.x, y: r.y, button: 'left', clickCount: 1 }); win.webContents.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 });
+  let ok = false; for (let i = 0; i < 40 && !ok; i++) { await wait(250); ok = tradeWins().length === 1; }
+  step('clicking the toolbar "📈 Trade" button (real click) opens the Jiv Trade window', ok, { windows: tradeWins().map((w) => w.getTitle()) });
+  for (const w of tradeWins()) w.close(); await wait(600);
+  // right-click: build the REAL page context menu for each context and check/trigger the item
+  const calls = []; const A = new Proxy({}, { get: (_, k) => (...a) => { calls.push([k, ...a]); } });
+  const wc = { navigationHistory: { canGoBack: () => true, canGoForward: () => false, goBack() {}, goForward() {} }, getURL: () => 'https://example.com/', reload() {}, session: {}, isDevToolsOpened: () => false };
+  const base = { x: 10, y: 10, linkURL: '', srcURL: '', mediaType: 'none', selectionText: '', isEditable: false, misspelledWord: '', dictionarySuggestions: [], editFlags: { canUndo: true, canRedo: false, canCut: true, canCopy: true, canPaste: true } };
+  const ctxs = { 'Plain page': {}, 'Link': { linkURL: 'https://example.com/a' }, 'Selected text': { selectionText: 'Reliance results' }, 'Text box (editable)': { isEditable: true }, 'Image': { mediaType: 'image', srcURL: 'https://example.com/i.png' } };
+  const menusOut = {};
+  for (const [name, p] of Object.entries(ctxs)) {
+    const m = menus.pageMenu(A, wc, { ...base, ...p }, { incognito: false, engineName: 'Google' });
+    menusOut[name] = m.items.map((i) => (i.type === 'separator' ? '—' : i.label || (i.role ? i.role[0].toUpperCase() + i.role.slice(1).replace(/([A-Z])/g, ' $1') : '')));
+    const it = m.items.find((i) => i.label === '📈 Open Jiv Trade'); if (it) it.click();
+  }
+  step('right-click menu has "📈 Open Jiv Trade" in every context (page, link, selection, editable, image) and it routes to Jiv Trade', Object.values(menusOut).every((l) => l.includes('📈 Open Jiv Trade')) && calls.filter((c2) => c2[0] === 'jiv' && c2[1] === 'trading').length === 5, { contexts: Object.keys(menusOut), calls: calls.length });
+  win.webContents.send('menu:route', { route: 'trading' });
+  ok = false; for (let i = 0; i < 40 && !ok; i++) { await wait(250); ok = tradeWins().length === 1; }
+  step('the right-click item\'s route ("trading") opens the Jiv Trade window', ok);
+  for (const w of tradeWins()) w.close();
+  // render the real templates as a picture (native menus cannot be captured by capturePage)
+  const esc = (t) => String(t).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  const html = `<html><body style="margin:0;padding:18px;background:#eef1f5;font:13px Segoe UI,Arial,sans-serif"><h3 style="margin:0 0 10px">Jiv Browser – right-click menu (built from the real pageMenu() template in each context)</h3><div style="display:flex;gap:14px;align-items:flex-start">${Object.entries(menusOut).map(([n, l]) => `<div><div style="font-weight:600;margin-bottom:6px">${esc(n)}</div><div style="background:#fff;border:1px solid #ccc;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:4px 0;width:210px">${l.map((x) => (x === '—' ? '<div style="border-top:1px solid #e3e3e3;margin:4px 0"></div>' : `<div style="padding:5px 14px;${x === '📈 Open Jiv Trade' ? 'background:#e8efff;font-weight:700;color:#1d4ed8' : ''}">${esc(x)}</div>`)).join('')}</div></div>`).join('')}</div></body></html>`;
+  const pw = new BrowserWindow({ show: false, width: 1200, height: 620, webPreferences: { offscreen: false, sandbox: true, contextIsolation: true, javascript: false } });
+  await pw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)); await wait(400);
+  const img = await pw.webContents.capturePage(); const f33 = path.join(shotsDir, '33-rightclick-menu.png'); fs.writeFileSync(f33, img.toPNG()); pw.close();
+  step('right-click menu screenshot saved', fs.existsSync(f33) && fs.statSync(f33).size > 5000, { file: f33 });
+  // main browser Settings → "Zerodha (Kite Connect)" card (same masked status over narrow trading:kite* channels)
+  win.webContents.send('menu:route', { route: 'settings' });
+  let card = false; for (let i = 0; i < 40 && !card; i++) { await wait(250); card = await mj("(() => { const c = document.querySelector('#kite-card'); return !!c && !!c.querySelector('#kite-key') && c.querySelector('#kite-key').type === 'password' && c.querySelector('#kite-secret').type === 'password' && document.querySelector('#kite-redirect').readOnly && document.querySelector('#kite-redirect').value === 'http://127.0.0.1:5010/kite/callback' && ['kite-save', 'kite-login', 'kite-test', 'kite-logout'].every((id) => document.getElementById(id)) && document.querySelector('#kite-state').dataset.state === 'none'; })()"); }
+  step('main Settings has the "Zerodha (Kite Connect)" card (password key/secret, read-only redirect + Copy, IP, Save/Connect/Test/Disconnect, status "Not set")', card);
+  await mj("document.getElementById('kite-ip-btn').click()");
+  step('main Settings: "Get my public IP" fills the IP (fetched in the main process)', await (async () => { for (let i = 0; i < 24; i++) { await wait(250); if (await mj("document.getElementById('kite-ip').value === '203.0.113.7'")) return true; } return false; })());
+  await mj("document.getElementById('kite-h').scrollIntoView({ block: 'start' })"); await wait(400);
+  const c37 = await shot('37-settings-zerodha-card.png'); const f37 = path.join(shotsDir, '37-settings-zerodha-card.png'); if (c37) fs.copyFileSync(path.join(outDir, '37-settings-zerodha-card.png'), f37);
+  step('main Settings Zerodha screenshot saved', fs.existsSync(f37), { file: f37 });
 }
 module.exports = { runTrading };
