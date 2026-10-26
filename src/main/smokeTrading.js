@@ -1,37 +1,109 @@
 'use strict';
-// Smoke test for the Trading window (AIB_SMOKE_ONLY=trading): opens it, accepts the disclaimer, visits every tab
-// in paper mode, records renderer errors and saves screenshots. Never logs in or places a live order.
+// Smoke test for the Trading window (AIB_SMOKE_ONLY=trading): opens it in PAPER mode on the demo feed, accepts the
+// disclaimer, visits every tab, opens the Buy/Sell order windows and places paper orders, opens the stock detail
+// drawer, builds the Tomorrow list, toggles the dark theme, records renderer errors and saves screenshots.
+// Never logs in to Kite and never places a live order.
 const fs = require('fs'); const path = require('path');
 
 async function runTrading(ctx, { step, outDir }) {
   const trading = global.__trading; step('trading host created', !!trading);
   if (!trading) return;
+  const shotsDir = process.env.AIB_TRADING_SHOTS || path.join(outDir, 'trading_screens'); fs.mkdirSync(shotsDir, { recursive: true });
   const tw = trading.open(); const errors = [];
+  try { tw.setSize(1480, 920); } catch { /* ignore */ }
   tw.webContents.on('console-message', (...a) => { const e = a[0] && typeof a[0] === 'object' && 'level' in a[0] ? a[0] : { level: a[1], message: a[2] }; if (e.level === 'error' || e.level === 3) errors.push(String(e.message).slice(0, 300)); });
   await new Promise((r) => (tw.webContents.isLoading() ? tw.webContents.once('did-finish-load', r) : r()));
   const js = (code) => tw.webContents.executeJavaScript(code, true);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (code, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await wait(250); } return false; };
+  const shots = [];
+  const shot = async (name) => { await wait(350); try { const img = await tw.webContents.capturePage(); const f = path.join(shotsDir, name + '.png'); fs.writeFileSync(f, img.toPNG()); shots.push(f); } catch (e) { step('screenshot ' + name, false, String(e.message)); } };
+  const key = (k) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true }))`);
+  const go = async (tab, ms = 900) => { await js(`window.J.go(${JSON.stringify(tab)})`); await wait(ms); return js("document.querySelector('#view').innerText.length"); };
   await wait(1200);
   const gate = await js("[...document.querySelectorAll('button')].some(b => /I understand and accept/.test(b.textContent))");
   step('trading disclaimer gate shown', gate);
   await js("[...document.querySelectorAll('button')].find(b => /I understand and accept/.test(b.textContent)).click()");
-  await wait(1200);
   const st = await trading.H.state({});
   step('trading starts in paper mode', st.mode === 'paper', { mode: st.mode });
-  const tabs = await js("[...document.querySelectorAll('#tabs button')].map(b => b.textContent)");
-  step('trading tabs rendered', tabs.length >= 15, tabs);
-  for (let i = 0; i < tabs.length; i++) {
-    await js(`document.querySelectorAll('#tabs button')[${i}].click()`);
-    await wait(i === 0 || i === 1 ? 2500 : 900);
-    const txt = await js("document.querySelector('#view').innerText.length");
-    step(`trading tab "${tabs[i]}" renders`, txt > 20, { chars: txt });
-    if (i < 2) { try { const img = await tw.webContents.capturePage(); fs.writeFileSync(path.join(outDir, `trading-${i}.png`), img.toPNG()); } catch { /* ignore */ } }
-  }
+  step('PAPER badge + kill switch always visible', await js("document.querySelector('#modePill').textContent === 'PAPER' && !!document.querySelector('#killBtn').offsetParent"));
+  const ticked = await until("document.querySelectorAll('#wlList .wr .ltp').length > 0 && [...document.querySelectorAll('#wlList .wr .ltp')].some(e => e.textContent !== '–')", 15000);
+  step('watchlist rows show live LTP from ticks', ticked);
+  const virt = await js("({ rows: document.querySelectorAll('#wlList .wr').length, h: parseInt(document.querySelector('#wlSpacer').style.height) })");
+  step('watchlist is virtualised (absolute rows in a sized spacer)', virt.rows > 0 && virt.h >= virt.rows * 44 - 1, virt);
+  const tabs = await js("[...document.querySelectorAll('#tabs button')].map(b => b.dataset.tab)");
+  const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more'];
+  step('Kite-style main tabs present', want.every((t) => tabs.includes(t)), tabs);
+  await wait(1500); await go('dash', 2500); await shot('01-dashboard');
+
+  // select first symbol and trade with the keyboard shortcuts
+  await js("document.querySelector('#wlList .wr').click()");
+  await key('b'); const buyOpen = await until("!!document.querySelector('#orderWindow.BUY')", 3000);
+  step('B opens the Buy order window', buyOpen);
+  await js("(() => { const q = document.querySelector('#orderWindow .fields input'); q.value = '10'; q.dispatchEvent(new Event('input')); })()");
+  await until("/Margin required ₹/.test(document.querySelector('#orderWindow .ft .m').textContent)", 4000);
+  step('order window shows margin required', await js("/Margin required ₹/.test(document.querySelector('#orderWindow .ft .m').textContent)"), await js("document.querySelector('#orderWindow .ft .m').textContent"));
+  await shot('02-order-buy');
+  await js("document.querySelector('#orderWindow .ft button.buy').click()");
+  const closed = await until("!document.querySelector('#orderWindow')", 5000);
+  step('paper BUY placed from the order window', closed, await js("[...document.querySelectorAll('.toast')].map(t => t.textContent).join(' | ')"));
+  await key('s'); step('S opens the Sell order window (orange)', await until("!!document.querySelector('#orderWindow.SELL')", 3000));
+  await shot('03-order-sell');
+  await key('Escape'); step('Esc closes the order window', await until("!document.querySelector('#orderWindow')", 2000));
+  // MIS bracket (entry + SL + target → armed local plan)
+  await key('b'); await until("!!document.querySelector('#orderWindow')", 3000);
+  await js(`(() => { const ow = document.querySelector('#orderWindow'); ow.querySelector('input[name=prod][value=MIS]').click(); ow.querySelector('input[name=otype][value=MARKET]').click();
+    const ltp = Number(String(ow.querySelector('.fields input:nth-of-type(1)')) && ow.querySelectorAll('.fields input')[1].value) || 100;
+    const q = ow.querySelectorAll('.fields input')[0]; q.value = '5'; q.dispatchEvent(new Event('input'));
+    const [sl, tg] = ow.querySelectorAll('.extra input[type=checkbox]'); sl.click(); tg.click(); const nums = ow.querySelectorAll('.extra input[type=number]');
+    nums[0].value = (ltp * 0.98).toFixed(1); nums[1].value = (ltp * 1.04).toFixed(1); nums[0].dispatchEvent(new Event('input')); ow.querySelector('.ft button.buy').click(); })()`);
+  await until("!document.querySelector('#orderWindow')", 5000);
+  const plans = (await trading.H.state({})).plans || [];
+  step('order window with SL + target arms a plan', plans.some((p) => p.product === 'MIS' && p.state !== 'draft'), plans.map((p) => `${p.tradingsymbol} ${p.product} ${p.state}`));
+  await wait(1200);
+
+  const pages = [['chart', '04-chart', 3000], ['depth', '05-depth', 1500], ['orders', '06-orders', 1200], ['positions', '07-positions', 1800], ['holdings', '08-holdings', 1000], ['rules', '09-rules', 1000], ['planner', '10-planner', 1200], ['scanner', '11-scanner', 1200], ['journal', null, 1000], ['tools', '12-tools', 1000]];
+  for (const [tab, name, ms] of pages) { const n = await go(tab, ms); step(`trading tab "${tab}" renders`, n > 20, { chars: n }); if (name) await shot(name); }
+  step('chart tab draws candles (lightweight-charts canvas)', await go('chart', 2500) > 0 && await js("document.querySelectorAll('#chart canvas').length > 0"));
+  step('positions tab lists the paper position', await go('positions', 1500) > 0 && await js("/Exit/.test(document.querySelector('#view').innerText)"));
+  for (const tab of ['intel', 'proposals', 'options', 'alerts', 'audit', 'settings', 'about']) { const n = await go(tab, tab === 'intel' || tab === 'options' ? 1800 : 800); step(`trading tab "${tab}" renders`, n > 20, { chars: n }); }
+
+  // stock detail drawer
+  await go('dash', 1500); await js('window.J.openDetail(window.J.S.selected)');
+  const det = await until("/Upper circuit/i.test(document.querySelector('#drawer').innerText) && /Suggested trade setup/i.test(document.querySelector('#drawer').innerText) && !/Building trade setup/.test(document.querySelector('#drawer').innerText)", 15000);
+  step('stock detail drawer shows circuits, 52W, fundamentals, technicals, setup', det, (await js("document.querySelector('#drawer').innerText")).slice(0, 300));
+  await shot('13-stock-detail'); await key('Escape');
+  step('Esc closes the detail drawer', await js("document.querySelector('#drawer').hidden"));
+
+  // Tomorrow
+  await go('tomorrow', 800);
+  await js("[...document.querySelectorAll('#view button')].find(b => /Build next-day list|Rebuild now/.test(b.textContent)).click()");
+  const tmr = await until("document.querySelectorAll('#view table tbody tr').length > 0 && /Next-day watchlist/.test(document.querySelector('#view').innerText)", 60000);
+  step('Tomorrow tab builds a next-day list with levels', tmr, await js("document.querySelectorAll('#view table tbody tr').length"));
+  await shot('14-tomorrow');
+  const before = ((await trading.H.state({})).plans || []).length;
+  const sent = await js("(() => { const b = [...document.querySelectorAll('#view button')].find(x => /→ Planner/.test(x.textContent) && !x.disabled); if (!b) return false; b.click(); return true; })()");
+  await wait(800); const after = ((await trading.H.state({})).plans || []).length;
+  step('Tomorrow → Planner creates a draft plan (or no actionable setups)', sent ? after === before + 1 : true, { sent, before, after });
+
+  // search-to-add
+  await js("(() => { const i = document.querySelector('#wlSearch'); i.value = 'DEMO'; i.dispatchEvent(new Event('input')); })()");
+  step('watchlist search shows results', await until("document.querySelectorAll('#wlResults .it').length > 0", 4000));
+  await js("(() => { const i = document.querySelector('#wlSearch'); i.value = ''; i.dispatchEvent(new Event('input')); i.blur(); })()");
+
+  // dark theme
+  await js("document.querySelector('#themeBtn').click()"); await wait(400); await go('dash', 2500);
+  step('dark theme toggles', await js("document.body.classList.contains('dark')"));
+  await shot('15-dark-dashboard');
+  await go('chart', 2500); await shot('16-dark-chart');
+  await js("document.querySelector('#themeBtn').click()"); await wait(400);
+
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
   step('trading renderer is sandboxed (no node, narrow bridge)', leak === 'invoke,on', leak);
   const forbid = await js("window.trd.invoke('../x').then(() => 'allowed', (e) => 'blocked')");
   step('trading bridge rejects bad channel names', forbid === 'blocked');
   step('no renderer errors in trading window', errors.length === 0, errors.slice(0, 5));
+  step('trading screenshots saved', shots.length >= 14, { dir: shotsDir, count: shots.length });
   tw.close();
 }
 module.exports = { runTrading };

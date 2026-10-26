@@ -58,11 +58,11 @@ class Kite {
     this.lastCall[bucket] = Math.max(this.now(), last + minGapMs);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   }
-  async call(method, path, { params, body: prebuilt, query, bucket, gap, raw } = {}) {
+  async call(method, path, { params, body: prebuilt, query, bucket, gap, raw, json } = {}) {
     if (bucket) await this.throttle(bucket, gap);
     let url = this.root + path; if (query) url += (url.includes('?') ? '&' : '?') + (typeof query === 'string' ? query : form(query));
-    const body = prebuilt || (params ? form(params) : undefined);
-    const res = await this.transport(method, url, { headers: this.headers(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}), body, raw });
+    const body = json !== undefined ? JSON.stringify(json) : prebuilt || (params ? form(params) : undefined);
+    const res = await this.transport(method, url, { headers: this.headers(body ? { 'Content-Type': json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded' } : {}), body, raw });
     if (raw && res.status === 200) return res;
     let j = null; try { j = JSON.parse(res.text); } catch { /* non-json */ }
     if (res.status >= 400 || !j || j.status === 'error') {
@@ -84,6 +84,8 @@ class Kite {
   logout() { return this.call('DELETE', '/session/token', { query: { api_key: this.apiKey, access_token: this.accessToken } }); }
   profile() { return this.call('GET', '/user/profile', { bucket: 'other', gap: 100 }); }
   margins(segment) { return this.call('GET', '/user/margins' + (segment ? '/' + segment : ''), { bucket: 'other', gap: 100 }); }
+  /** POST /margins/orders (JSON list) → required margin + charges per order. */
+  orderMargins(list) { return this.call('POST', '/margins/orders', { json: list.map((o) => ({ exchange: o.exchange, tradingsymbol: o.tradingsymbol, transaction_type: o.transaction_type, variety: o.variety || 'regular', product: o.product, order_type: o.order_type, quantity: Number(o.quantity), price: Number(o.price) || 0, trigger_price: Number(o.trigger_price) || 0 })), bucket: 'other', gap: 100 }); }
   positions() { return this.call('GET', '/portfolio/positions', { bucket: 'other', gap: 100 }); }
   holdings() { return this.call('GET', '/portfolio/holdings', { bucket: 'other', gap: 100 }); }
   orders() { return this.call('GET', '/orders', { bucket: 'other', gap: 100 }); }

@@ -12,22 +12,49 @@ The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied 
 ## What's new in v0.5.0: Trading (Zerodha Kite) and Stock Intelligence
 > **Ideas, not investment advice.** Trading involves risk of loss. Everything starts in **paper mode** (simulated orders, live-style demo data). Jiv is not a SEBI-registered adviser.
 
-Open it from **Jiv menu → Trading (Zerodha)**, or go to **Settings → Trading (Zerodha) → 📈 Open Trading window**. The window is sandboxed and has these tabs:
+Open it from **Jiv menu → Trading (Zerodha)**, or go to **Settings → Trading (Zerodha) → 📈 Open Trading window**. The window is sandboxed and uses a clean, Kite-inspired layout. The styling is original: no Zerodha logos or assets are used, and Jiv Trade is not affiliated with Zerodha. It has a light theme with a dark toggle (◐).
+
+- **Header:** tabs, a **PAPER/LIVE** badge, market status and an always-visible **KILL SWITCH**.
+- **Left watchlist:** NIFTY 50 and GIFT Nifty cues, search-to-add, multiple lists (tabs, double-click to rename, up to 100 symbols each) and a virtualised list with LTP/change % flash. Hover a row for **B / S / depth / chart / info / remove**.
+- **Order window:** Buy (blue) or Sell (orange), Intraday MIS / Longterm CNC, Market / Limit / SL / SL-M, qty, price, trigger and optional stop-loss/target. A stop-loss or target arms a bracket plan (GTT OCO for CNC, local OCO for MIS). It shows the live **margin required** (Kite `POST /margins/orders`; estimated in paper mode) and charges.
+- **Stock detail drawer** (click a symbol, `i` or Enter) shows:
+  - price, OHLC, VWAP and prev close
+  - day, 52-week and circuit range bars, upper/lower circuit
+  - volume vs the 20-day average and delivery %
+  - 5-level depth with an imbalance analysis
+  - **fundamentals** (market cap, free float, P/E, sector/industry, face value, from NSE's public quote API; skipped gracefully if blocked)
+  - events, news with sentiment, a technical summary and a suggested setup (→ order, rule or planner)
+- **Status bar:** session, tick feed, p50/p95 latency and keyboard hints.
 
 | Tab | What it does |
 |---|---|
-| **Dashboard** | Watchlists with live ticks (Kite WebSocket, full mode), a candle chart (lightweight-charts) with EMA/VWAP/Supertrend/RSI/MACD, a **5-level market depth** panel (bid/ask imbalance, walls, spread), quick order ticket and **kill switch** |
-| **Intelligence & Setup** | News for a stock from NSE announcements, board meetings, corporate actions, bulk/block deals, BSE filings and Google News, plus optional Moneycontrol and ET RSS feeds. It deduplicates items, marks official sources and scores sentiment offline. **Event-risk** checks cover results today or tomorrow and ex-dates. The **Trade Setup generator** combines technicals, depth, pre-open, the post-close score and news into one idea (entry, ATR stop, 2 targets, risk-based qty, confidence, reasons). **One click** turns that idea into a rule, a pre-market plan or a GTT. |
-| **Rules** | Price-trigger rules with **depth AND/OR conditions** (e.g. "LTP ≥ 1500 AND bid/ask qty ratio ≥ 2 OR sell wall gone"). Each rule fires once on an edge, then places a bracket-style entry, stop and target |
-| **Pre-market Planner** | Lets you enter buy/sell orders with a stop-loss before the open. **Server mode** places an AMO and then a GTT OCO (stop + target) after the fill; it runs on Zerodha's side. **Local mode** sends on the first tick after 09:15:00 using NTP-corrected time. The fill is not guaranteed. |
-| **Pre-open** | NSE pre-open (9:00–9:08) gap and order-imbalance scanner, focused on **Nifty Smallcap 250 / Midcap 150** with liquidity, price-band and ASM/GSM filters |
-| **Post-close Ideas** | End-of-day scan (breakouts, volume, trend, RSI) for tomorrow's watchlist (small/midcap) |
-| **Proposals** | Trades **proposed by the AI agent** (`propose_trade`). Nothing is sent until you click Approve |
-| **Orders & P&L** | Orders, positions, holdings, latency (tick→send→ack), realised/unrealised P&L |
-| **Option chain** | Chain with OI, PCR, max pain, Black-Scholes IV and Greeks |
-| **Calculators & Backtest** | Zerodha charges/brokerage (all taxes), risk-based position size, a simple rule backtester |
-| **Journal / Alerts / Audit log** | Trade journal with stats, price/news alerts (desktop notifications), and an append-only audit log of every order action (secrets redacted) |
-| **Settings / About** | Kite keys, paper/live mode, risk limits, news sources, disclaimer |
+| **Dashboard** | Account/P&L/orders/automation cards, market overview (Nifty, GIFT Nifty, implied gap, AMO window), mini chart, top gainers and losers, Tomorrow summary, open positions |
+| **Chart** | Candles (lightweight-charts) with EMA/VWAP/Supertrend/RSI/MACD |
+| **Depth** | 5-level market depth (bid/ask imbalance, walls, spread, microprice) |
+| **Orders / Positions / Holdings** | Order book (cancel), positions with Exit/Add and P&L after charges, holdings |
+| **Rules** | Price-trigger rules with **depth AND/OR conditions**. Each rule fires once on an edge, then places a bracket-style entry, stop and target |
+| **Planner** | Pre-market orders with a stop-loss. **Server mode**: AMO, then a GTT OCO after the fill. **Local mode**: sends on the first tick after 09:15:00 (NTP-corrected); the fill is not guaranteed |
+| **Scanner** | Pre-open gap and imbalance scanner, plus post-close ideas, for **Nifty Smallcap 250 / Midcap 150** |
+| **Tomorrow** | **Auto-built after 15:45 IST** (or on demand). It gives a next-day watchlist with bias and confidence, expected open from GIFT Nifty, ±1 ATR range, pivot/CPR, S1/S2, R1/R2, a trade plan and an event calendar (results, ex-dates). **→ Planner** sends a plan to the pre-market planner as a draft |
+| **Journal / Tools** | Trade journal; Zerodha charges, position sizing, backtester |
+| **More ▾** | Intelligence & Setup (news, sentiment, event risk, setup generator), AI Proposals, Option chain, Alerts, Audit log, Settings, About |
+
+**Keyboard:**
+- `B` / `S`: buy or sell the selected row
+- `↑` / `↓`: select a row; `Enter` or `i`: open details
+- `/`: search
+- `1`–`9`: switch watchlist
+- `Esc`: close
+
+**Performance:**
+- Ticks are processed in the main process and coalesced into IPC every 200 ms.
+- The renderer batches DOM updates with requestAnimationFrame.
+- The watchlist is virtualised.
+
+**Public data used (unofficial; it may change or block):**
+- NSE `api/marketStatus`: GIFT Nifty, indicative Nifty. The implied gap uses GIFT's % change because of the futures basis.
+- NSE `api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolData`: fundamentals, 52W, circuits, delivery.
+- NSE/BSE announcements and Google News for news.
 
 ### Connecting Zerodha (Kite Connect)
 1. Create an app at <https://developers.kite.trade> (Kite Connect costs **₹500/month**). Set the **redirect URL** to `http://127.0.0.1:5010/kite/callback`.

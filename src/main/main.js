@@ -1299,7 +1299,8 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
-  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session }, providers, activeProvider, userData: app.getPath('userData'), SMOKE, preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
+  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session }, providers, activeProvider, userData: app.getPath('userData'), SMOKE, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+    ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
   agentHost = createAgentHost({ trading, store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
     addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },

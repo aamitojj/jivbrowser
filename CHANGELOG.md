@@ -22,6 +22,21 @@ Adds Trading (Zerodha Kite Connect) and Stock Intelligence. Paper mode is the de
 - **AI agent tool `propose_trade`:** queued for user approval. `place_order`/`modify_order`/`cancel_order` are blocked for the AI. The AI receives only headlines and public data.
 - **Tests:** `tests/unit/v05_trading_core|exec|intel.test.js` (46 tests). **Electron smoke:** `AIB_SMOKE_ONLY=trading npm run smoke`.
 
+- **Kite-inspired trading UI** (`src/renderer/trading/ui.js`, `views.js`, `trading.js`):
+  - **Layout:** light theme with a dark toggle, left virtualised watchlist (tabs, search-to-add, LTP flash, hover B/S), main tabs plus a More menu, and a status bar.
+  - **Orders:** blue/orange order window with MIS/CNC, Market/Limit/SL/SL-M, SL/target, and live margin (`kite.orderMargins`).
+  - **Safety and keys:** PAPER/LIVE badge and kill switch always visible; keyboard shortcuts.
+- **Stock detail drawer** (`shared/trading/stock.js`):
+  - OHLC, 52W, circuits, volume vs average and delivery %
+  - depth analysis and NSE fundamentals (graceful fallback)
+  - events, news/sentiment, technical summary and suggested setup
+- **Tomorrow tab** (`shared/trading/tomorrow.js`):
+  - auto-built after the close
+  - bias and confidence, pivots/CPR/S/R and an ATR range
+  - expected open from GIFT Nifty (NSE marketStatus)
+  - event calendar, and plans sent to the Planner as drafts
+- **Tests:** `tests/unit/v05_trading_ui.test.js` (8 tests). The trading smoke now covers 43 steps and saves 16 screenshots (`AIB_TRADING_SHOTS=<dir>`).
+
 ### Notes
 - Live trading needs a Kite Connect subscription (₹500/month) and a registered static IP. It has not yet been tested against a real Kite account.
 - NSE/BSE web endpoints are unofficial and may change.

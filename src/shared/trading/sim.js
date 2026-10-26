@@ -23,7 +23,10 @@ class DemoFeed {
   }
   candles(inst, n = 300, sec = 60, end = Date.now()) {
     const out = []; let p = inst.base; const t0 = Math.floor(end / 1000 / sec) * sec - n * sec;
-    for (let i = 0; i < n; i++) { const o = p; const c = +(o * (1 + (this.r() - 0.5) * 0.006)).toFixed(2); out.push({ time: t0 + i * sec, open: o, high: +Math.max(o, c, c * (1 + this.r() * 0.002)).toFixed(2), low: +Math.min(o, c, c * (1 - this.r() * 0.002)).toFixed(2), close: c, volume: Math.floor(1000 + this.r() * 9000) }); p = c; }
+    const vol = sec >= 86400 ? 0.032 : 0.006; const drift = sec >= 86400 ? (this.r() - 0.5) * 0.004 : 0;
+    for (let i = 0; i < n; i++) { const o = p; const c = +(o * (1 + drift + (this.r() - 0.5) * vol)).toFixed(2); out.push({ time: t0 + i * sec, open: o, high: +(Math.max(o, c) * (1 + this.r() * vol / 3)).toFixed(2), low: +(Math.min(o, c) * (1 - this.r() * vol / 3)).toFixed(2), close: c, volume: Math.floor((sec >= 86400 ? 200 : 1) * (1000 + this.r() * 9000)) }); p = c; }
+    const cur = this.st.get(inst.instrument_token); const k = (cur ? cur.ltp : inst.base) / (p || 1);
+    if (Number.isFinite(k) && k > 0) { for (const x of out) { x.open = +(x.open * k).toFixed(2); x.high = +(x.high * k).toFixed(2); x.low = +(x.low * k).toFixed(2); x.close = +(x.close * k).toFixed(2); } p = out[out.length - 1].close; }
     const s = this.st.get(inst.instrument_token); if (!s) this.st.set(inst.instrument_token, { ltp: p, open: out[0].open, high: Math.max(...out.map((x) => x.high)), low: Math.min(...out.map((x) => x.low)), close: inst.base, vol: 100000, tbq: 0, tsq: 0 });
     return out;
   }

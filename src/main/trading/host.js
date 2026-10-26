@@ -31,6 +31,8 @@ const newsLib = require('../../shared/trading/news');
 const sentiment = require('../../shared/trading/sentiment');
 const setupGen = require('../../shared/trading/setup');
 const { NewsService } = require('./newsHost');
+const stockLib = require('../../shared/trading/stock');
+const tomorrowLib = require('../../shared/trading/tomorrow');
 
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
 const SECRETS = 'trading-secrets.bin';
@@ -45,7 +47,7 @@ function createTrading(deps) {
   const feed = new sim.DemoFeed({});
   for (const d of sim.DEMO) tokenMap.set(d.instrument_token, d);
   const nse = new NseClient({ cacheDir: userData });
-  let newsSvc = null; let newsTimer = null;
+  let newsSvc = null; let newsTimer = null; let tomTimer = null;
 
   // ---------- persistence ----------
   const S = { ...SETTINGS_DEFAULTS, ...store.readJson('trading.json', {}) };
@@ -415,8 +417,70 @@ function createTrading(deps) {
   }
 
   // ---------- state ----------
+  // ---------- stock detail / margin / tomorrow ----------
+  const NSE_SYMBOL = (sym) => `https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolData&marketType=N&series=EQ&symbol=${encodeURIComponent(sym)}`;
+  const NSE_STATUS = 'https://www.nseindia.com/api/marketStatus';
+  async function nseSymbol(sym) { return stockLib.fromNseSymbolData(await nse.get(NSE_SYMBOL(sym), { json: true, cacheKey: 'sym_' + sym.replace(/[^A-Z0-9]/gi, '_') + '.json', maxAgeMs: 5 * 60e3 })); }
+  function demoInfo(inst, candles) {
+    const last = candles[candles.length - 1] || {}; const prev = (candles[candles.length - 2] || last).close || inst.base;
+    const shares = { 9000001: 13.5e9, 9000002: 4.15e9, 9000003: 3.62e9, 9000004: 7.6e9, 9000005: 8.9e9 }[inst.instrument_token] || 1e9;
+    const sec = { 9000001: ['Oil, Gas & Consumable Fuels', 'Refineries & Marketing'], 9000002: ['Information Technology', 'Computers - Software & Consulting'], 9000003: ['Information Technology', 'Computers - Software & Consulting'], 9000004: ['Financial Services', 'Private Sector Bank'], 9000005: ['Financial Services', 'Public Sector Bank'] }[inst.instrument_token] || ['Demo', 'Demo'];
+    const r = stockLib.range52w(candles); const del = 35 + (inst.instrument_token % 7) * 6;
+    return { source: 'DEMO data (synthetic – not real)', symbol: inst.tradingsymbol, name: inst.name || inst.tradingsymbol, prevClose: prev, lowerCircuit: Math.round(prev * 0.8 * 20) / 20, upperCircuit: Math.round(prev * 1.2 * 20) / 20, yearHigh: r.yearHigh, yearLow: r.yearLow, deliveryPct: del, marketCap: Math.round(shares * (last.close || inst.base)), pe: Math.round((14 + (inst.instrument_token % 5) * 4.3) * 100) / 100, sectorPe: 21.4, sector: sec[0], industry: sec[1], faceValue: 1, index: 'DEMO', indices: [], marginPct: 20 };
+  }
+  async function stockDetail({ exchange, tradingsymbol }) {
+    const inst = findSym(exchange || 'NSE', String(tradingsymbol || '').toUpperCase()); if (!inst) throw new Error('Pick a symbol from search.');
+    const tok = Number(inst.instrument_token); const isDemo = tok >= 9000000; const warn = [];
+    let candles = []; try { candles = await history(tok, 'day', 400); } catch (e) { warn.push('History: ' + e.message); }
+    let quote = null; if (!isDemo && kite) { try { quote = (await kite.quote([symOf(inst)]))[symOf(inst)] || null; } catch (e) { warn.push('Kite quote: ' + e.message); } }
+    let nseD = null; if (isDemo) nseD = demoInfo(inst, candles); else if (inst.exchange === 'NSE' || inst.exchange === 'BSE') { try { nseD = await nseSymbol(inst.tradingsymbol); if (!nseD) warn.push('NSE public data: no data for this symbol.'); } catch (e) { warn.push('NSE public data not available (' + String(e.message).slice(0, 80) + ') – fundamentals skipped.'); } }
+    const t = lastTick.get(tok) || null;
+    const d = stockLib.detail({ inst, quote, tick: t && { ...t, change_pct: t.change_pct ?? t.change }, nse: nseD, candles });
+    if (d.depth) d.depthA = depth.analyse({ depth: d.depth, total_buy_quantity: d.buyQty, total_sell_quantity: d.sellQty, last_price: d.ltp });
+    let events = []; if (!isDemo) { try { const n = await newsFor({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol }); events = ((n.risk && n.risk.events) || []).slice(0, 8); d.newsTop = n.items.slice(0, 6); d.sentiment = n.sentiment; d.eventRisk = n.risk && n.risk.level; } catch (e) { warn.push('News: ' + e.message); } }
+    d.events = events; d.instrument_token = tok; d.lot = inst.lot_size || 1; d.tick = inst.tick_size || 0.05; d.warn = warn; d.at = now(); d.label = 'Ideas, not investment advice.';
+    d.fundSource = nseD ? nseD.source : null;
+    return d;
+  }
+  async function marginFor({ order }) {
+    const o = { ...order, quantity: Math.max(0, Math.floor(Number(order.quantity) || 0)) }; const inst = findSym(o.exchange, o.tradingsymbol); const lt = inst && lastTick.get(inst.instrument_token);
+    const px = Number(o.price) || Number(o.trigger_price) || (lt && lt.last_price) || 0; const value = px * o.quantity;
+    const seg = o.product === 'MIS' ? 'equity_intraday' : 'equity_delivery';
+    let est = null; try { est = charges.calc({ segment: seg, exchange: o.exchange, buy: o.transaction_type === 'BUY' ? px : 0, sell: o.transaction_type === 'SELL' ? px : 0, qty: o.quantity }); } catch { est = null; }
+    const avail = S.mode === 'live' ? null : paper.cash != null ? paper.cash : null;
+    if (S.mode === 'live' && kite && inst && Number(inst.instrument_token) < 9000000) {
+      try { const r = (await kite.orderMargins([{ ...o, variety: market.varietyNow(now(), o.exchange, { orderType: o.order_type }).variety || 'regular', price: o.price || 0 }]))[0] || {}; return { source: 'Kite', required: r.total, var: r.var, span: r.span, exposure: r.exposure, leverage: r.leverage, charges: r.charges && r.charges.total, value, available: null }; } catch (e) { return { source: 'estimate (Kite margin call failed: ' + e.message + ')', required: value * (o.product === 'MIS' ? 0.2 : 1), value, charges: est && est.total }; }
+    }
+    const pct = o.product === 'MIS' ? 0.2 : 1; // Zerodha equity intraday is up to 5× (≈20% margin); CNC needs the full value
+    return { source: S.mode === 'paper' ? 'paper estimate' : 'estimate (log in for exact margins)', required: Math.round(value * pct * 100) / 100, value: Math.round(value * 100) / 100, leverage: 1 / pct, charges: est && est.total, available: avail };
+  }
+  let tomorrowCache = S.tomorrow || null; let tomorrowBusy = null;
+  async function globalCues() { try { return tomorrowLib.globalCues(await nse.get(NSE_STATUS, { json: true, cacheKey: 'market_status.json', maxAgeMs: 3 * 60e3 })); } catch (e) { return { gift: null, nifty: null, impliedGapPct: null, notes: ['GIFT Nifty / market status not available (' + String(e.message).slice(0, 60) + ').'] }; } }
+  async function buildTomorrow({ includeEod = false, universe: uni = 'smallcap250' } = {}) {
+    if (tomorrowBusy) return tomorrowBusy;
+    tomorrowBusy = (async () => {
+      const seen = new Map(); const addInst = (i, from) => { if (i && !seen.has(i.instrument_token)) seen.set(i.instrument_token, { inst: i, from }); };
+      for (const w of S.watchlists) for (const it of w.items) addInst(findSym(it.exchange, it.tradingsymbol), 'watchlist');
+      if (kite) { try { for (const hl of await kite.holdings()) addInst(findSym(hl.exchange, hl.tradingsymbol), 'holding'); } catch { /* ignore */ } }
+      for (const p of paper.positions()) addInst(findSym((p.exchange || 'NSE'), p.tradingsymbol), 'position');
+      const warn = [];
+      if (includeEod) { try { const e = await eodScan({ universe: uni, top: 10 }); for (const r of [...e.buys, ...e.sells]) addInst(findSym('NSE', r.symbol), 'scanner'); } catch (e) { warn.push('Post-close scanner: ' + e.message); } }
+      const cues = await globalCues(); const rows = [];
+      for (const { inst, from } of [...seen.values()].slice(0, 60)) {
+        let candles = []; try { candles = await history(inst.instrument_token, 'day', 400); } catch (e) { rows.push({ symbol: inst.tradingsymbol, skip: true, reason: e.message }); continue; }
+        let st = null; try { st = await makeSetup({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol }); } catch { st = null; }
+        const r = tomorrowLib.row({ inst, candles, setup: st, risk: st && st.risk ? st.risk : null, cues }); r.from = from; rows.push(r);
+      }
+      const t = tomorrowLib.build({ rows, cues, at: now(), session: market.ist(now()).date }); t.warn = warn; t.forDate = nextSessionDate();
+      tomorrowCache = t; S.tomorrow = t; save(); push('trd:tomorrow', t); return t;
+    })();
+    try { return await tomorrowBusy; } finally { tomorrowBusy = null; }
+  }
+  function nextSessionDate() { const x0 = market.ist(now()); const started = x0.dow !== 0 && x0.dow !== 6 && !market.isHoliday(x0.date) && x0.min >= 9 * 60 + 15; /* before 09:15 the next session is today; once it has started, it is the next trading day */ let t = now() + (started ? 86400e3 : 0); for (let i = 0; i < 10; i++, t += 86400e3) { const x = market.ist(t); if (x.dow !== 0 && x.dow !== 6 && !market.isHoliday(x.date)) return x.date; } return null; }
+  function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (tomorrowCache && tomorrowCache.session === x.date) return; buildTomorrow({}).catch(() => {}); }
+
   function state() {
-    return { mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
 
@@ -475,6 +539,9 @@ function createTrading(deps) {
     },
     news: (o) => newsFor(o), newsAi: (o) => newsAi(o), setup: (o) => makeSetup(o), setupCreate: (o) => setupCreate(o),
     newsPrefs: ({ sources, alerts, riskPct }) => { if (sources) { S.newsSources = { ...S.newsSources, ...sources }; newsSvc = new NewsService({ nse, now, sources: S.newsSources }); } if (alerts != null) S.newsAlerts = !!alerts; if (riskPct) S.riskPct = Math.max(0.1, Math.min(5, Number(riskPct))); save(); return { sources: S.newsSources, alerts: S.newsAlerts, riskPct: S.riskPct }; },
+    stock: (o) => stockDetail(o), margin: (o) => marginFor(o), cues: () => globalCues(),
+    tomorrow: ({ rebuild, includeEod, universe: u } = {}) => (rebuild || !tomorrowCache ? buildTomorrow({ includeEod, universe: u }) : tomorrowCache),
+    setTheme: ({ theme }) => { S.theme = theme === 'dark' ? 'dark' : 'light'; save(); return S.theme; },
     amoInfo: ({ exchange, orderType }) => market.amoWindow(now(), exchange || 'NSE', { orderType }),
   };
   const slimIdea = (r) => ({ symbol: r.symbol, side: r.side, score: r.score ?? r.strength, changePct: r.changePct ?? r.gapPct, volRatio: r.volRatio, delivPct: r.delivPct, atrPct: r.atrPct, imbalance: r.imbalance, reasons: r.reasons, levels: r.levels });
@@ -486,7 +553,7 @@ function createTrading(deps) {
   function open() {
     if (twin && !twin.isDestroyed()) { if (twin.isMinimized()) twin.restore(); twin.focus(); return twin; }
     registerIpc();
-    twin = new BrowserWindow({ width: 1440, height: 920, minWidth: 1000, minHeight: 640, title: 'Jiv Trading – Zerodha', icon, autoHideMenuBar: true, backgroundColor: '#0f1419', webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    twin = new BrowserWindow({ width: 1440, height: 920, minWidth: 1000, minHeight: 640, title: 'Jiv Trading – Zerodha', icon, autoHideMenuBar: true, backgroundColor: S.theme === 'dark' ? '#16181d' : '#ffffff', webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
     twin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     twin.webContents.on('will-navigate', (e) => e.preventDefault());
     twin.loadFile(html);
@@ -499,9 +566,10 @@ function createTrading(deps) {
     makeKite(); loadInstruments(false).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
     statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
+    if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = null; stopTicker(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); try { saveNow(); } catch { /* ignore */ } started = false; }
   return { open, start, stop, propose, state, kill, H, _internals: { engine, planner, guard, paper, exec, onTicks, S } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER };
