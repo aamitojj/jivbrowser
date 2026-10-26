@@ -160,6 +160,14 @@ function check(action, ctx) {
       return { decision: 'allow', cls };
     }
     case 'save_capture': return { decision: 'allow' };
+    // Trading: the agent may only PROPOSE. A proposal is queued; nothing is sent until the user clicks Approve in the Trading window.
+    case 'propose_trade': {
+      const qty = Number(a.qty);
+      if (!a.tradingsymbol || !['BUY', 'SELL'].includes(String(a.side || '').toUpperCase()) || !(qty > 0) || !Number.isInteger(qty)) return { decision: 'block', reason: 'Invalid trade proposal (need tradingsymbol, side BUY/SELL and a whole-number qty).' };
+      return { decision: 'allow', note: 'proposal only – user must approve' };
+    }
+    case 'place_order': case 'modify_order': case 'cancel_order': case 'trade':
+      return { decision: 'block', reason: 'The AI can never place, modify or cancel orders. Use propose_trade; the user approves it in the Trading window.' };
     case 'slot_watch': return a.mode === 'auto' ? { decision: 'block', reason: 'Automatic refresh can only be switched on by you in the Slot finder (Terms of Use risk).' } : { decision: 'allow' };
     default: return { decision: 'allow' };
   }

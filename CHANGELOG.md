@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0 — 2026-10-26
+Adds Trading (Zerodha Kite Connect) and Stock Intelligence. Paper mode is the default. The AI can only propose trades. These are ideas, not investment advice.
+
+### Added
+- **Trading window** (Jiv menu → Trading (Zerodha), or Settings → Trading). It is sandboxed, uses a `trd.invoke`/`trd.on` preload whitelist and checks the IPC sender.
+- **Kite Connect v3 client** (`src/main/trading/kite.js`). It covers login/checksum, orders, AMO, GTT (incl. OCO), positions, holdings, quotes and instruments. Calls are made from the main process only, and keys are encrypted with safeStorage. **Ticker** (`tickerConn.js`, `shared/trading/ticker.js`): binary full-mode parser with 5-level depth, plus reconnect with backoff.
+- **Fast execution path:** pre-built order bodies, keep-alive, tick→send→ack latency stats and NTP clock offset (`timesync.js`).
+- **Risk guard:**
+  - order value, qty, orders per day and daily-loss limits
+  - market hours, duplicate-order protection and a SEBI rate cap
+  - kill switch and audit log
+- **Paper broker** that fills against live or demo depth.
+- **Rules** with depth AND/OR conditions. **Pre-market planner**: AMO → GTT OCO (server mode) or first-tick send (local mode).
+- **Pre-open scanner and post-close ideas** for Nifty Smallcap 250 / Midcap 150. Filters cover liquidity, price band, ASM/GSM and series.
+- **Stock Intelligence:**
+  - news from NSE, BSE, Google News and optional MC/ET, with dedupe
+  - offline sentiment and event risk
+  - **Trade Setup generator** with one-click rule, plan or GTT creation; all limits apply and live needs confirmation
+- **Option chain:** PCR, max pain and Black-Scholes IV/Greeks. **Tools:** Zerodha charges, position sizing and a backtester. Also a journal and alerts.
+- **AI agent tool `propose_trade`:** queued for user approval. `place_order`/`modify_order`/`cancel_order` are blocked for the AI. The AI receives only headlines and public data.
+- **Tests:** `tests/unit/v05_trading_core|exec|intel.test.js` (46 tests). **Electron smoke:** `AIB_SMOKE_ONLY=trading npm run smoke`.
+
+### Notes
+- Live trading needs a Kite Connect subscription (₹500/month) and a registered static IP. It has not yet been tested against a real Kite account.
+- NSE/BSE web endpoints are unofficial and may change.
+
 ## 0.4.1 — 2026-10-24
 Security fix release for findings F1–F8 from the agent safety review. No new features. The new regression tests are in `tests/unit/security_review.test.js`.
 

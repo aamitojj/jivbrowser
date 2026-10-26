@@ -24,6 +24,7 @@ const TOOLS = [
   { name: 'checklist', description: 'Get the document checklist for a destination country.', parameters: obj({ country: str('e.g. United States, Canada') }) },
   { name: 'add_reminder', description: 'Add a reminder (deadline, appointment).', parameters: obj({ title: str('what'), date: str('YYYY-MM-DD') }, ['title', 'date']) },
   { name: 'ask_user', description: 'Ask the user a question and wait for the answer (missing info, a choice, or a step only they can do such as login/captcha/payment).', parameters: obj({ question: str('question') }, ['question']) },
+  { name: 'propose_trade', description: 'PROPOSE a stock trade to the user (Zerodha, via the Trading window). It is only queued as an idea; the user must review and click Approve. You can never place orders. Not investment advice.', parameters: obj({ exchange: str('NSE or BSE (default NSE)'), tradingsymbol: str('e.g. INFY'), side: { type: 'string', enum: ['BUY', 'SELL'] }, qty: { type: 'number' }, order_type: { type: 'string', enum: ['LIMIT', 'MARKET'] }, price: { type: 'number' }, stop: { type: 'number' }, target: { type: 'number' }, reason: str('why (short)') }, ['tradingsymbol', 'side', 'qty']) },
   { name: 'finish', description: 'Stop and tell the user the result and what they must do next (e.g. review and click Submit themselves).', parameters: obj({ answer: str('final message') }, ['answer']) },
 ];
 const NAMES = new Set(TOOLS.map((t) => t.name));

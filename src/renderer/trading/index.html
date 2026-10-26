@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
+<title>Jiv Trading – Zerodha</title>
+<link rel="stylesheet" href="trading.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand">Jiv Trading <span class="sub">Zerodha Kite</span></div>
+  <span id="modePill" class="pill paper">PAPER</span>
+  <span id="mkt" class="pill">–</span>
+  <span id="sess" class="pill">Not logged in</span>
+  <span id="tick" class="pill">ticker off</span>
+  <span id="lat" class="pill" title="Tick → order sent latency (p50 / p95)">latency –</span>
+  <span class="grow"></span>
+  <span class="advice">Ideas, not investment advice</span>
+  <button id="killBtn" class="kill" title="Cancel Jiv entry orders, disarm all rules and plans, block new orders. Protective exits are kept.">KILL SWITCH</button>
+</header>
+<nav id="tabs"></nav>
+<main id="view"></main>
+<div id="toasts"></div>
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script src="trading.js"></script>
+</body>
+</html>

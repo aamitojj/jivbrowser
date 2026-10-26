@@ -1,0 +1,186 @@
+'use strict';
+/**
+ * Pre-market Order Planner – a pure state machine. The host executes the returned actions and feeds events back.
+ *
+ * server mode: entry as AMO (or regular in session) → on fill, GTT OCO (stop + target) held on Zerodha's servers.
+ *   Optional upfront GTT (created with the AMO) – may be rejected on trigger if shares are not yet in holdings.
+ * local mode:  plan armed before the open → first qualifying tick after 09:15 places the entry →
+ *   on fill, SL/SL-M + LIMIT target placed immediately → when one fills the other is cancelled (local OCO; Jiv must stay running).
+ *
+ * States: draft → armed | entry_pending → entry_open → protecting → protected → done
+ *         plus cancelled · rejected · error · unprotected (an exit leg failed – user alerted)
+ * Actions: {op:'place', role:'entry'|'sl'|'target', variety, order} · {op:'cancel', role, orderId}
+ *          {op:'gtt', role:'oco', params} · {op:'deleteGtt', gttId} · {op:'alert', level, text}
+ */
+const market = require('./market');
+const TAG = 'jivplan';
+const MODES = ['server', 'local'];
+const ENTRY_TYPES = ['LIMIT', 'MARKET', 'SL', 'SL-M'];
+const FINAL = new Set(['done', 'cancelled', 'rejected', 'error']);
+
+function num(x) { const n = Number(x); return Number.isFinite(n) ? n : 0; }
+function refPrice(p, ltp) { return num(p.entry.price) || num(p.entry.trigger) || num(ltp); }
+
+function validatePlan(p, { ltp } = {}) {
+  const errs = []; const warns = [];
+  if (!MODES.includes(p.mode)) errs.push('Mode must be server or local.');
+  if (!p.exchange || !p.tradingsymbol) errs.push('Pick a symbol.');
+  if (!['BUY', 'SELL'].includes(p.side)) errs.push('Side must be BUY or SELL.');
+  if (!(num(p.qty) > 0) || !Number.isInteger(num(p.qty))) errs.push('Quantity must be a positive whole number.');
+  if (!['CNC', 'MIS', 'NRML', 'MTF'].includes(p.product)) errs.push('Product must be CNC, MIS, NRML or MTF.');
+  const e = p.entry || {};
+  if (!ENTRY_TYPES.includes(e.type)) errs.push('Entry type must be LIMIT, MARKET, SL or SL-M.');
+  if ((e.type === 'LIMIT' || e.type === 'SL') && !(num(e.price) > 0)) errs.push('Entry needs a limit price.');
+  if ((e.type === 'SL' || e.type === 'SL-M') && !(num(e.trigger) > 0)) errs.push('Entry needs a trigger price.');
+  const stop = num(p.stop && p.stop.trigger); const tgt = num(p.target && p.target.price);
+  if (!(stop > 0)) errs.push('Set a stop-loss trigger price.');
+  const ref = refPrice(p, ltp);
+  if (ref > 0 && stop > 0) {
+    if (p.side === 'BUY' && stop >= ref) errs.push('For a BUY, the stop-loss must be below the entry price.');
+    if (p.side === 'SELL' && stop <= ref) errs.push('For a SELL, the stop-loss must be above the entry price.');
+  }
+  if (ref > 0 && tgt > 0) {
+    if (p.side === 'BUY' && tgt <= ref) errs.push('For a BUY, the target must be above the entry price.');
+    if (p.side === 'SELL' && tgt >= ref) errs.push('For a SELL, the target must be below the entry price.');
+  }
+  if (p.mode === 'server') {
+    if (p.product === 'MIS') errs.push('Server-side (GTT) protection is not available for MIS – use local mode or CNC/NRML.');
+    if (!(tgt > 0)) errs.push('Server-side mode needs a target (GTT OCO has two legs).');
+    if (p.side === 'SELL' && ['NSE', 'BSE'].includes(p.exchange)) errs.push('Buy-side GTT OCO is only allowed in F&O – short equity plans must use local mode (MIS).');
+    if (ref > 50 && stop > 0 && Math.abs(ref - stop) / ref < 0.0025) errs.push('GTT triggers must be at least 0.25% away from the price.');
+    if (p.upfrontGtt) warns.push('Upfront GTT: if it triggers before your shares are in holdings (or without CDSL TPIN/DDPI), Zerodha will reject the exit.');
+  }
+  if (p.mode === 'local') warns.push('Local OCO needs Jiv running and online until the position is closed.');
+  if (e.type === 'MARKET' || e.type === 'SL-M' || (p.stop && p.stop.type === 'SL-M')) warns.push('MARKET/SL-M orders are sent with market protection; fill price is not guaranteed.');
+  if (p.product === 'MIS') warns.push('MIS positions are auto-squared-off by Zerodha from 15:12–15:25.');
+  return { errs, warns };
+}
+
+function entryParams(p, marketProtection = -1) {
+  const e = p.entry; const o = { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: p.side, quantity: num(p.qty), product: p.product, order_type: e.type, validity: 'DAY', tag: TAG };
+  if (e.type === 'LIMIT' || e.type === 'SL') o.price = num(e.price);
+  if (e.type === 'SL' || e.type === 'SL-M') o.trigger_price = num(e.trigger);
+  if (e.type === 'MARKET' || e.type === 'SL-M') o.market_protection = marketProtection;
+  return o;
+}
+const exitSide = (p) => (p.side === 'BUY' ? 'SELL' : 'BUY');
+const tick05 = (x) => Math.round(x * 20) / 20;
+function slParams(p, qty, marketProtection = -1) {
+  const s = p.stop; const o = { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: exitSide(p), quantity: qty, product: p.product, validity: 'DAY', tag: TAG, trigger_price: num(s.trigger) };
+  if (s.type === 'SL') { const buf = num(s.limitBufPct || 1) / 100; o.order_type = 'SL'; o.price = tick05(exitSide(p) === 'SELL' ? o.trigger_price * (1 - buf) : o.trigger_price * (1 + buf)); } else { o.order_type = 'SL-M'; o.market_protection = marketProtection; }
+  return o;
+}
+function targetParams(p, qty) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: exitSide(p), quantity: qty, product: p.product, order_type: 'LIMIT', price: num(p.target.price), validity: 'DAY', tag: TAG }; }
+function gttParams(p, qty, ltp) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, ltp: num(ltp) || refPrice(p), qty, product: p.product, side: p.side, target: num(p.target.price), stop: num(p.stop.trigger) }; }
+
+class Planner {
+  constructor({ now = () => Date.now(), marketProtection = -1 } = {}) { this.now = now; this.mp = marketProtection; this.plans = new Map(); this.byOrder = new Map(); this.seq = 0; }
+  log(p, msg) { p.log.push({ t: this.now(), msg }); if (p.log.length > 100) p.log.shift(); }
+  create(input, { ltp } = {}) {
+    const p = { stop: { type: 'SL-M' }, target: {}, entry: {}, ...JSON.parse(JSON.stringify(input)) };
+    p.qty = num(p.qty); p.id = p.id || `plan${++this.seq}_${this.now()}`;
+    const v = validatePlan(p, { ltp }); if (v.errs.length) throw new Error(v.errs.join(' '));
+    Object.assign(p, { state: 'draft', warns: v.warns, orders: {}, filledQty: 0, fillPrice: null, gttId: null, outcome: null, log: [], createdAt: this.now() });
+    p.prebuilt = { entry: entryParams(p, this.mp), sl: slParams(p, p.qty, this.mp), target: num(p.target.price) > 0 ? targetParams(p, p.qty) : null };
+    this.log(p, `created (${p.mode})`); this.plans.set(p.id, p); return p;
+  }
+  get(id) { return this.plans.get(id); }
+  list() { return [...this.plans.values()]; }
+  remove(id) { const p = this.plans.get(id); if (p && !FINAL.has(p.state) && p.state !== 'draft') throw new Error('Cancel the plan first.'); this.plans.delete(id); }
+  /** User confirmed. Returns actions. */
+  arm(id, { ltp } = {}) {
+    const p = this.plans.get(id); if (!p) throw new Error('No such plan'); if (p.state !== 'draft') throw new Error('Plan already ' + p.state);
+    if (p.mode === 'local') { p.state = 'armed'; this.log(p, 'armed – fires on the first qualifying tick after 09:15'); return []; }
+    const v = market.varietyNow(this.now(), p.exchange, { orderType: p.entry.type });
+    if (!v.variety) throw new Error(v.reason || 'Orders cannot be placed right now.');
+    p.state = 'entry_pending'; p.variety = v.variety; this.log(p, `sending entry as ${v.variety.toUpperCase()}${v.amo ? ' – ' + v.amo.note : ''}`);
+    const acts = [{ op: 'place', role: 'entry', variety: v.variety, order: p.prebuilt.entry, plan: p.id }];
+    if (p.upfrontGtt) acts.push({ op: 'gtt', role: 'oco', params: gttParams(p, p.qty, ltp), plan: p.id });
+    return acts;
+  }
+  /** Local plans: evaluate the trigger on each tick. */
+  onTick(tick) {
+    const out = [];
+    for (const p of this.plans.values()) {
+      if (p.mode !== 'local' || p.state !== 'armed' || p.instrument_token !== tick.instrument_token) continue;
+      const st = market.status(this.now(), p.exchange); if (st.session !== 'open') continue;
+      const w = p.when || { type: 'open' }; const px = tick.last_price;
+      const ok = w.type === 'open' || (w.type === 'ltp_above' && px >= num(w.level)) || (w.type === 'ltp_below' && px <= num(w.level));
+      if (!ok) continue;
+      p.state = 'entry_pending'; p.variety = 'regular'; p.firedTick = tick.recv_ts || this.now();
+      this.log(p, `trigger met at ₹${px} – sending entry`);
+      out.push({ op: 'place', role: 'entry', variety: 'regular', order: p.prebuilt.entry, plan: p.id, tick });
+    }
+    return out;
+  }
+  onPlaced(id, role, orderId) {
+    const p = this.plans.get(id); if (!p) return [];
+    if (role === 'oco') { p.gttId = orderId; this.log(p, `GTT OCO ${orderId} active`); if (p.state === 'protecting') p.state = 'protected'; return []; }
+    p.orders[role] = orderId; this.byOrder.set(String(orderId), { id, role });
+    if (role === 'entry' && p.state === 'entry_pending') { p.state = 'entry_open'; this.log(p, `entry order ${orderId} open`); }
+    if ((role === 'sl' || role === 'target') && p.state === 'protecting' && p.orders.sl && (p.orders.target || !p.prebuilt.target)) { p.state = 'protected'; this.log(p, 'stop-loss and target are live (local OCO)'); }
+    return [];
+  }
+  onPlaceFailed(id, role, reason) {
+    const p = this.plans.get(id); if (!p) return [];
+    this.log(p, `${role} failed: ${reason}`);
+    if (role === 'entry') { p.state = 'error'; p.error = reason; return p.gttId ? [{ op: 'deleteGtt', gttId: p.gttId, plan: id }] : []; }
+    p.state = 'unprotected'; p.error = reason;
+    return [{ op: 'alert', level: 'critical', text: `${p.tradingsymbol}: ${role === 'oco' ? 'GTT' : role} could not be placed (${reason}). Your position is NOT protected – act now.`, plan: id }];
+  }
+  /** Kite order update (WebSocket postback or polling): {order_id, status, filled_quantity, average_price, status_message} */
+  onOrderUpdate(u) {
+    const ref = this.byOrder.get(String(u.order_id)); if (!ref) return [];
+    const p = this.plans.get(ref.id); if (!p || FINAL.has(p.state)) return [];
+    const st = String(u.status || '').toUpperCase(); const filled = num(u.filled_quantity); const role = ref.role;
+    if (role === 'entry') {
+      if (p.state !== 'entry_open' && p.state !== 'entry_pending') return [];
+      if (st === 'COMPLETE' || ((st === 'CANCELLED' || st === 'REJECTED') && filled > 0)) return this.protect(p, filled || p.qty, num(u.average_price));
+      if (st === 'CANCELLED' || st === 'REJECTED') { p.state = st === 'REJECTED' ? 'rejected' : 'cancelled'; p.error = u.status_message; this.log(p, `entry ${st.toLowerCase()}${u.status_message ? ': ' + u.status_message : ''}`); return p.gttId ? [{ op: 'deleteGtt', gttId: p.gttId, plan: p.id }] : []; }
+      return [];
+    }
+    if (role === 'sl' || role === 'target') {
+      const other = role === 'sl' ? 'target' : 'sl';
+      if (st === 'COMPLETE') {
+        p.state = 'done'; p.outcome = role === 'sl' ? 'stop' : 'target'; p.exitPrice = num(u.average_price); this.log(p, `${role === 'sl' ? 'stop-loss' : 'target'} filled at ₹${p.exitPrice} – cancelling the other leg`);
+        return p.orders[other] ? [{ op: 'cancel', role: other, orderId: p.orders[other], plan: p.id }] : [];
+      }
+      if (st === 'REJECTED' || (st === 'CANCELLED' && !p.cancelling)) { p.state = 'unprotected'; return [{ op: 'alert', level: 'critical', text: `${p.tradingsymbol}: ${role} order ${st.toLowerCase()} (${u.status_message || ''}). Position may be unprotected.`, plan: p.id }]; }
+    }
+    return [];
+  }
+  protect(p, qty, price) {
+    p.filledQty = qty; p.fillPrice = price; p.state = 'protecting'; this.log(p, `entry filled ${qty} @ ₹${price}`);
+    if (p.mode === 'server') {
+      if (p.gttId) { p.state = 'protected'; return qty !== p.qty ? [{ op: 'alert', level: 'warn', text: `${p.tradingsymbol}: entry partly filled (${qty}/${p.qty}); upfront GTT is for ${p.qty}. Review it.`, plan: p.id }] : []; }
+      return [{ op: 'gtt', role: 'oco', params: gttParams(p, qty, price), plan: p.id }];
+    }
+    const sl = qty === p.qty ? p.prebuilt.sl : slParams(p, qty, this.mp);
+    const acts = [{ op: 'place', role: 'sl', variety: 'regular', order: sl, plan: p.id }];
+    if (p.prebuilt.target) acts.push({ op: 'place', role: 'target', variety: 'regular', order: qty === p.qty ? p.prebuilt.target : targetParams(p, qty), plan: p.id });
+    return acts;
+  }
+  /** Server mode: GTT reported triggered/deleted by polling. */
+  onGttStatus(id, status) { const p = this.plans.get(id); if (!p || p.state !== 'protected') return []; if (status === 'triggered') { p.state = 'done'; p.outcome = 'gtt'; this.log(p, 'GTT triggered'); } return []; }
+  /** User cancel or kill switch. Cancels unfilled entries; with exits=true also cancels protective legs/GTT. */
+  cancel(id, { exits = false } = {}) {
+    const p = this.plans.get(id); if (!p || FINAL.has(p.state)) return [];
+    const acts = [];
+    if (p.state === 'draft' || p.state === 'armed') { p.state = 'cancelled'; this.log(p, 'cancelled before sending'); return acts; }
+    if (p.state === 'entry_open' && p.orders.entry) { acts.push({ op: 'cancel', role: 'entry', orderId: p.orders.entry, plan: p.id }); p.cancelling = true; if (p.gttId) acts.push({ op: 'deleteGtt', gttId: p.gttId, plan: p.id }); this.log(p, 'cancelling entry'); }
+    if (exits && ['protected', 'protecting', 'unprotected'].includes(p.state)) {
+      p.cancelling = true; for (const r of ['sl', 'target']) if (p.orders[r]) acts.push({ op: 'cancel', role: r, orderId: p.orders[r], plan: p.id });
+      if (p.gttId) acts.push({ op: 'deleteGtt', gttId: p.gttId, plan: p.id }); p.state = 'cancelled'; this.log(p, 'exits cancelled by user – position is now unmanaged');
+    }
+    return acts;
+  }
+  /** Kill switch: stop armed plans and pending entries; keep protective exits so open positions stay protected. */
+  killAll() { let acts = []; for (const p of this.plans.values()) if (['draft', 'armed', 'entry_pending', 'entry_open'].includes(p.state)) acts = acts.concat(this.cancel(p.id)); return acts; }
+  toJSON() { return this.list(); }
+  load(arr) { for (const p of arr || []) { this.plans.set(p.id, p); for (const [role, oid] of Object.entries(p.orders || {})) this.byOrder.set(String(oid), { id: p.id, role }); } }
+}
+
+/** SNTP offset maths: t0 client send, t1 server receive, t2 server transmit, t3 client receive (ms). */
+function ntpOffset(t0, t1, t2, t3) { return { offset: ((t1 - t0) + (t2 - t3)) / 2, delay: (t3 - t0) - (t2 - t1) }; }
+
+module.exports = { Planner, validatePlan, entryParams, slParams, targetParams, gttParams, ntpOffset, TAG };

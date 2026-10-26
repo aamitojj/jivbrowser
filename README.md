@@ -1,4 +1,4 @@
-# Jiv Browser (v0.4.0)
+# Jiv Browser (v0.5.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,49 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.5.0: Trading (Zerodha Kite) and Stock Intelligence
+> **Ideas, not investment advice.** Trading involves risk of loss. Everything starts in **paper mode** (simulated orders, live-style demo data). Jiv is not a SEBI-registered adviser.
+
+Open it from **Jiv menu → Trading (Zerodha)**, or go to **Settings → Trading (Zerodha) → 📈 Open Trading window**. The window is sandboxed and has these tabs:
+
+| Tab | What it does |
+|---|---|
+| **Dashboard** | Watchlists with live ticks (Kite WebSocket, full mode), a candle chart (lightweight-charts) with EMA/VWAP/Supertrend/RSI/MACD, a **5-level market depth** panel (bid/ask imbalance, walls, spread), quick order ticket and **kill switch** |
+| **Intelligence & Setup** | News for a stock from NSE announcements, board meetings, corporate actions, bulk/block deals, BSE filings and Google News, plus optional Moneycontrol and ET RSS feeds. It deduplicates items, marks official sources and scores sentiment offline. **Event-risk** checks cover results today or tomorrow and ex-dates. The **Trade Setup generator** combines technicals, depth, pre-open, the post-close score and news into one idea (entry, ATR stop, 2 targets, risk-based qty, confidence, reasons). **One click** turns that idea into a rule, a pre-market plan or a GTT. |
+| **Rules** | Price-trigger rules with **depth AND/OR conditions** (e.g. "LTP ≥ 1500 AND bid/ask qty ratio ≥ 2 OR sell wall gone"). Each rule fires once on an edge, then places a bracket-style entry, stop and target |
+| **Pre-market Planner** | Lets you enter buy/sell orders with a stop-loss before the open. **Server mode** places an AMO and then a GTT OCO (stop + target) after the fill; it runs on Zerodha's side. **Local mode** sends on the first tick after 09:15:00 using NTP-corrected time. The fill is not guaranteed. |
+| **Pre-open** | NSE pre-open (9:00–9:08) gap and order-imbalance scanner, focused on **Nifty Smallcap 250 / Midcap 150** with liquidity, price-band and ASM/GSM filters |
+| **Post-close Ideas** | End-of-day scan (breakouts, volume, trend, RSI) for tomorrow's watchlist (small/midcap) |
+| **Proposals** | Trades **proposed by the AI agent** (`propose_trade`). Nothing is sent until you click Approve |
+| **Orders & P&L** | Orders, positions, holdings, latency (tick→send→ack), realised/unrealised P&L |
+| **Option chain** | Chain with OI, PCR, max pain, Black-Scholes IV and Greeks |
+| **Calculators & Backtest** | Zerodha charges/brokerage (all taxes), risk-based position size, a simple rule backtester |
+| **Journal / Alerts / Audit log** | Trade journal with stats, price/news alerts (desktop notifications), and an append-only audit log of every order action (secrets redacted) |
+| **Settings / About** | Kite keys, paper/live mode, risk limits, news sources, disclaimer |
+
+### Connecting Zerodha (Kite Connect)
+1. Create an app at <https://developers.kite.trade> (Kite Connect costs **₹500/month**). Set the **redirect URL** to `http://127.0.0.1:5010/kite/callback`.
+2. SEBI/exchange rules for API trading require a **static IP** to be registered for API order placement. Register the public IP of the PC running Jiv in the Kite developer console.
+3. In **Trading → Settings**, paste the API key and secret, then click **Login with Kite**. The access token expires every day at about 06:00 IST, so log in again each morning.
+
+### Safety (enforced in code)
+- The API key, secret and access token are **encrypted with safeStorage** (DPAPI on Windows). They are never logged, never shown to the renderer and **never sent to any AI**. All Kite calls are made from the **main process only**.
+- **Paper mode is the default**, and the app always restarts in paper mode. Switching to LIVE needs the toggle, the typed phrase `I UNDERSTAND LIVE TRADING` and a confirmation dialog. In live mode, each manual or AI-approved order, armed plan and GTT asks again. Armed plans and rules need re-confirmation after a restart.
+- A **risk guard** checks every order before it is sent. The checks are:
+  - max order value (₹25,000), max qty (100), max orders per day (20) and max daily loss (₹2,000), all editable
+  - optional allow-listed symbols
+  - market hours and duplicate-order protection
+  - SEBI's rate cap (<10 orders/s; Jiv allows 3/s)
+  - the kill switch
+- The **AI agent can only PROPOSE trades**. `place_order`, `modify_order` and `cancel_order` are blocked for the AI. The AI sees only headlines and public data (no credentials, no profile). Every proposal shows "proposed by AI" and needs your click.
+
+### Limitations
+- Not yet tested against a real Kite account. Logic is unit-tested with mocked transports, and the window is smoke-tested in paper mode.
+- The NSE and BSE website endpoints (pre-open, announcements, indices) are unofficial, rate-limited and may change or block. Jiv is polite (cookie warm-up, about one request per second per host) and falls back to cached data.
+- Local-mode plans and local OCO need Jiv to be running. Use server mode (AMO + GTT) if the PC may be off.
+- News can be delayed. Sentiment is a heuristic lexicon, so read the headlines yourself.
+- GTT supports CNC/NRML only, and triggers must be ≥0.25% from LTP. Buy-side (short) OCO is F&O only, so equity short plans are intraday/local.
 
 ## What's new in v0.4.0 — a full everyday browser
 See [CHANGELOG.md](CHANGELOG.md) and `research/Browser_Guide.docx` for details.

@@ -101,6 +101,7 @@ function createAgentHost(ctx) {
         case 'slot_watch': { if (args.action === 'stop') return { ok: true, status: ctx.slots.stop('Stopped by Jiv Agent.') }; if (args.action === 'start') return ctx.slots.start({ mode: 'passive' }); const s = ctx.slots.status(); return { ok: true, running: s.running, lastResult: s.lastResult, stoppedReason: s.stoppedReason, matches: s.matches }; }
         case 'checklist': { const r = ctx.checklistGet({ country: args.country }); return { ok: !r.error, country: r.country, items: (r.items || []).slice(0, 30).map((i) => ({ title: i.title || i.name || i.document, done: !!(i.done || i.ticked) })), error: r.error }; }
         case 'add_reminder': { const r = ctx.addReminder({ title: String(args.title || '').slice(0, 200), date: String(args.date || '') }); return { ok: true, id: r.id }; }
+        case 'propose_trade': { if (!ctx.trading) return { ok: false, error: 'Trading is not available.' }; let r; try { r = ctx.trading.propose(args, 'agent'); } catch (e) { return { ok: false, error: String(e.message || e) }; } return { ok: true, id: r.id, note: 'Queued for the user to review in Trading → Proposals. Nothing was ordered.' }; }
         default: return { ok: false, error: `Unknown tool ${tool}` };
       }
     },

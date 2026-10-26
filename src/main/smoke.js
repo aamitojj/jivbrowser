@@ -36,6 +36,10 @@ async function run(ctx) {
     s.providers = [{ id: 'mock1', presetId: 'mock', name: 'Mock', type: 'mock', baseUrl: '', model: 'mock' }];
     s.activeProviderId = 'mock1'; s.startupResearch = { asked: true, enabled: false }; ctx.store.saveSettings(s);
     step('encrypted store round-trip', JSON.stringify(ctx.store.getProfile()) === JSON.stringify(profile), { mode: ctx.store.encryptionMode });
+    if (process.env.AIB_SMOKE_ONLY === 'trading') {
+      await require('./smokeTrading').runTrading(ctx, { step, shot, outDir });
+      throw Object.assign(new Error('only'), { only: true });
+    }
     if (process.env.AIB_SMOKE_ONLY === 'brand') {
       await runBrand({ ...ctx, report }, { step, shot, outDir });
       throw Object.assign(new Error('only'), { only: true });

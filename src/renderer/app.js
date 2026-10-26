@@ -121,6 +121,7 @@ async function openAbout() {
     el('p', { class: 'note', text: 'The animated logo follows your system\'s "reduce motion" setting. Animated taskbar icon: Settings → Appearance (off by default).' })));
 }
 ROUTES.about = openAbout;
+ROUTES.trading = () => aib.invoke('trading:open').catch((e) => alert(String(e.message || e)));
 $('#brand').onclick = openAbout;
 aib.on('menu:about', openAbout);
 document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => { hideMenu(); ROUTES[b.dataset.m](); }; });
@@ -196,6 +197,7 @@ async function openSettings() {
   const [kbStats, tplCount] = await Promise.all([aib.invoke('kb:stats'), aib.invoke('templates:count')]);
   const tplNote = el('span', { class: 'note', text: `${tplCount} portal page(s) remembered` });
   openModal('Settings', el('div', {},
+    el('h3', { text: 'Trading (Zerodha)' }), el('div', { class: 'row' }, el('button', { text: '📈 Open Trading window', onclick: () => { closeModal(); ROUTES.trading(); } }), el('span', { class: 'note', text: 'Kite API key/secret, live mode and limits are in Trading → Settings. Paper mode by default.' })),
     el('h3', { text: 'AI providers' }), el('div', { class: 'row' }, el('button', { class: 'primary', text: '🔍 Detect AI on this PC', onclick: () => runDetect(detBox) }), el('button', { text: '+ Add provider', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(null)); } })),
     detBox, list, formBox,
     el('h3', { text: 'Privacy' }),

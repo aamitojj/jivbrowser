@@ -10,7 +10,7 @@ const INVOKE = new Set([
   'files:ingest', 'files:pick', 'files:list', 'files:remove', 'import:propose', 'profile:merge', 'interview:next', 'interview:answer',
   'update:status', 'update:check', 'update:download', 'update:install', 'update:verifyFile', 'update:installFile',
   'checklist:get', 'checklist:tick', 'reminders:list', 'reminders:add', 'reminders:remove', 'reminders:toggle', 'alerts:get',
-  'templates:count', 'templates:clear', 'app:info',
+  'templates:count', 'templates:clear', 'app:info', 'trading:open',
   'mascot:set', 'mascot:reset', 'usca:info', 'usca:checkTick', 'usca:ticks',
   'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status',
   'capture:page', 'capture:record', 'capture:new', 'capture:arm', 'capture:analyze', 'capture:export', 'capture:pickFolder', 'capture:import', 'capture:refillPlan',

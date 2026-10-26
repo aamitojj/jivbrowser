@@ -28,6 +28,7 @@ const slotsLib = require('../shared/slots');
 const { createSlotMonitor } = require('./slotMonitor');
 const { createCapture } = require('./captureMain');
 const { createAgentHost } = require('./agentHost');
+const { createTrading } = require('./trading/host');
 const { createLock } = require('./lock');
 const { createUploader } = require('./upload');
 const widgets = require('../shared/widgets');
@@ -73,7 +74,7 @@ const tabs = new Map(); let activeTabId = null; let nextTabId = 1;
 let viewport = { x: 0, y: 90, width: 1200, height: 500 };
 let overlay = false;
 let lastPage = null; // last extracted page for the active tab
-let slotMon; let cap; let agentHost; let lock; let uploader; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
+let slotMon; let cap; let agentHost; let trading = null; let lock; let uploader; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
 const ds160 = { timer: null, lastNav: 0, warned: false };
 let data = null; let bsCache = null; let policy = null; let downloads = null; let passwords = null; let popup = null; let reader = null; let A = null;
 const groups = new Map(); let nextGroupId = 1;
@@ -1041,6 +1042,7 @@ function registerIpc() {
   handle('upload:prepare', (fid) => uploader.prepare(String(fid)));
   handle('upload:pick', (o) => uploader.pick({ fid: String(o && o.fid), docId: o && o.docId ? String(o.docId) : undefined }));
   // Jiv Agent
+  handle('trading:open', () => { trading.open(); return true; });
   handle('agent:start', (o) => agentHost.start(o));
   handle('agent:stop', () => agentHost.stop());
   handle('agent:pause', () => agentHost.pause());
@@ -1297,7 +1299,9 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
-  agentHost = createAgentHost({ store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
+  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session }, providers, activeProvider, userData: app.getPath('userData'), SMOKE, preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
+  global.__trading = trading;
+  agentHost = createAgentHost({ trading, store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
     addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },
     activeProvider, SMOKE, searchUrls: (q) => searchLib.agentSearchUrls(bset().search, q), onState: (st) => setMascot({ state: st.state, note: st.note }), autoApprove: SMOKE ? (kind, p) => (global.__smokeApprove ? global.__smokeApprove(kind, p) : true) : null });
   registerIpc();
@@ -1314,7 +1318,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
-app.on('before-quit', () => { saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
+app.on('before-quit', () => { try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
 app.on('will-quit', () => { files.clear(); files.shutdown(); });
 process.on('exit', () => { if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {
