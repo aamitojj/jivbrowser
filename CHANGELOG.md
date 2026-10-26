@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — 2026-10-26
+### Fixed
+- Jiv Trade was hard to find. It is now:
+  - the first item in the ▾ Jiv tools menu, as "📈 Jiv Trade (Zerodha)";
+  - a 📈 Jiv Trade tile on the new-tab page;
+  - an item in the main ⋮ menu;
+  - opened with the shortcut **Ctrl+Shift+Y**.
+
 ## 0.7.0 — 2026-10-26
 **Daily Goal mode** in Jiv Trade (🎯 Daily Goal tab, also reachable from Ask Jiv). You set a daily ₹ target and a max loss. Jiv builds a plan of at most N setups, you approve it with **one real click**, and Jiv runs only that plan. PAPER is the default. A target is a discipline tool, not a promise. This is not investment advice.
 

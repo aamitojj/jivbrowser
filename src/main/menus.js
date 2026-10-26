@@ -63,6 +63,7 @@ function appShortcuts(A) {
       { label: 'History', accelerator: 'CmdOrCtrl+H', click: () => A.openPage('history') },
       { label: 'Downloads', accelerator: 'CmdOrCtrl+J', click: () => A.openPage('downloads') },
       { label: 'Clear browsing data…', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => A.openPage('settings', '#clear') },
+      { label: 'Jiv Trade (Zerodha)', accelerator: 'CmdOrCtrl+Shift+Y', click: () => A.jiv('trading') },
       { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => A.openPage('settings') },
     ] },
     { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }] },
@@ -93,6 +94,7 @@ function appMenu(A, st) {
     { label: 'Cast, save and share', submenu: [{ label: 'Save page as…', accelerator: 'Ctrl+S', click: A.savePage }, { label: 'Copy link', click: A.copyLink }] },
     { label: 'More tools', submenu: [{ label: 'Search tabs', accelerator: 'Ctrl+Shift+A', click: A.tabSearch }, { label: 'View page source', accelerator: 'Ctrl+U', click: A.viewSource }, { label: 'Developer tools', accelerator: 'F12', click: A.devtools }, { label: 'Hard reload', accelerator: 'Ctrl+Shift+R', click: A.hardReload }] },
     { type: 'separator' },
+    { label: '📈 Jiv Trade (Zerodha)', click: () => A.jiv('trading') },
     { label: 'Jiv AI', submenu: [
       { label: 'Fill this form', click: () => A.jiv('fill') }, { label: 'Ask Jiv (chat)', click: () => A.jiv('chat') }, { label: 'Jiv Agent', click: () => A.jiv('agent') },
       { label: 'My profile', click: () => A.jiv('profile') }, { label: 'Documents checklist', click: () => A.jiv('checklist') }, { label: 'US & Canada visas', click: () => A.jiv('usca') },
