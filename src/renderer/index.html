@@ -60,6 +60,7 @@
         <button data-m="updates">Updates</button>
         <button data-m="security">Security &amp; lock</button>
         <button data-m="audit">Agent audit log</button>
+        <button data-m="connectAI">&#129302; Connect AI (API key or local)</button>
         <button data-m="settings">Settings</button>
         <button data-m="about">About Jiv Browser</button>
       </div>
@@ -98,7 +99,8 @@
 <section id="dock">
   <div id="dock-head">
     <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">&#129302; Agent</button></div>
-    <span id="ai-status" class="pill-s">AI: none</span>
+    <span id="ai-status" class="pill-s" role="button" tabindex="0" title="Connect or switch AI">AI: none</span>
+    <button id="btn-connect-ai" class="primary sm" hidden title="Connect an AI (API key or free local AI)">&#129302; Connect AI</button>
     <select id="provider-select" title="Active AI"></select>
     <span id="page-info"></span>
     <span class="spacer"></span>

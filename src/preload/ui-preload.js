@@ -12,6 +12,7 @@ const INVOKE = new Set([
   'checklist:get', 'checklist:tick', 'reminders:list', 'reminders:add', 'reminders:remove', 'reminders:toggle', 'alerts:get',
   'templates:count', 'templates:clear', 'app:info', 'trading:open',
   // v0.7.1 Connect Zerodha card (secrets go renderer → main only; replies are masked status) – must match shared/trading/kiteChannels.js
+  'providers:testPlain', 'ai:tiles', 'ai:localInfo', 'ai:pull', 'ai:pullCancel', // v0.7.2 Connect AI
   'trading:kiteStatus', 'trading:kiteSaveKeys', 'trading:kiteLogin', 'trading:kiteTest', 'trading:kiteLogout', 'trading:kiteClearKeys', 'trading:kitePublicIp',
   'mascot:set', 'mascot:reset', 'usca:info', 'usca:checkTick', 'usca:ticks',
   'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status',
@@ -25,7 +26,7 @@ const INVOKE = new Set([
 const EVENTS = new Set(['tabs:update', 'page:loaded', 'notice', 'startup', 'detect:done', 'research:progress', 'research:done', 'update:status', 'alerts',
   'slots:status', 'slots:found', 'slots:attention', 'capture:auto', 'ds160:status', 'agent:update', 'agent:approve', 'agent:ask', 'agent:open', 'audit:changed', 'lock:status', 'files:progress', 'upload:status', 'menu:about',
   'groups:update', 'infobar', 'infobar:close', 'find:open', 'find:result', 'find:close', 'zoom:changed', 'omnibox:focus', 'tabsearch:open', 'bookmark:star', 'bookmarks:changed',
-  'popup:action', 'popup:closed', 'downloads:changed', 'downloads:started', 'theme', 'browser:settings', 'fullscreen', 'menu:route', 'group:rename']);
+  'popup:action', 'popup:closed', 'downloads:changed', 'downloads:started', 'theme', 'browser:settings', 'fullscreen', 'menu:route', 'group:rename', 'ai:pullProgress']);
 
 contextBridge.exposeInMainWorld('aib', {
   invoke: (ch, ...args) => (INVOKE.has(ch) ? ipcRenderer.invoke(ch, ...args) : Promise.reject(new Error('blocked channel ' + ch))),

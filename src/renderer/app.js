@@ -121,6 +121,9 @@ async function openAbout() {
     el('p', { class: 'note', text: 'The animated logo follows your system\'s "reduce motion" setting. Animated taskbar icon: Settings → Appearance (off by default).' })));
 }
 ROUTES.about = openAbout;
+if ($('#btn-connect-ai')) $('#btn-connect-ai').onclick = () => ROUTES.connectAI();
+$('#ai-status').onclick = () => ROUTES.connectAI();
+ROUTES.connectAI = async (arg) => { await openSettings(); const c = document.getElementById('connect-ai'); if (c) { document.getElementById('connect-ai-h').scrollIntoView({ block: 'start' }); if (arg && c.openTile) c.openTile(arg); } };
 ROUTES.trading = () => aib.invoke('trading:open').catch((e) => alert(String(e.message || e)));
 $('#brand').onclick = openAbout;
 if ($('#btn-trade')) $('#btn-trade').onclick = () => ROUTES.trading();
@@ -137,12 +140,13 @@ async function refreshProviders() {
   const act = activeProv();
   $('#ai-status').textContent = act ? `AI: ${isLocal(act) ? 'local' : 'cloud'}` : 'AI: none';
   $('#ai-status').classList.toggle('on', !!act);
+  if ($('#btn-connect-ai')) $('#btn-connect-ai').hidden = !!act;
 }
 function activeProv() { return state.settings && state.settings.providers.find((p) => p.id === state.settings.activeProviderId); }
 function isLocal(p) { return p.type === 'mock' || /^https?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(p.baseUrl || ''); }
 $('#provider-select').onchange = async (e) => { await aib.invoke('providers:setActive', e.target.value || null); refreshProviders(); };
 
-function providerForm(existing, prefill) {
+function providerForm(existing, prefill, opts = {}) {
   const p = { ...(prefill || {}), ...(existing || {}) };
   const presetSel = el('select', {}, state.presets.map((x) => el('option', { value: x.id, selected: x.id === (p.presetId || 'ollama'), text: x.name })));
   const name = el('input', { value: p.name || '' }); const baseUrl = el('input', { value: p.baseUrl || '', class: 'grow' });
@@ -153,6 +157,9 @@ function providerForm(existing, prefill) {
   const apiVersion = el('input', { value: p.apiVersion || '', placeholder: 'Azure api-version' });
   const jsonMode = el('input', { type: 'checkbox', checked: !!p.jsonMode });
   const status = el('span', { class: 'note' });
+  const result = el('div', { class: 'ai-result', hidden: true });
+  const keyLink = el('a', { href: '#', class: 'keylink', text: 'Get API key ↗', onclick: (e) => { e.preventDefault(); const pr = state.presets.find((x) => x.id === presetSel.value); if (pr && pr.keyUrl) { closeModal(); navigate(pr.keyUrl); } } });
+  const modelSel = el('select', { class: 'model-pick', hidden: true, onchange: () => { model.value = modelSel.value; } });
   const azureRow = el('div', { class: 'row' }, 'Deployment', deployment, 'API version', apiVersion);
   const applyPreset = (force) => {
     const pr = state.presets.find((x) => x.id === presetSel.value); if (!pr) return;
@@ -160,22 +167,41 @@ function providerForm(existing, prefill) {
     if (force) { jsonMode.checked = !!pr.jsonMode; apiVersion.value = pr.apiVersion || ''; }
     azureRow.style.display = pr.type === 'azure' ? '' : 'none';
     key.disabled = pr.type === 'mock';
+    keyLink.hidden = !pr.keyUrl; keyLink.title = pr.keyUrl || '';
   };
   presetSel.onchange = () => applyPreset(true); applyPreset(!existing && !prefill);
   const collect = () => { const pr = state.presets.find((x) => x.id === presetSel.value); return { id: p.id, presetId: pr.id, type: pr.type, name: name.value, baseUrl: baseUrl.value, model: model.value, deployment: deployment.value, apiVersion: apiVersion.value, jsonMode: jsonMode.checked }; };
   const loadBtn = el('button', { text: 'Load models', onclick: async () => {
     status.textContent = 'Loading models…';
-    try { const ms = await aib.invoke('providers:listModels', { provider: collect(), apiKey: key.value || '__keep__' }); dl.textContent = ''; ms.forEach((m) => dl.append(el('option', { value: m }))); if (!model.value && ms[0]) model.value = ms[0]; status.textContent = `${ms.length} models found`; } catch (e) { status.textContent = 'Failed: ' + cleanErr(e); }
+    try { const ms = await aib.invoke('providers:listModels', { provider: collect(), apiKey: key.value || '__keep__' }); dl.textContent = ''; ms.forEach((m) => dl.append(el('option', { value: m }))); if (!model.value && ms[0]) model.value = ms[0];
+      modelSel.textContent = ''; ms.forEach((m) => modelSel.append(el('option', { value: m, selected: m === model.value, text: m }))); modelSel.hidden = !ms.length;
+      status.textContent = ms.length ? `${ms.length} models found: pick one` : 'No models listed: type the model id'; } catch (e) { status.textContent = 'Could not load models: ' + cleanErr(e); }
   } });
-  const save = el('button', { class: 'primary', text: 'Save provider', onclick: async () => {
-    try { await aib.invoke('providers:save', { provider: collect(), apiKey: key.value ? key.value : '__keep__' }); await refreshProviders(); openSettings(); } catch (e) { status.textContent = 'Error: ' + cleanErr(e); }
+  // wizard: pasting a key loads the models automatically
+  let keyT = null;
+  key.addEventListener('input', () => { clearTimeout(keyT); if (key.value.trim().length >= 8) keyT = setTimeout(() => loadBtn.click(), 400); });
+  const save = el('button', { class: 'primary', text: opts.wizard ? 'Save & test' : 'Save provider', onclick: async () => {
+    try {
+      const saved = await aib.invoke('providers:save', { provider: collect(), apiKey: key.value ? key.value.trim() : '__keep__' });
+      key.value = ''; key.placeholder = '•••••• saved (leave blank to keep)';
+      if (!opts.wizard) { await refreshProviders(); openSettings(); return; }
+      await aib.invoke('providers:setActive', saved.id); await refreshProviders();
+      result.hidden = false; result.className = 'ai-result note'; result.textContent = 'Saved 🔒. Testing the connection…';
+      const r = await aib.invoke('providers:testPlain', saved.id);
+      result.className = 'ai-result ' + (r.ok ? 'okbox' : 'badbox'); result.textContent = r.ok ? r.message + ' It is now the AI Jiv uses.' : r.message;
+      if (opts.onSaved) opts.onSaved(saved, r);
+    } catch (e) { status.textContent = 'Error: ' + cleanErr(e); }
   } });
-  return el('div', { class: 'card' },
+  const form = el('div', { class: 'card' },
     el('div', { class: 'row' }, 'Type', presetSel, 'Name', name),
     el('div', { class: 'row', style: 'margin-top:6px' }, 'Base URL', baseUrl),
-    el('div', { class: 'row', style: 'margin-top:6px' }, 'Model', model, dl, loadBtn, 'API key', key),
+    el('div', { class: 'row', style: 'margin-top:6px' }, 'API key', key, keyLink),
+    el('div', { class: 'row', style: 'margin-top:6px' }, 'Model', model, dl, modelSel, loadBtn),
     azureRow,
-    el('div', { class: 'row', style: 'margin-top:6px' }, el('label', {}, jsonMode, ' Ask for JSON output (if the API supports it)'), el('span', { class: 'grow' }), status, save));
+    el('div', { class: 'row', style: 'margin-top:6px' }, el('label', {}, jsonMode, ' Ask for JSON output (if the API supports it)'), el('span', { class: 'grow' }), status, save),
+    result);
+  if (opts.wizard) { form.classList.add('ai-wizard'); const pr = state.presets.find((x) => x.id === presetSel.value); if (pr && pr.local) setTimeout(() => loadBtn.click(), 50); }
+  return form;
 }
 
 // ---------- v0.7.1 Zerodha (Kite Connect) card: keys go renderer → main only; main replies with a masked status ----------
@@ -221,6 +247,83 @@ async function kiteCard() {
 }
 
 const check = (val, onchange) => el('input', { type: 'checkbox', checked: !!val, onchange: (e) => onchange(e.target.checked) });
+// ---------- v0.7.2 "Connect AI" card (top of Settings): one-click tiles → prefilled form → auto models → Save & test ----------
+// Keys go renderer → main once (providers:save) and are stored encrypted; settings:get only ever returns hasKey.
+function aiChips(p, active) {
+  const local = isLocal(p);
+  return [el('span', { class: 'aichip ' + (local ? 'aichip-local' : 'aichip-cloud'), text: local ? '🖥 on this PC' : '☁ cloud' }),
+    p.model ? el('span', { class: 'aichip', text: p.model }) : el('span', { class: 'aichip aichip-warn', text: 'no model' }),
+    !local && p.type !== 'mock' ? el('span', { class: 'aichip ' + (p.hasKey ? 'aichip-ok' : 'aichip-warn'), text: p.hasKey ? '🔒 key saved' : 'no key' }) : null,
+    active ? el('span', { class: 'aichip aichip-ok', text: '✓ in use' }) : null];
+}
+async function connectAiCard() {
+  const tiles = await aib.invoke('ai:tiles');
+  const wrap = el('div', { class: 'card connect-ai', id: 'connect-ai' });
+  const saved = el('div', { id: 'ai-saved' }); const formBox = el('div', { id: 'ai-form' }); const localBox = el('div', { id: 'ai-local' });
+  const drawSaved = () => {
+    const s = state.settings; saved.textContent = '';
+    if (!s.providers.length) { saved.append(el('p', { class: 'note', text: 'No AI connected yet. Pick one below: paste its API key, or install a free AI that runs on this PC.' })); return; }
+    for (const p of s.providers) {
+      const res = el('span', { class: 'note ai-test-res' }); const act = p.id === s.activeProviderId;
+      saved.append(el('div', { class: 'row ai-saved-row' + (act ? ' active' : '') },
+        el('label', { class: 'use-ai' }, el('input', { type: 'radio', name: 'use-ai', checked: act, onchange: async () => { await aib.invoke('providers:setActive', p.id); await refreshProviders(); drawSaved(); } }), ' Use this AI'),
+        el('b', { text: p.name }), aiChips(p, act), el('span', { class: 'grow' }), res,
+        el('button', { text: 'Test', onclick: async () => { res.textContent = 'Testing…'; res.className = 'note ai-test-res'; const r = await aib.invoke('providers:testPlain', p.id).catch((e) => ({ ok: false, message: cleanErr(e) })); res.textContent = r.message; res.className = 'ai-test-res ' + (r.ok ? 'ok' : 'bad'); } })));
+    }
+  };
+  const openTile = (t) => {
+    wrap.querySelectorAll('.ai-tile').forEach((b) => b.classList.toggle('sel', b.dataset.id === t.id));
+    formBox.textContent = '';
+    if (t.id === 'ollama') { formBox.append(el('p', { class: 'note', text: 'Ollama runs AI models on this PC for free (nothing leaves your computer). Use "Recommend & install local AI" below to pick a model that fits this PC, or connect an Ollama that already has models:' })); }
+    const existing = state.settings.providers.find((p) => p.presetId === t.presetId && t.presetId !== 'custom');
+    formBox.append(providerForm(existing || null, existing ? null : { presetId: t.presetId }, { wizard: true, onSaved: () => drawSaved() }));
+    const k = formBox.querySelector('input[type=password]'); if (k && !k.disabled) k.focus();
+  };
+  wrap.append(el('div', { class: 'row' }, el('b', { text: '🤖 Connect an AI' }), el('span', { class: 'note grow', text: 'Pick a provider → paste your API key → choose a model → Save & test. Keys are encrypted on this PC (Windows DPAPI) and never shown again.' })),
+    saved,
+    el('div', { class: 'ai-tiles' }, tiles.map((t) => el('button', { class: 'ai-tile' + (t.local ? ' local' : ''), 'data-id': t.id, title: t.keyUrl ? `Key page: ${t.keyUrl}` : t.blurb, onclick: () => openTile(t) },
+      el('span', { class: 'ai-ico', text: t.icon }), el('span', { class: 'ai-name', text: t.label }), el('span', { class: 'ai-blurb', text: t.blurb })))),
+    formBox,
+    el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { id: 'ai-recommend-btn', class: 'primary', text: '💡 Recommend & install local AI', onclick: () => localAiPanel(localBox, drawSaved) }), el('span', { class: 'note', text: 'Checks this PC\'s memory and graphics card and suggests a free model for Ollama.' })),
+    localBox);
+  drawSaved();
+  wrap.openTile = (id) => { const t = tiles.find((x) => x.id === id); if (t) openTile(t); };
+  return wrap;
+}
+let pullListener = null;
+aib.on('ai:pullProgress', (p) => { if (pullListener) pullListener(p); });
+async function localAiPanel(box, onDone) {
+  box.textContent = ''; box.append(el('p', { class: 'note', text: 'Checking memory, graphics card and Ollama…' }));
+  let info; try { info = await aib.invoke('ai:localInfo'); } catch (e) { box.textContent = 'Could not check this PC: ' + cleanErr(e); return; }
+  const { hardware: hw, recommendation: r, ollama } = info;
+  const gpuTxt = hw.gpus.length ? hw.gpus.map((g) => `${g.name}${g.vramGB ? ` (${g.vramGB} GB)` : ''}${g.dedicated ? '' : ' · integrated'}`).join(', ') : 'none detected';
+  const bar = el('div', { class: 'pbar' }, el('div', { class: 'pfill', style: 'width:0%' })); const ptxt = el('span', { class: 'note', id: 'ai-pull-txt' });
+  const prog = el('div', { class: 'pull', hidden: true }, bar, ptxt);
+  const msg = el('div', { class: 'ai-result', hidden: true });
+  const pick = el('select', { id: 'ai-model-pick' }, [r.model, r.alt].filter(Boolean).map((m, i) => el('option', { value: m, text: `${m}${i === 0 ? ' (recommended)' : ' (lighter / alternative)'}` })));
+  const have = (m) => ollama.models.some((x) => x === m || x === m + ':latest');
+  const installBtn = el('button', { class: 'primary', id: 'ai-install-btn', text: '⬇ Install & use', onclick: async () => {
+    const m = pick.value; installBtn.disabled = true; cancel.hidden = false; prog.hidden = false; msg.hidden = true;
+    pullListener = (p) => { if (p.model !== m) return; if (p.pct != null) bar.firstChild.style.width = p.pct + '%'; ptxt.textContent = p.error ? p.error : `${p.status}${p.pct != null ? ` · ${p.pct}%` : ''}`; };
+    const res = await aib.invoke('ai:pull', m).catch((e) => ({ ok: false, message: cleanErr(e) }));
+    pullListener = null; installBtn.disabled = false; cancel.hidden = true;
+    msg.hidden = false; msg.className = 'ai-result ' + (res.ok ? 'okbox' : 'badbox');
+    msg.textContent = res.ok ? `✓ ${m} is installed and is now the AI Jiv uses (runs on this PC, free, private).` : res.message;
+    if (res.ok) { bar.firstChild.style.width = '100%'; await refreshProviders(); if (onDone) onDone(); }
+  } });
+  const cancel = el('button', { text: 'Cancel', hidden: true, onclick: () => aib.invoke('ai:pullCancel') });
+  box.textContent = '';
+  box.append(el('div', { class: 'card ai-local', id: 'ai-local-card' },
+    el('div', { class: 'row' }, el('b', { text: '💡 Local AI for this PC' })),
+    el('div', { class: 'hw' }, el('span', { class: 'aichip', text: `RAM ${hw.ramGB} GB` }), el('span', { class: 'aichip', text: `GPU: ${gpuTxt}` }), hw.cpu ? el('span', { class: 'aichip', text: hw.cpu }) : null),
+    el('p', { id: 'ai-rec' }, el('b', { text: `Recommended: ${r.label} (${r.model}, ~${r.sizeGB} GB download)` }), el('br'), el('span', { class: 'note', text: r.reason })),
+    ollama.running
+      ? el('div', { class: 'row' }, el('span', { class: 'ok', text: `Ollama ${ollama.version || ''} is running ✓` }), pick, have(pick.value) ? el('span', { class: 'note', text: 'already downloaded' }) : null, installBtn, cancel)
+      : el('div', { class: 'row' }, el('span', { class: 'bad', text: ollama.installed ? 'Ollama is installed but not running. Start it from the Start menu, then click Recommend again.' : 'Ollama is not installed.' }),
+        el('a', { href: '#', id: 'ollama-dl', text: 'Download Ollama for Windows ↗', onclick: (e) => { e.preventDefault(); closeModal(); navigate(info.downloadUrl); } }),
+        el('span', { class: 'note', text: 'After installing, come back here and click Install & use.' })),
+    prog, msg));
+}
 async function openSettings() {
   await refreshProviders();
   const s = state.settings;
@@ -240,8 +343,9 @@ async function openSettings() {
   const [kbStats, tplCount] = await Promise.all([aib.invoke('kb:stats'), aib.invoke('templates:count')]);
   const tplNote = el('span', { class: 'note', text: `${tplCount} portal page(s) remembered` });
   openModal('Settings', el('div', {},
+    el('h3', { id: 'connect-ai-h', text: '🤖 Connect AI' }), await connectAiCard(),
     el('h3', { id: 'kite-h', text: 'Zerodha (Kite Connect)' }), await kiteCard(),
-    el('h3', { text: 'AI providers' }), el('div', { class: 'row' }, el('button', { class: 'primary', text: '🔍 Detect AI on this PC', onclick: () => runDetect(detBox) }), el('button', { text: '+ Add provider', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(null)); } })),
+    el('h3', { text: 'AI providers (advanced)' }), el('div', { class: 'row' }, el('button', { class: 'primary', text: '🔍 Detect AI on this PC', onclick: () => runDetect(detBox) }), el('button', { text: '+ Add provider', onclick: () => { formBox.textContent = ''; formBox.append(providerForm(null)); } })),
     detBox, list, formBox,
     el('h3', { text: 'Privacy' }),
     el('label', {}, check(s.shareProfileWithCloud, (v) => save({ shareProfileWithCloud: v })), ' Send my profile values (passport no., DOB, phone…) to CLOUD AI providers. Off = the AI only sees field labels and chooses profile keys; the app inserts the real values locally. Local AIs always get values. Attached files are only sent to a cloud AI after you allow it each time.'),
@@ -809,7 +913,7 @@ aib.on('startup', (s) => {
       el('button', { class: 'primary', text: 'Yes, check on launch', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: true, guides: [] } }); runResearch(); } }),
       el('button', { text: 'No thanks', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: false, guides: [] } }); } })] });
   }
-  if (!s.hasProvider) addMsg('assistant', 'No AI is connected yet. I am scanning this PC for local AI. You can also add an API key in Settings.', { expand: false, actions: [el('button', { text: '⚙ Open Settings', onclick: openSettings })] });
+  if (!s.hasProvider) addMsg('assistant', 'No AI is connected yet. I am scanning this PC for local AI. Connect one in a minute: paste an API key (ChatGPT, Claude, Gemini, Grok…) or install a free AI that runs on this PC.', { expand: false, actions: [el('button', { class: 'primary', id: 'chat-connect-ai', text: '🤖 Connect AI', onclick: () => ROUTES.connectAI() }), el('button', { text: '⚙ Open Settings', onclick: openSettings })] });
 });
 
 (async () => {

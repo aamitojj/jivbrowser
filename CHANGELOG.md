@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.2 — 2026-10-26
+### Added
+- **🤖 Connect AI**, now the first card in **Settings** (above Zerodha).
+  - One-click tiles for **OpenAI, Anthropic, Google Gemini, xAI, DeepSeek, Groq, OpenRouter, Mistral, Custom (OpenAI-compatible)** and the local **Ollama / LM Studio**.
+  - Each tile opens a prefilled form with a **Get API key ↗** link to the provider's official key page.
+  - Paste the key and the models load by themselves. Pick one and click **Save & test**: Jiv saves it, makes it the active AI and tests it, then shows a plain-language result (for example "the key was rejected", or "you are out of credits").
+  - Saved AIs are listed with a **Use this AI** switch, chips (local/cloud, key saved 🔒, model) and a **Test** button.
+  - The older detailed list is kept below as **AI providers (advanced)**.
+- **💡 Recommend & install local AI.**
+  - Jiv checks this PC's memory and graphics card (Windows `Win32_VideoController`, plus `nvidia-smi` when there is one) and suggests a free model that will run well:
+    - about 8 GB RAM → `qwen3.5:4b`;
+    - 16 GB without a separate graphics card → `gemma4:e4b`;
+    - 16 GB with a graphics card that has 8 GB or more memory → `gemma4:12b` (lighter choice: `qwen3.5:9b`);
+    - 32 GB or more → `qwen3.8:27b`.
+  - **Install & use** downloads the model through Ollama with a progress bar (you can cancel), then adds it and makes it the active AI.
+  - If Ollama isn't installed or running, you get a link to ollama.com/download.
+- **Jiv Trade:** a **🤖 AI** pill next to the Zerodha pill. It shows the active AI, or **🤖 Connect AI** when there is none. Clicking it opens Connect AI in the main window.
+- **Main window:**
+  - the AI status in the chat panel can be clicked;
+  - a **🤖 Connect AI** button appears there while no AI is connected;
+  - "No AI connected" messages now have a **Connect AI** button;
+  - **▾ → 🤖 Connect AI** is in the Jiv menu.
+
+### Fixed
+- The local-AI hint in the setup check no longer suggests an outdated model.
+- If the new pill makes the Jiv Trade header too wide, more tabs move into **More ▾**, at any window width.
+
+### Security
+- AI keys are stored encrypted with safeStorage (Windows DPAPI), are never logged or sent to any AI, and are never returned to a window: only "key saved 🔒" is shown.
+- The new `ai:*` and `providers:testPlain` channels are checked against the sender and listed in the preload allowlist.
+- Jiv Trade's `aiStatus` returns only the name, model and local/cloud flag.
+- Nothing changed in paper mode, live mode, order confirmation, the audit log or rate limits. The AI can still only propose trades.
+
+### Tests
+- 255 unit tests, up from 247. New ones cover the recommendation tiers, GPU parsing, the Ollama pull stream, key-page links, plain-language errors, the IPC allowlist and key encryption.
+- Smoke: the Connect AI card order, tiles and key links, local recommend + install, and the Jiv Trade AI pill. Screenshots 38–39.
+
 ## 0.7.1 — 2026-10-26
 ### Fixed
 - Jiv Trade was hard to find. It now has a **📈 Trade** button in the top toolbar and **📈 Open Jiv Trade** in the right-click menu on any page. It is also the first item in the ▾ Jiv tools menu, and **Ctrl+Shift+Y** opens it.

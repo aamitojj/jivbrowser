@@ -16,10 +16,11 @@
   // if the header is still too wide (long active Pro label, Connect Zerodha pill, 125% scaling) fold these too, in this order
   const FOLD2 = ['planner', 'holdings', 'depth', 'positions'];
   function renderTabs() {
-    const base = window.innerWidth < 1600 ? FOLD : [];
-    for (let n = 0; n <= FOLD2.length; n++) {
-      const fold = [...base, ...FOLD2.slice(0, base.length ? n : 0)]; renderTabsWith(fold); J.foldedTabs = fold.slice();
-      const t = $('#tabs'); if (!base.length || !t.clientWidth || t.scrollWidth <= t.clientWidth + 1) break;
+    // wide windows start with nothing folded but still fold (same order) if the pills make the header overflow
+    const ORDER = [...FOLD, ...FOLD2];
+    for (let n = window.innerWidth < 1600 ? FOLD.length : 0; n <= ORDER.length; n++) {
+      const fold = ORDER.slice(0, n); renderTabsWith(fold); J.foldedTabs = fold.slice();
+      const t = $('#tabs'); if (!t.clientWidth || t.scrollWidth <= t.clientWidth + 1) break;
     }
   }
   function renderTabsWith(fold) {
@@ -57,6 +58,19 @@
   }
   async function loadCues() { cuesCache = await safe(T.invoke('cues')); renderCues(); }
   $('#kiteBtn').addEventListener('click', () => J.openConnect());
+  // v0.7.2 '🤖 AI' pill: active AI name or 'Connect AI'; click opens the Connect AI card in the main window
+  async function refreshAi() {
+    const a = await T.invoke('aiStatus').catch(() => null); const b = $('#aiBtn'); if (!b || !a) return;
+    const t = a.connected ? `🤖 AI: ${a.name.length > 14 ? a.name.slice(0, 13) + '…' : a.name}` : '🤖 Connect AI';
+    if (b.textContent !== t) { b.textContent = t; renderTabs(); } b.className = 'pill ' + (a.connected ? 'ok' : 'warn'); b.dataset.state = a.connected ? 'on' : 'none';
+    b.title = a.connected ? `Assistant uses ${a.name}${a.model ? ' · ' + a.model : ''} (${a.local ? 'runs on this PC' : 'cloud'}). Click to change.` : 'No AI connected: click to add an API key or install a free local AI';
+  }
+  J.refreshAi = refreshAi;
+  // re-fold the tabs whenever the right-hand pills change width (Zerodha / AI status text, mode, market)
+  { let rf = 0; let lastW = 0; const ro = new ResizeObserver((es) => { const w = Math.round(es[0].contentRect.width); if (w === lastW) return; lastW = w; cancelAnimationFrame(rf); rf = requestAnimationFrame(() => renderTabs()); }); ro.observe($('#top .right')); }
+  $('#aiBtn').addEventListener('click', async () => { await T.invoke('openConnectAI').catch(() => {}); toast('Opened Connect AI in the main Jiv window'); });
+  window.addEventListener('focus', () => { refreshAi(); });
+  setInterval(refreshAi, 15000); refreshAi();
   $('#killBtn').addEventListener('click', async () => {
     if (S.ST && S.ST.guard.killed) { if (confirm('Resume trading? Rules and plans stay disarmed until you arm them again.')) { await call('resume', {}, 'Resumed. Re-arm rules/plans manually.'); refresh(); } return; }
     const r = await call('kill', {}); toast(`KILL SWITCH ON – cancelled ${r && r.cancelled != null ? r.cancelled : ''} entry order(s); rules & plans disarmed. Protective exits kept.`, 'urgent'); refresh();

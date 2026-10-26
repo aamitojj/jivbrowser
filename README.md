@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.1)
+# Jiv Browser (v0.7.2)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,19 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.7.2: Connect AI (API key or free local AI)
+- **Settings → 🤖 Connect AI** is now at the top. You can also open it from **▾ → 🤖 Connect AI**, the AI status in the chat panel, or the **🤖 AI** pill in Jiv Trade.
+- **Use an API key:**
+  1. Click a tile: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Groq, OpenRouter, Mistral or Custom.
+  2. Click **Get API key ↗** to open that provider's key page.
+  3. Paste the key. The models load by themselves.
+  4. Pick a model and click **Save & test**.
+- **Use a free local AI:**
+  1. Install [Ollama](https://ollama.com/download).
+  2. Click **💡 Recommend & install local AI**. Jiv checks your RAM and graphics card and suggests a model, for example `qwen3.5:4b` for 8 GB or `gemma4:12b` for 16 GB with an 8 GB+ graphics card.
+  3. Click **Install & use**.
+- Keys are stored encrypted on this PC (safeStorage / DPAPI). They are never logged, never sent to any AI, and never shown again.
 
 ## What's new in v0.7.1: easy to open Jiv Trade, and Connect Zerodha
 ### How to open Jiv Trade

@@ -213,3 +213,28 @@ tr.au-blocked td { color: #c5221f; } tr.au-approved td, tr.au-allowed td { color
 /* v0.7.1 Zerodha (Kite Connect) card in Settings */
 .kite-card .row { margin:6px 0; } .kite-card label { display:inline-flex; gap:6px; align-items:center; }
 .kite-pill { font-size:11px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); } .kite-guide { margin:6px 0 6px 18px; padding:0; font-size:12px; color:var(--muted); } .kite-guide li { margin:2px 0; }
+/* v0.7.2 Connect AI */
+.connect-ai { border: 1px solid #c6dafc; background: linear-gradient(180deg, #f4f8ff, #fff); }
+.ai-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 10px 0 6px; }
+.ai-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid var(--line); cursor: pointer; min-height: 58px; }
+.ai-tile:hover { border-color: var(--accent); box-shadow: var(--shadow-1); }
+.ai-tile.sel { border-color: var(--accent); background: #e8f0fe; }
+.ai-tile.local { background: #f3faf5; }
+.ai-tile .ai-ico { font-size: 18px; line-height: 1; }
+.ai-tile .ai-name { font-weight: 600; font-size: 12.5px; }
+.ai-tile .ai-blurb { font-size: 11px; color: var(--muted); }
+.ai-saved-row { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; margin: 4px 0; background: #fff; flex-wrap: wrap; }
+.ai-saved-row.active { border-color: #81c995; background: #f3faf5; }
+.use-ai { white-space: nowrap; font-size: 12px; }
+.aichip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; background: #e8eaed; color: #3c4043; white-space: nowrap; }
+.aichip-local { background: #e6f4ea; color: #0d652d; } .aichip-cloud { background: #e8f0fe; color: #174ea6; }
+.aichip-ok { background: #e6f4ea; color: #0d652d; } .aichip-warn { background: #fef7e0; color: #8a5a00; }
+.ai-test-res { max-width: 360px; }
+.keylink { font-weight: 600; white-space: nowrap; }
+.ai-wizard { border-color: var(--accent); }
+.ai-local .hw { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.pbar { height: 10px; background: #e8eaed; border-radius: 6px; overflow: hidden; margin: 8px 0 4px; }
+.pfill { height: 100%; background: var(--accent); transition: width .3s; }
+#btn-connect-ai { font-size: 11px; padding: 2px 9px; }
+#ai-status { cursor: pointer; }
+body.dark .connect-ai, body.dark .ai-tile, body.dark .ai-saved-row { background: #202124; }

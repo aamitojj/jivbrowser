@@ -38,6 +38,8 @@ const PRESETS = [
   { id: 'custom', name: 'Custom OpenAI-compatible', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', needsKey: false },
   { id: 'mock', name: 'Mock (offline demo, no AI)', type: 'mock', baseUrl: '', local: true, needsKey: false },
 ];
+// v0.7.2: every cloud preset carries its official 'Get API key' page.
+for (const p of PRESETS) p.keyUrl = require('./aiConnect').keyPageFor(p.id);
 
 function trimSlash(u) { return String(u || '').replace(/\/+$/, ''); }
 

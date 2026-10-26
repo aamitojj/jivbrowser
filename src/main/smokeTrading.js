@@ -35,7 +35,7 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more', 'pro'];
   const folded = await js("window.J.foldedTabs || []");
   step('Kite-style main tabs present (narrow windows fold Rules/Scanner/Tomorrow/Journal/Tools into More)', want.every((t) => tabs.includes(t) || folded.includes(t)), { tabs, folded });
-  step('header fits: More and Pro menus are visible without scrolling', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
+  step('header fits: More and Pro menus are visible without scrolling', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"), await js("(() => { const t = document.querySelector('#tabs'); return { w: window.innerWidth, cw: t.clientWidth, sw: t.scrollWidth, right: document.querySelector('#top .right').getBoundingClientRect().width, folded: window.J.foldedTabs, ai: document.querySelector('#aiBtn').textContent }; })()"));
   await wait(1500); await go('dash', 2500); await shot('01-dashboard');
 
   // select first symbol and trade with the keyboard shortcuts
@@ -256,6 +256,13 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   await shot('36-trading-settings-kite');
   await H.clearKeys({}); await wait(1200);
   step('Connect Zerodha: Remove keys → back to "Not set"', (await H.connStatus({})).state === 'none');
+  // v0.7.2 '🤖 AI' pill next to the Zerodha pill: shows the active AI and opens Connect AI in the main window
+  await js('window.J.refreshAi && window.J.refreshAi()');
+  step('Jiv Trade: "🤖 AI" pill sits right after the Zerodha pill and shows the active AI (Mock)', await until("(() => { const b = document.querySelector('#aiBtn'); return !!b && b.previousElementSibling && b.previousElementSibling.id === 'kiteBtn' && b.textContent === '🤖 AI: Mock' && b.dataset.state === 'on'; })()", 4000));
+  await realClick('#aiBtn');
+  { const mw = ctx.win(); let okAi = false; for (let i = 0; i < 40 && !okAi; i++) { await wait(250); okAi = await mw.webContents.executeJavaScript("!!document.querySelector('#modal #connect-ai')", true); }
+    step('Jiv Trade: clicking the "🤖 AI" pill opens the Connect AI card in the main window', okAi);
+    await mw.webContents.executeJavaScript("(() => { const b = document.querySelector('#modal-close'); if (b) b.click(); else document.getElementById('modal').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); })()", true); await wait(300); }
   await go('dash', 600);
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
   step('trading renderer is sandboxed (no node, narrow bridge)', leak === 'invoke,on', leak);
@@ -319,5 +326,33 @@ async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
   await mj("document.getElementById('kite-h').scrollIntoView({ block: 'start' })"); await wait(400);
   const c37 = await shot('37-settings-zerodha-card.png'); const f37 = path.join(shotsDir, '37-settings-zerodha-card.png'); if (c37) fs.copyFileSync(path.join(outDir, '37-settings-zerodha-card.png'), f37);
   step('main Settings Zerodha screenshot saved', fs.existsSync(f37), { file: f37 });
+  // v0.7.2 Connect AI: card at the TOP of Settings, tiles → prefilled form with "Get API key ↗", local-AI recommend + install
+  win.webContents.send('menu:route', { route: 'connectAI' });
+  let cai = false; for (let i = 0; i < 40 && !cai; i++) { await wait(250); cai = await mj("(() => { const c = document.querySelector('#modal #connect-ai'); const k = document.querySelector('#modal #kite-card'); return !!c && !!k && !!(c.compareDocumentPosition(k) & Node.DOCUMENT_POSITION_FOLLOWING) && c.querySelectorAll('.ai-tile').length >= 11; })()"); }
+  step('main Settings: "Connect AI" card is the first section (above Zerodha) with one-click provider tiles', cai);
+  step('Connect AI: saved provider row has a "Use this AI" radio and status chips', await mj("(() => { const r = document.querySelector('#ai-saved .ai-saved-row'); return !!r && !!r.querySelector('input[type=radio][name=use-ai]').checked && /Use this AI/.test(r.innerText) && r.querySelectorAll('.aichip').length >= 2; })()"));
+  await mj("document.querySelector('.ai-tile[data-id=openai]').click()"); await wait(400);
+  const tileOk = await mj("(() => { const f = document.querySelector('#ai-form .ai-wizard'); if (!f) return 'no form'; const l = f.querySelector('.keylink'); const k = f.querySelector('input[type=password]'); const sel = f.querySelector('select'); return [!!l && !l.hidden && l.title === 'https://platform.openai.com/api-keys', !!k && !k.disabled, sel && sel.value === 'openai', /Save & test/.test(f.innerText)].join(','); })()");
+  step('Connect AI: OpenAI tile opens the prefilled form with "Get API key ↗" → platform.openai.com/api-keys and a password key box', tileOk === 'true,true,true,true', tileOk);
+  const keyLinks = [];
+  for (const id of ['anthropic', 'gemini', 'xai', 'deepseek', 'groq', 'openrouter', 'mistral']) { await mj(`document.querySelector('.ai-tile[data-id=${id}]').click()`); await wait(120); keyLinks.push(await mj("(document.querySelector('#ai-form .keylink') || {}).title || ''")); }
+  step('Connect AI: every cloud tile links to its official key page', keyLinks.join(' ') === 'https://console.anthropic.com/settings/keys https://aistudio.google.com/apikey https://console.x.ai https://platform.deepseek.com/api_keys https://console.groq.com/keys https://openrouter.ai/keys https://console.mistral.ai/api-keys', keyLinks);
+  await mj("document.querySelector('.ai-tile[data-id=openai]').click()"); await wait(300);
+  await mj("document.getElementById('connect-ai-h').scrollIntoView({ block: 'start' })"); await wait(400);
+  const c38 = await shot('38-connect-ai.png'); const f38 = path.join(shotsDir, '38-connect-ai.png'); if (c38) fs.copyFileSync(path.join(outDir, '38-connect-ai.png'), f38);
+  step('Connect AI screenshot saved', fs.existsSync(f38), { file: f38 });
+  await mj("document.querySelector('#ai-form').textContent = ''; document.getElementById('ai-recommend-btn').click()");
+  let rec = ''; for (let i = 0; i < 40 && !/gemma4:12b/.test(rec); i++) { await wait(250); rec = await mj("(document.querySelector('#ai-local-card') || {}).innerText || ''"); }
+  step('Local AI: detects RAM + GPU and recommends gemma4:12b for 16 GB + RTX 3060 12 GB (smoke hardware)', /RAM 16 GB/.test(rec) && /RTX 3060 \(12 GB\)/.test(rec) && /gemma4:12b/.test(rec) && /qwen3\.5:9b/.test(rec), rec.slice(0, 300));
+  await mj("document.getElementById('ai-install-btn').click()");
+  let inst = ''; for (let i = 0; i < 40 && !/installed and is now/.test(inst); i++) { await wait(250); inst = await mj("(document.querySelector('#ai-local-card .ai-result') || {}).textContent || ''"); }
+  const bar = await mj("document.querySelector('#ai-local-card .pfill').style.width");
+  const actv = (() => { const st = ctx.store.getSettings(); const p = st.providers.find((x) => x.id === st.activeProviderId); return p ? `${p.presetId}:${p.model}` : ''; })();
+  step('Local AI: "Install & use" pulls via the Ollama API with a progress bar, then adds and activates the Ollama provider', /installed and is now/.test(inst) && bar === '100%' && actv === 'ollama:gemma4:12b', { inst, bar, actv });
+  await mj("document.getElementById('ai-local-card').scrollIntoView({ block: 'center' })"); await wait(400);
+  const c39 = await shot('39-local-ai-recommend.png'); const f39 = path.join(shotsDir, '39-local-ai-recommend.png'); if (c39) fs.copyFileSync(path.join(outDir, '39-local-ai-recommend.png'), f39);
+  step('Local AI recommend screenshot saved', fs.existsSync(f39), { file: f39 });
+  { const st = ctx.store.getSettings(); st.providers = st.providers.filter((x) => x.presetId !== 'ollama'); st.activeProviderId = 'mock1'; ctx.store.saveSettings(st); }
+  await mj("document.getElementById('modal-close').click()"); await wait(200);
 }
 module.exports = { runTrading };

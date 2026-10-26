@@ -133,7 +133,7 @@ async function detectLocalAI(deps = {}) {
 
 function hintFor(id) {
   return ({
-    ollama: 'Installed but not answering. Start Ollama (Start menu) and run e.g. `ollama pull llama3.1`.',
+    ollama: 'Installed but not answering. Start Ollama (Start menu), then use Settings → Connect AI → "Recommend & install local AI" (or run e.g. `ollama pull qwen3.5:4b`).',
     lmstudio: 'Installed. In LM Studio open the Developer tab, load a model and press "Start Server" (port 1234).',
     jan: 'Installed. In Jan, Settings > Local API Server > Start (port 1337).',
     gpt4all: 'Installed. In GPT4All Settings enable "Local API Server" (port 4891).',

@@ -20,6 +20,8 @@ const { runRefresh } = require('./refresh');
 const { KnowledgeBase } = require('../shared/kb');
 const providers = require('../shared/providers');
 const { detectLocalAI } = require('../shared/detect');
+const aiConnect = require('../shared/aiConnect');
+const localAi = require('./localAi');
 const agent = require('../shared/agent');
 const safety = require('../shared/safety');
 const profileSchema = require('../shared/profileSchema');
@@ -1162,6 +1164,45 @@ function registerIpc() {
   });
   handle('detect:run', () => detectLocalAI());
 
+  // ---- v0.7.2 Connect AI: plain-language test, hardware-based local model recommendation, Ollama pull ----
+  handle('ai:tiles', () => aiConnect.TILES);
+  handle('providers:testPlain', async (id) => {
+    const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
+    const t0 = Date.now();
+    try {
+      const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000 });
+      return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
+    } catch (e) { return { ok: false, message: aiConnect.explainError(e, p) }; }
+  });
+  handle('ai:localInfo', async () => {
+    const fake = SMOKE ? (global.__localAiFake || (global.__localAiFake = localAi.smokeFakes())) : null;
+    const [hardware, ollama] = await Promise.all([fake ? fake.hardware() : localAi.detectHardware(), localAi.ollamaStatus(fake ? fake.fetchImpl : fetch)]);
+    let installed = ollama.running;
+    if (!installed && process.platform === 'win32') { try { installed = (await detectLocalAI()).found.some((f) => f.presetId === 'ollama'); } catch { /* ignore */ } }
+    return { hardware, recommendation: aiConnect.recommendLocal(hardware), ollama: { ...ollama, installed }, downloadUrl: aiConnect.OLLAMA_DOWNLOAD };
+  });
+  let pullCtrl = null;
+  handle('ai:pull', async (model) => {
+    if (!aiConnect.validModelName(model)) throw new Error('Invalid model name');
+    if (pullCtrl) throw new Error('A download is already running');
+    const fake = SMOKE ? (global.__localAiFake || (global.__localAiFake = localAi.smokeFakes())) : null;
+    pullCtrl = new AbortController();
+    try {
+      await localAi.pullModel(fake ? fake.fetchImpl : fetch, model, { signal: pullCtrl.signal, onProgress: (pr) => send('ai:pullProgress', { model, ...pr }) });
+      const s = store.getSettings();
+      let prov = s.providers.find((x) => x.presetId === 'ollama' && x.baseUrl === localAi.OLLAMA);
+      if (prov) prov.model = model; else { prov = { id: `p${Date.now()}`, presetId: 'ollama', name: 'Ollama (this PC)', type: 'ollama', baseUrl: localAi.OLLAMA, model, deployment: '', apiVersion: '', jsonMode: false }; s.providers.push(prov); }
+      s.activeProviderId = prov.id; store.saveSettings(s);
+      send('ai:pullProgress', { model, status: 'success', pct: 100, done: true });
+      return { ok: true, provider: { ...prov, hasKey: false } };
+    } catch (e) {
+      const msg = pullCtrl && pullCtrl.signal.aborted ? 'Download cancelled' : aiConnect.explainError(e, { presetId: 'ollama' });
+      send('ai:pullProgress', { model, status: 'error', error: msg, done: true });
+      return { ok: false, message: msg };
+    } finally { pullCtrl = null; }
+  });
+  handle('ai:pullCancel', () => { if (pullCtrl) pullCtrl.abort(); return true; });
+
   handle('profile:schema', () => profileSchema.GROUPS);
   handle('profile:get', () => store.getProfile());
   handle('profile:save', (p) => { const clean = {}; for (const k of profileSchema.KEYS) if (p[k] != null) clean[k] = String(p[k]).slice(0, 2000); store.saveProfile(clean); return true; });
@@ -1310,7 +1351,7 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
-  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers, activeProvider, userData: app.getPath('userData'), SMOKE, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
   agentHost = createAgentHost({ trading, store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
