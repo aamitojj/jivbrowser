@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification, nativeTheme, protocol, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification, nativeTheme, protocol, clipboard, screen, globalShortcut } = require('electron');
 const os = require('os');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
@@ -1306,7 +1306,7 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
-  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session }, providers, activeProvider, userData: app.getPath('userData'), SMOKE, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut }, appMetrics: () => app.getAppMetrics(), providers, activeProvider, userData: app.getPath('userData'), SMOKE, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
   agentHost = createAgentHost({ trading, store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
@@ -1328,7 +1328,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => app.quit());
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
 app.on('before-quit', () => { try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
-app.on('will-quit', () => { files.clear(); files.shutdown(); });
+app.on('will-quit', () => { files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
 process.on('exit', () => { if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());

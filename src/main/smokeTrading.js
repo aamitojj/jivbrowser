@@ -17,7 +17,7 @@ async function runTrading(ctx, { step, outDir }) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (code, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await wait(250); } return false; };
   const shots = [];
-  const shot = async (name) => { await wait(350); try { const img = await tw.webContents.capturePage(); const f = path.join(shotsDir, name + '.png'); fs.writeFileSync(f, img.toPNG()); shots.push(f); } catch (e) { step('screenshot ' + name, false, String(e.message)); } };
+  const shot = async (name) => { await wait(350); if (/^2\d-/.test(name)) await js("document.querySelectorAll('#toasts .toast').forEach((t) => t.remove())"); try { const img = await tw.webContents.capturePage(); const f = path.join(shotsDir, name + '.png'); fs.writeFileSync(f, img.toPNG()); shots.push(f); } catch (e) { step('screenshot ' + name, false, String(e.message)); } };
   const key = (k) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true }))`);
   const go = async (tab, ms = 900) => { await js(`window.J.go(${JSON.stringify(tab)})`); await wait(ms); return js("document.querySelector('#view').innerText.length"); };
   await wait(1200);
@@ -32,8 +32,10 @@ async function runTrading(ctx, { step, outDir }) {
   const virt = await js("({ rows: document.querySelectorAll('#wlList .wr').length, h: parseInt(document.querySelector('#wlSpacer').style.height) })");
   step('watchlist is virtualised (absolute rows in a sized spacer)', virt.rows > 0 && virt.h >= virt.rows * 44 - 1, virt);
   const tabs = await js("[...document.querySelectorAll('#tabs button')].map(b => b.dataset.tab)");
-  const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more'];
-  step('Kite-style main tabs present', want.every((t) => tabs.includes(t)), tabs);
+  const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more', 'pro'];
+  const folded = await js("window.innerWidth < 1600") ? ['scanner', 'journal', 'tools'] : [];
+  step('Kite-style main tabs present (narrow windows fold Scanner/Journal/Tools into More)', want.every((t) => tabs.includes(t) || folded.includes(t)), { tabs, folded });
+  step('header fits: More and Pro menus are visible without scrolling', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
   await wait(1500); await go('dash', 2500); await shot('01-dashboard');
 
   // select first symbol and trade with the keyboard shortcuts
@@ -57,6 +59,11 @@ async function runTrading(ctx, { step, outDir }) {
     const q = ow.querySelectorAll('.fields input')[0]; q.value = '5'; q.dispatchEvent(new Event('input'));
     const [sl, tg] = ow.querySelectorAll('.extra input[type=checkbox]'); sl.click(); tg.click(); const nums = ow.querySelectorAll('.extra input[type=number]');
     nums[0].value = (ltp * 0.98).toFixed(1); nums[1].value = (ltp * 1.04).toFixed(1); nums[0].dispatchEvent(new Event('input')); ow.querySelector('.ft button.buy').click(); })()`);
+  // demo ticks are random: if the first BUY is now losing, the Discipline averaging-down warning appears inline – it must not place silently
+  if (await until("!!document.querySelector('#orderWindow .discwarn') || !document.querySelector('#orderWindow')", 5000) && await js("!!document.querySelector('#orderWindow .discwarn')")) {
+    step('discipline warning shown inline in the order window before placing', true, await js("document.querySelector('#orderWindow .discwarn').innerText.slice(0, 200)"));
+    await js("[...document.querySelectorAll('#orderWindow .discwarn button')].find((b) => /Place anyway|planned/.test(b.textContent)).click()");
+  }
   await until("!document.querySelector('#orderWindow')", 5000);
   const plans = (await trading.H.state({})).plans || [];
   step('order window with SL + target arms a plan', plans.some((p) => p.product === 'MIS' && p.state !== 'draft'), plans.map((p) => `${p.tradingsymbol} ${p.product} ${p.state}`));
@@ -136,12 +143,66 @@ async function runTrading(ctx, { step, outDir }) {
   step('dock chat routes trading questions to the deterministic advisor', !!dockR && dockR.trade && ['ideas', 'info'].includes(dockR.trade.kind), dockR && dockR.text.slice(0, 120));
   step('dock chat ignores normal questions', (await trading.dock.message({ text: 'Summarise this page' })) === null);
 
+  // ---------- v0.6 pro features (paper mode, demo data) ----------
+  const H = trading.H; const vt = () => js("document.querySelector('#view').innerText");
+  step('Pro ▾ menu + EXIT ALL button + discipline pill in header', await js("!!document.querySelector('#tabs [data-tab=pro]') && !!document.querySelector('#exitAllBtn') && !!document.querySelector('#discPill')"));
+  await go('dash', 600);
+  step('smallcap risk badges render in the watchlist', await until("document.querySelectorAll('#wlList .rb').length > 0", 8000));
+  const dset = await H.disciplineSet({ maxLoss: 5000, maxProfit: 15000, maxTrades: 20, cooldownMin: 5 });
+  step('discipline limits set (before or tighten-only after 09:15)', !!dset && !!dset.status, dset && dset.refused);
+  await go('discipline', 1000);
+  step('Discipline Lock view: limits + Zerodha kill-switch disclaimer', /kill switch/i.test(await vt()) && /cannot/i.test(await vt()));
+  await shot('20-discipline');
+  await H.gttDemoReject({});
+  await go('exits', 1000);
+  const ex = await vt();
+  step('Exits view: Exit All, SL guard, trailing note, GTT rejection alert', /Exit All/i.test(ex) && /only while Jiv is open|while Jiv is open/i.test(ex) && /reject/i.test(ex), ex.slice(0, 300));
+  await shot('21-exits');
+  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'X', shiftKey: true, bubbles: true }))"); await wait(400);
+  const exModal = await js("!!document.querySelector('.modal') && /EXIT ALL NOW/.test(document.querySelector('.modal').innerText)");
+  step('Shift+X (untrusted) opens the Exit All confirm modal, never exits directly', exModal);
+  const exDirect = await Promise.resolve(H.exitAll({ isTrusted: false })).then(() => 'ran', (e) => e.message);
+  step('Exit All without a trusted user event is refused', /real click/.test(exDirect), exDirect);
+  await key('Escape'); await wait(200);
+  await go('radar', 2500);
+  step('Event Radar renders with category filters', /Event Radar/i.test(await vt()) && await js("document.querySelectorAll('#view .chip').length > 3"));
+  await shot('22-radar');
+  await go('workspace', 1000);
+  step('Workspace: RAM/CPU metrics, pop-outs, layouts, hotkeys', /RAM/.test(await vt()) && /Ctrl\+Alt/i.test(await vt()));
+  const pop = await H.popOut({ view: 'positions' });
+  step('pop-out window opens', !!pop && (pop.opened || pop.reused), pop);
+  const sv = await H.layoutSave({ name: 'smoke' });
+  step('layout saved for this display set', !!sv, sv && Object.keys(sv));
+  await H.popClose({ view: 'positions' }); await wait(300);
+  await shot('23-workspace');
+  await go('tipcheck', 600);
+  await js("window.J.S.tipcheckSet('🚀🚀 BUY DEMO-SBIN @ 42 target 80 in 2 weeks!! Operator news, 100% sure jackpot, upper circuit loading. Join our VIP group')");
+  step('Tip check flags a pump tip with the SEBI warning', await until("!!document.querySelector('#view .sebi') && /pump|high|extreme|red flag/i.test(document.querySelector('#view').innerText)", 8000));
+  await shot('24-tipcheck');
+  await go('oipro', 2500);
+  step('OI Pro: per-strike OI table + chart + PCR', await js("!!document.querySelector('#view .oit') && !!document.querySelector('#view canvas') && /PCR/.test(document.querySelector('#view').innerText)"));
+  await shot('25-oipro');
+  const ld = await H.ledgerDemo({});
+  step('ledger demo CSV imports', !!ld && ld.kind === 'tradebook' && ld.rows > 0, ld);
+  await go('ledger', 1500);
+  const lt = await vt();
+  step('Ledger: tax P&L, harvesting, heatmap, "not tax advice"', /Not tax advice/i.test(lt) && /STCG|LTCG/.test(lt) && await js("!!document.querySelector('#view .heat')"), lt.slice(0, 300));
+  step('header still fits with a Pro tab active', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
+  await shot('26-ledger');
+  const rp = await H.replayStart({ exchange: 'NSE', tradingsymbol: 'DEMO-RELIANCE', interval: 'day', start: 60 }).catch((e) => ({ err: e.message }));
+  step('paper bar replay starts', !!rp && !rp.err, rp && (rp.err || Object.keys(rp)));
+  if (rp && !rp.err) await H.replayStep({ n: 10 });
+  await go('pulse', 2500);
+  step('Market Pulse: sector heatmap, rotation, FII/DII, replay', await js("!!document.querySelector('#view .heatgrid') && !!document.querySelector('#view .quad') && /FII/.test(document.querySelector('#view').innerText)"));
+  await shot('27-pulse');
+  await go('dash', 400);
+
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
   step('trading renderer is sandboxed (no node, narrow bridge)', leak === 'invoke,on', leak);
   const forbid = await js("window.trd.invoke('../x').then(() => 'allowed', (e) => 'blocked')");
   step('trading bridge rejects bad channel names', forbid === 'blocked');
   step('no renderer errors in trading window', errors.length === 0, errors.slice(0, 5));
-  step('trading screenshots saved', shots.length >= 17, { dir: shotsDir, count: shots.length });
+  step('trading screenshots saved', shots.length >= 27, { dir: shotsDir, count: shots.length });
   tw.close();
 }
 module.exports = { runTrading };

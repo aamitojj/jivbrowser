@@ -34,7 +34,7 @@ class Executor {
       }
       const latency = { tickToSend: recvTs ? sendTs - recvTs : null, sendToAck: ackTs - sendTs, total: recvTs ? ackTs - recvTs : ackTs - t0, guardMs: sendTs - t0, live, at: ackTs, source };
       this.lat.push(latency); if (this.lat.length > 100) this.lat.shift(); this.onLatency(latency);
-      this.tracked.set(String(orderId), { order, variety, source, meta, status: variety === 'amo' ? 'AMO REQ RECEIVED' : 'OPEN', live });
+      this.tracked.set(String(orderId), { order, variety, source, meta, status: variety === 'amo' ? 'AMO REQ RECEIVED' : 'OPEN', live, expected: Number(order.price) || Number(order.trigger_price) || Number(ltp) || null, placedAt: ackTs });
       this.audit({ kind: 'order', action: 'place', live, variety, source, order_id: orderId, order: redact(order), latency });
       if (!live && variety !== 'amo') this.flushPaper(order);
       return { ok: true, order_id: orderId, latency, live };
@@ -43,6 +43,28 @@ class Executor {
       return { ok: false, code: 'broker', reason: e.message, tokenExpired: !!e.tokenExpired };
     }
   }
+  /** Modify an open order (trailing SL, SL→MARKET guard). Rate-limited with orders (≤maxOps/s). Not blocked by kill/discipline: it only protects. */
+  async modify(orderId, patch, { variety, source = 'exit' } = {}) {
+    const id = String(orderId); const t = this.tracked.get(id); const clean = {};
+    for (const k of ['trigger_price', 'price', 'quantity', 'order_type', 'market_protection']) if (patch && patch[k] != null) clean[k] = patch[k];
+    if (!Object.keys(clean).length) return { ok: false, reason: 'Nothing to modify.' };
+    if (!this.guard.rateOk()) return { ok: false, code: 'rate', reason: 'Rate limit – modify retried on the next tick.' };
+    this.guard.recordOp();
+    if (/^PAPER/.test(id)) {
+      const r = this.paper.modify(id, clean); this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: r.ok });
+      if (r.ok && t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }
+      if (r.fill) this.emitAlias({ order_id: id, status: 'COMPLETE', filled_quantity: r.fill.quantity, average_price: r.fill.price });
+      return { ok: r.ok, reason: r.reason };
+    }
+    const k = this.kite(); if (!k) return { ok: false, reason: 'Not logged in to Kite.' };
+    try {
+      const body = { ...clean }; if (clean.order_type === 'MARKET') { if (body.market_protection == null) body.market_protection = -1; delete body.price; }
+      await k.modifyOrder(variety || (t && t.variety) || 'regular', id, body);
+      if (t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }
+      this.audit({ kind: 'order', action: 'modify', live: true, source, order_id: id, patch: clean, ok: true }); return { ok: true };
+    } catch (e) { this.audit({ kind: 'order', action: 'modify', live: true, source, order_id: id, patch: clean, ok: false, error: e.message }); return { ok: false, reason: e.message }; }
+  }
+  openTracked() { return [...this.tracked.entries()].filter(([, t]) => OPEN.has(t.status)).map(([id, t]) => ({ id, ...t })); }
   blocked(order, source, g) { this.audit({ kind: 'order', action: 'blocked', live: this.isLive(), source, order: redact(order), code: g.code, reason: g.reason }); return { ok: false, code: g.code, reason: g.reason }; }
   async cancel(orderId, { variety } = {}) {
     const id = String(orderId); const t = this.tracked.get(id);

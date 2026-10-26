@@ -34,6 +34,7 @@ const { NewsService } = require('./newsHost');
 const stockLib = require('../../shared/trading/stock');
 const tomorrowLib = require('../../shared/trading/tomorrow');
 const { TradeChat } = require('../../shared/trading/tradeChat');
+const { createPro } = require('./pro');
 
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
 const SECRETS = 'trading-secrets.bin';
@@ -43,6 +44,7 @@ const SETTINGS_DEFAULTS = { mode: 'paper', limits: { ...LIMIT_DEFAULTS }, market
 function createTrading(deps) {
   const { store, electron, providers, activeProvider, userData, SMOKE = false, preload, html, icon, now = () => Date.now() } = deps;
   const { BrowserWindow, ipcMain, dialog, Notification, session } = electron;
+  let pro = null; // v0.6 Pro features (created after the handler map)
   let twin = null; let loginWin = null; let kite = null; let ticker = null; let demoTimer = null; let pollTimer = null; let warmTimer = null; let statusTimer = null; let saveTimer = null;
   let tickerStatus = { state: 'off' }; let timeSync = null; let instruments = []; const tokenMap = new Map(); const lastTick = new Map(); const pendingPush = new Map(); let pushTimer = null;
   const feed = new sim.DemoFeed({});
@@ -72,7 +74,7 @@ function createTrading(deps) {
   planner.load((S.plans || []).map((p) => (p.state === 'armed' ? { ...p, state: 'draft' } : p))); // armed plans need re-confirmation after restart
   const exec = new Executor({ guard, paper, kite: () => kite, mode: () => S.mode, audit, now, onUpdate: (u, t) => onOrderUpdate(u, t), onLatency: (l) => push('trd:latency', l) });
 
-  function push(ch, payload) { if (twin && !twin.isDestroyed()) twin.webContents.send(ch, payload); }
+  function push(ch, payload) { if (twin && !twin.isDestroyed()) twin.webContents.send(ch, payload); if (pro) for (const w of pro.popWins()) { try { w.webContents.send(ch, payload); } catch { /* closing */ } } } // one feed in main, fanned out to every window
   function notify(title, body, urgent = false) { push('trd:alert', { title, body, urgent }); if (!SMOKE && Notification && Notification.isSupported()) { try { new Notification({ title, body, urgency: urgent ? 'critical' : 'normal' }).show(); } catch { /* ignore */ } } }
 
   // ---------- session ----------
@@ -154,11 +156,12 @@ function createTrading(deps) {
         for (const it of engine.onTick(t, { marketProtection: S.marketProtection })) runIntent(it, t).catch((e) => audit({ kind: 'rule', error: e.message }));
         doActions(planner.onTick(t)).catch((e) => audit({ kind: 'plan', error: e.message }));
         checkAlerts(inst, t);
+        if (pro) pro.onTick(sym, t).catch((e) => audit({ kind: 'exit', error: e.message }));
       }
       pendingPush.set(t.instrument_token, t);
     }
     if (now() - pnlAt > 1000 && S.mode === 'paper') { pnlAt = now(); if (guard.updatePnl(paper.dayPnl())) haltNotice(); }
-    if (!pushTimer) pushTimer = setTimeout(() => { pushTimer = null; push('trd:ticks', [...pendingPush.values()].map(slimTick)); pendingPush.clear(); }, 200);
+    if (!pushTimer) pushTimer = setTimeout(() => { pushTimer = null; push('trd:ticks', [...pendingPush.values()].map(slimTick)); pendingPush.clear(); }, S.pro && S.pro.lowRam ? 1000 : 200);
   }
   const slimTick = (t) => ({ ...t, a: t.depth ? depth.analyse(t) : null });
   function haltNotice() { engine.stopAll(); notify('Trading halted', guard.halted.reason + ' – all rules disarmed.', true); audit({ kind: 'halt', reason: guard.halted.reason }); pushState(); }
@@ -183,6 +186,7 @@ function createTrading(deps) {
   }
   async function onOrderUpdate(u, t) {
     push('trd:order', u);
+    if (pro && !u.gtt) { try { pro.onOrderUpdate(u); } catch { /* ignore */ } }
     if (u.gtt) { for (const p of planner.list()) if (p.gttId === u.gtt) planner.onGttStatus(p.id, u.status); return; }
     await doActions(planner.onOrderUpdate(u));
     const ro = ruleOrders.get(String(u.order_id));
@@ -198,7 +202,7 @@ function createTrading(deps) {
         push('trd:rule', engine.get(r.id)); save();
       } else if (r && ['REJECTED', 'CANCELLED'].includes(u.status) && ro.kind === 'entry') { engine.onEntryFailed(r.id, u.status_message || u.status); push('trd:rule', engine.get(r.id)); }
     }
-    if (u.status === 'COMPLETE' && t && t.order) addJournal({ ts: now(), mode: t.live ? 'live' : 'paper', ...pick(t.order), price: u.average_price, quantity: u.filled_quantity || t.order.quantity, source: t.source, order_id: u.order_id, status: 'COMPLETE' });
+    if (u.status === 'COMPLETE' && t && t.order) addJournal({ ts: now(), mode: t.live ? 'live' : 'paper', ...pick(t.order), price: u.average_price, quantity: u.filled_quantity || t.order.quantity, source: t.source, order_id: u.order_id, status: 'COMPLETE', expected: t.expected || null });
     pushState();
   }
   const pick = (o) => ({ exchange: o.exchange, tradingsymbol: o.tradingsymbol, side: o.transaction_type, product: o.product, order_type: o.order_type });
@@ -597,7 +601,7 @@ function createTrading(deps) {
   function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (tomorrowCache && tomorrowCache.session === x.date) return; buildTomorrow({}).catch(() => {}); }
 
   function state() {
-    return { theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
 
@@ -664,11 +668,20 @@ function createTrading(deps) {
     chatCancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
     amoInfo: ({ exchange, orderType }) => market.amoWindow(now(), exchange || 'NSE', { orderType }),
   };
+  pro = createPro({
+    S, save, now, SMOKE, guard, paper, exec, audit, notify, push, findSym, symOf, lastTick, tokenMap, history, nse, store, userData, preload, html, icon,
+    electron: { BrowserWindow, dialog, screen: electron.screen, globalShortcut: electron.globalShortcut },
+    getKite: () => kite, getTwin: () => twin, trackInput, recentInput, confirmLive: (t, d) => confirmLive(t, d, twin), kill, pushState, secrets, setSecrets,
+    newsFor, nseSymbol, aiAsk, instruments: () => instruments, appMetrics: deps.appMetrics || (() => []),
+    tickerInfo: () => ({ connected: tickerStatus.state === 'connected', instruments: wanted().length }),
+    setLowRam: () => {}, disarm: (why) => { engine.stopAll(); for (const r of engine.list()) push('trd:rule', r); audit({ kind: 'halt', reason: why }); },
+  });
+  Object.assign(H, pro.H);
   const slimIdea = (r) => ({ symbol: r.symbol, side: r.side, score: r.score ?? r.strength, changePct: r.changePct ?? r.gapPct, volRatio: r.volRatio, delivPct: r.delivPct, atrPct: r.atrPct, imbalance: r.imbalance, reasons: r.reasons, levels: r.levels });
   let ipcReady = false;
   function registerIpc() {
     if (ipcReady) return; ipcReady = true;
-    for (const [name, fn] of Object.entries(H)) ipcMain.handle('trd:' + name, async (e, arg) => { if (!twin || twin.isDestroyed() || e.sender !== twin.webContents) throw new Error('forbidden'); return fn(arg || {}); });
+    for (const [name, fn] of Object.entries(H)) ipcMain.handle('trd:' + name, async (e, arg) => { const okSender = (twin && !twin.isDestroyed() && e.sender === twin.webContents) || (pro && pro.isPopSender(e.sender)); if (!okSender) throw new Error('forbidden'); return fn(arg || {}); });
   }
   function open() {
     if (twin && !twin.isDestroyed()) { if (twin.isMinimized()) twin.restore(); twin.focus(); return twin; }
@@ -687,16 +700,17 @@ function createTrading(deps) {
     makeKite(); loadInstruments(false).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
     statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
+    pro.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput } };
+  return { open, start, stop, propose, state, kill, H, dock, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER };

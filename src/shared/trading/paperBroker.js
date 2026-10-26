@@ -59,6 +59,14 @@ class PaperBroker {
     for (const o of this.ordersById.values()) if ((o.status === 'OPEN' || o.status === 'TRIGGER PENDING') && key(o) === sym) { const f = this.tryFill(o, sym); if (f) fills.push(f); }
     return fills;
   }
+  /** Modify an open paper order (trigger/price/qty/order_type). Re-tries a fill at once. */
+  modify(id, patch = {}) {
+    const o = this.ordersById.get(id); if (!o || !['OPEN', 'TRIGGER PENDING'].includes(o.status)) return { ok: false, reason: 'Order is not open.' };
+    for (const k of ['trigger_price', 'price', 'quantity', 'order_type']) if (patch[k] != null) o[k] = patch[k];
+    if (patch.order_type === 'MARKET') { o.order_type_effective = 'MARKET'; if (o.status === 'TRIGGER PENDING') o.status = 'OPEN'; }
+    o.modified = (o.modified || 0) + 1; const f = this.tryFill(o, key(o));
+    return { ok: true, order: { ...o }, fill: f || null };
+  }
   cancel(id) { const o = this.ordersById.get(id); if (!o || !['OPEN', 'TRIGGER PENDING'].includes(o.status)) return false; o.status = 'CANCELLED'; return true; }
   openOrders() { return [...this.ordersById.values()].filter((o) => o.status === 'OPEN' || o.status === 'TRIGGER PENDING'); }
   orders() { return [...this.ordersById.values()].map((o) => ({ ...o })); }

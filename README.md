@@ -1,4 +1,4 @@
-# Jiv Browser (v0.5.0)
+# Jiv Browser (v0.6.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,27 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.6.0: Pro tools for traders
+Open the Trading window and use the **Pro ▾** menu. Everything works in PAPER mode with demo data. Live trading still needs the live toggle plus a typed confirmation, and every order still needs your click.
+
+| Feature | Where | What it does |
+|---|---|---|
+| Discipline Lock | Pro ▸ Discipline Lock, 🛡 header pill | <ul><li>Sets a daily loss limit, a profit target, max trades, a cool-down and a profit-lock trail.</li><li>After 09:15 IST limits can only be tightened.</li><li>A 5 s breach cancels orders, squares off and locks new entries until the next session.</li><li>Warns about averaging down and asks you to tag possible revenge trades.</li><li>Jiv can't switch on Zerodha's own kill switch (no API).</li></ul> |
+| Reliable exits | Header **EXIT ALL**, Shift+X, Pro ▸ Exits | <ul><li>Exit All on one key (with an optional no-confirm setting).</li><li>Converts an SL-limit order that didn't fill to MARKET.</li><li>Trailing SL that modifies your real broker SL, only while Jiv is open.</li><li>Alerts you when a GTT triggers but is rejected, with a retry button.</li></ul> |
+| Event Radar | Pro ▸ Event Radar | <ul><li>Results, board meetings, corporate actions, bulk/block deals, insider, SAST and pledge filings for your stocks.</li><li>Category filters and source links.</li><li>Optional AI summary (public text only).</li><li>Windows notifications and optional outbound-only Telegram alerts.</li></ul> |
+| Workspace | Pro ▸ Workspace & screens | <ul><li>Pop-out windows for multiple monitors.</li><li>Layouts saved per display setup.</li><li>Global hotkeys (Ctrl+Alt+…).</li><li>One shared tick feed, a RAM/CPU meter and a low-RAM mode.</li></ul> |
+| Risk badge + Tip check | Watchlist, order window, stock drawer, Ask Jiv; Pro ▸ Tip check | <ul><li>Smallcap risk score from ASM/GSM, band, liquidity, pledge and pump patterns.</li><li>Paste a WhatsApp/Telegram tip to see its red flags and the SEBI warning.</li><li>Data flags, not advice.</li></ul> |
+| OI Pro | Pro ▸ OI Pro | Per-strike OI change, OI profile, intraday OI/PCR chart, participant-wise OI and spike alerts. |
+| Ledger & tax P&L | Pro ▸ Ledger & tax P&L | <ul><li>Import Zerodha Console CSVs.</li><li>FY tax P&L (STCG 20%, LTCG 12.5% over ₹1.25 L, speculative, F&O).</li><li>Tax-loss harvesting, slippage report, time-of-day heatmap, intent tags, timeline and CSV export.</li><li>Not tax advice.</li></ul> |
+| Market Pulse | Pro ▸ Market Pulse | Sector heatmap and rotation, FII/DII flows, "why is it moving?", and paper bar replay. |
+
+**Limitations**
+- Trailing SL and the lock run only while Jiv is open, and only inside Jiv.
+- NSE endpoints are unofficial.
+- Not tested with a real Kite account or a real Telegram bot.
+
+See CHANGELOG for details.
 
 ## What's new in v0.5.0: Trading (Zerodha Kite) and Stock Intelligence
 > **Ideas, not investment advice.** Trading involves risk of loss. Everything starts in **paper mode** (simulated orders, live-style demo data). Jiv is not a SEBI-registered adviser.

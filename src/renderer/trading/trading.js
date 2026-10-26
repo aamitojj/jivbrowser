@@ -11,10 +11,16 @@
   let viewTimer = null; let cuesCache = null; let tomorrow = null; let pendingProposals = 0;
 
   // ---------- tabs ----------
+  // narrow windows (most laptops: 1366–1536 px): fold the last main tabs into More so Pro/More stay visible
+  const FOLD = ['scanner', 'journal', 'tools'];
   function renderTabs() {
-    const inMore = MORE.some(([id]) => id === S.tab); const moreLab = inMore ? MORE.find(([id]) => id === S.tab)[1] + ' ▾' : 'More ▾';
-    put($('#tabs'), ...MAIN.map(([id, lab]) => h('button', { class: S.tab === id ? 'on' : '', 'data-tab': id, onclick: () => go(id) }, lab, id === 'tomorrow' && tomorrow && tomorrow.counts ? h('span', { class: 'badgeN' }, tomorrow.rows.length) : null)),
-      h('button', { class: inMore ? 'on' : '', 'data-tab': 'more', onclick: (e) => openMenu(e.currentTarget, MORE.map(([id, lab]) => [lab + (id === 'proposals' && pendingProposals ? ` (${pendingProposals})` : ''), () => go(id)])) }, moreLab));
+    const fold = window.innerWidth < 1600 ? FOLD : [];
+    const MAINV = MAIN.filter(([id]) => !fold.includes(id)); const MOREV = [...MAIN.filter(([id]) => fold.includes(id)), ...MORE];
+    const inMore = MOREV.some(([id]) => id === S.tab); const moreLab = inMore ? MOREV.find(([id]) => id === S.tab)[1] + ' ▾' : 'More ▾';
+    const PRO = J.PRO_TABS || []; const inPro = PRO.some(([id]) => id === S.tab); const proLab = inPro ? PRO.find(([id]) => id === S.tab)[1] + ' ▾' : 'Pro ▾';
+    put($('#tabs'), ...MAINV.map(([id, lab]) => h('button', { class: S.tab === id ? 'on' : '', 'data-tab': id, onclick: () => go(id) }, lab, id === 'tomorrow' && tomorrow && tomorrow.counts ? h('span', { class: 'badgeN' }, tomorrow.rows.length) : null)),
+      PRO.length ? h('button', { class: inPro ? 'on' : '', 'data-tab': 'pro', onclick: (e) => openMenu(e.currentTarget, PRO.map(([id, lab]) => [lab, () => go(id)])) }, proLab) : null,
+      h('button', { class: inMore ? 'on' : '', 'data-tab': 'more', onclick: (e) => openMenu(e.currentTarget, MOREV.map(([id, lab]) => [lab + (id === 'proposals' && pendingProposals ? ` (${pendingProposals})` : ''), () => go(id)])) }, moreLab));
   }
   function openMenu(anchor, items) {
     const r = anchor.getBoundingClientRect(); const m = h('div', { class: 'menu', style: `top:${r.bottom + 2}px;left:${Math.min(r.left, innerWidth - 220)}px` }, items.map(([lab, fn]) => h('div', { onclick: () => { m.remove(); fn(); } }, lab)));
@@ -70,7 +76,7 @@
     const t = S.ticks.get(it.instrument_token); const ltp = h('span', { class: 'ltp ' + cls(t && t.change_pct) }, t ? inr(t.last_price) : '–'); const chg = h('span', { class: 'chg ' + cls(t && t.change_pct) }, t ? pct(t.change_pct) : '');
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     const el = h('div', { class: 'wr' + (i === wlSel ? ' sel' : ''), style: `top:${i * ROW}px`, onclick: () => selectRow(i), ondblclick: () => openDetail(it) },
-      h('span', { class: 'sym' }, it.tradingsymbol, h('small', {}, it.exchange)), chg, ltp,
+      h('span', { class: 'sym' }, it.tradingsymbol, h('small', {}, it.exchange)), J.riskTag ? J.riskTag(it) : null, chg, ltp,
       h('span', { class: 'acts' }, h('button', { class: 'b', title: 'Buy (B)', onclick: stop(() => openOrder(it, 'BUY')) }, 'B'), h('button', { class: 's', title: 'Sell (S)', onclick: stop(() => openOrder(it, 'SELL')) }, 'S'), h('button', { title: 'Market depth', onclick: stop(() => { S.selected = it; go('depth'); }) }, '≣'), h('button', { title: 'Chart', onclick: stop(() => { S.selected = it; go('chart'); }) }, '📈'), h('button', { title: 'Details (Enter)', onclick: stop(() => openDetail(it)) }, 'i'), h('button', { title: 'Remove', onclick: stop(async () => { const L = wlItems(); L.splice(L.indexOf(it), 1); await saveWl(); renderWlTabs(); drawWl(); }) }, '×')));
     rowEls.set(it.instrument_token, { ltp, chg, last: t ? t.last_price : null });
     return el;
@@ -124,10 +130,12 @@
       clearTimeout(mTimer); mTimer = setTimeout(async () => { const r = await safe(T.invoke('margin', { order: order() })); if (!r) { marginEl.textContent = 'Margin required –'; return; } put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(r.required)), r.charges != null ? ` + charges ≈ ₹${inr(r.charges)}` : '', r.leverage && r.leverage > 1 ? ` · ${r.leverage}× leverage` : '', h('div', { class: 'mut' }, `Order value ₹${inr(r.value)} · ${r.source}${r.available != null ? ' · available ₹' + inr(r.available) : ''}`)); }, 200);
     }
     for (const el of [qty, price, trig]) el.addEventListener('input', sync); useSl.addEventListener('change', sync); useTg.addEventListener('change', sync);
+    if (J.proOrderHook) J.proOrderHook(ow, inst);
     ow.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); place(); } });
     let busy = false;
     async function place() {
       if (busy) return; const o = order(); if (!(o.quantity > 0)) return toast('Quantity must be at least 1.', 'err');
+      if (J.proPreOrder) { busy = true; const okGo = await J.proPreOrder({ ...o, exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, transaction_type: sd }, ow); busy = false; if (!okGo) return; }
       busy = true; submit.disabled = true;
       try {
         if (useSl.checked || useTg.checked) {
@@ -177,6 +185,7 @@
       pv ? h('div', { class: 'sec' }, h('h4', {}, 'Key levels (classic pivots from the last session)'), kv([['R3', inr(pv.R3), 'up'], ['R2', inr(pv.R2), 'up'], ['R1', inr(pv.R1), 'up'], ['Pivot', inr(pv.P)], ['CPR', `${inr(pv.cprBottom)} – ${inr(pv.cprTop)} (${pv.cprWidthPct}%)`], ['', ''], ['S1', inr(pv.S1), 'dn'], ['S2', inr(pv.S2), 'dn'], ['S3', inr(pv.S3), 'dn']])) : null,
       h('div', { class: 'sec' }, h('h4', {}, 'Corporate events & news'), d.demo ? h('div', { class: 'mut' }, 'Demo symbol – no real news or filings.') : h('div', {}, h('div', { class: 'row' }, d.sentiment ? h('span', { class: 'tag ' + (d.sentiment.label === 'positive' ? 'pos' : d.sentiment.label === 'negative' ? 'neg' : '') }, `Sentiment ${d.sentiment.label} (${d.sentiment.score})`) : null, d.eventRisk ? h('span', { class: 'tag ' + (['today', 'high'].includes(d.eventRisk) ? 'hi' : '') }, 'Event risk ' + d.eventRisk) : null),
         (d.events || []).length ? table(['Event', 'Date', 'In'], d.events.map((e) => h('tr', {}, h('td', {}, e.title), h('td', {}, e.eventDate || ''), h('td', {}, e.daysAway != null ? e.daysAway + ' d' : '')))) : h('div', { class: 'mut' }, 'No upcoming board meetings / results / dividends found.'), (d.newsTop || []).map(newsItem))),
+      J.riskCard ? h('div', { class: 'sec' }, h('h4', {}, 'Smallcap risk badge'), J.riskCard(inst)) : null,
       h('div', { class: 'sec' }, h('h4', {}, 'Suggested trade setup'), setupEl),
       (d.warn || []).length ? h('div', { class: 'sec warn', style: 'font-size:12px' }, d.warn.join(' · ')) : null,
       h('div', { class: 'sec advice' }, d.label + ' Data: ' + (d.fundSource || 'Kite / chart history') + '. Public NSE pages are unofficial and may be delayed.'));
@@ -356,7 +365,8 @@
 
   // ---------- boot ----------
   { const v = $('#view'); const ap = v.append.bind(v); v.append = (...k) => ap(...k.flat(9).filter((x) => x != null && x !== false)); }
-  renderTabs();
+  { let rt = 0; let wasNarrow = window.innerWidth < 1600; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { const n = window.innerWidth < 1600; if (n !== wasNarrow) { wasNarrow = n; renderTabs(); } }, 150); }); }
+  renderTabs(); $('#tabs').addEventListener('wheel', (e) => { if (e.deltaY) { e.currentTarget.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
   refresh().then(async (st) => {
     applyTheme(st.theme); renderWlTabs(); drawWl(); if (!S.selected) S.selected = wlItems()[0] || null; wlSel = S.selected ? wlItems().indexOf(S.selected) : -1; drawWl();
     if (st.tomorrowAt) tomorrow = await safe(T.invoke('tomorrow', {})); renderTabs(); render(); loadCues();

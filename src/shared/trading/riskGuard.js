@@ -29,6 +29,7 @@ class RiskGuard {
     this.rollDay(); const L = this.limits; const t = this.now();
     if (this.killed) return { ok: false, code: 'killed', reason: 'Kill switch is ON. Resume trading first.' };
     if (this.halted && !exit) return { ok: false, code: 'halted', reason: this.halted.reason };
+    if (this.pre) { const r = this.pre(o, { exit }); if (r && r.ok === false) return r; } // Discipline Lock hook
     const qty = Number(o.quantity); if (!(qty > 0) || !Number.isInteger(qty)) return { ok: false, code: 'qty', reason: 'Quantity must be a positive whole number.' };
     if (!['BUY', 'SELL'].includes(o.transaction_type)) return { ok: false, code: 'side', reason: 'Side must be BUY or SELL.' };
     if (!exit && L.allowedSymbols.length && !L.allowedSymbols.includes(String(o.tradingsymbol).toUpperCase())) return { ok: false, code: 'symbol', reason: `${o.tradingsymbol} is not in your allowed-symbols list.` };
@@ -45,6 +46,9 @@ class RiskGuard {
     if (this.recent.length >= L.maxPerMin) return { ok: false, code: 'rate', reason: `Rate limit: max ${L.maxPerMin} orders/minute.` };
     return { ok: true };
   }
+  /** Shared ops/second budget for modifies & cancels (same ≤maxOps/s as orders). */
+  rateOk() { const t = this.now(); this.recent = this.recent.filter((x) => t - x < 60000); return this.recent.filter((x) => t - x < 1000).length < this.limits.maxOps; }
+  recordOp() { this.recent.push(this.now()); }
   record(o) { const t = this.now(); this.rollDay(); this.count++; this.recent.push(t); this.sigs.set(this.sig(o), t); if (this.sigs.size > 500) this.sigs.delete(this.sigs.keys().next().value); }
   status() { this.rollDay(); return { killed: this.killed, halted: this.halted, ordersToday: this.count, limits: this.limits }; }
 }

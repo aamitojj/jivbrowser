@@ -19,7 +19,7 @@
   function ideaCard(i, ctx) {
     const e = i.econ || {}; const t1 = (e.targets || [])[0]; const tl = (e.targets || [])[(e.targets || []).length - 1];
     return h('div', { class: 'jc-idea' + (i.actionable ? '' : ' na') },
-      h('div', { class: 'jc-ih' }, h('b', {}, `${i.n}.`), sideB(i.side), h('b', {}, i.symbol), i.demo ? h('span', { class: 'jc-tag' }, 'demo') : null, h('span', { class: 'jc-conf', title: 'Confidence of the heuristic setup' }, `${i.confidence}/100`)),
+      h('div', { class: 'jc-ih' }, h('b', {}, `${i.n}.`), sideB(i.side), h('b', {}, i.symbol), window.J && window.J.riskTag ? window.J.riskTag({ exchange: i.exchange || 'NSE', tradingsymbol: i.symbol }) : null, i.demo ? h('span', { class: 'jc-tag' }, 'demo') : null, h('span', { class: 'jc-conf', title: 'Confidence of the heuristic setup' }, `${i.confidence}/100`)),
       h('div', { class: 'jc-grid' },
         h('div', {}, h('span', {}, i.entryType === 'SL' ? 'Buy above' : 'Entry'), h('b', {}, inr(i.entryType === 'SL' ? i.trigger : i.entry))),
         h('div', {}, h('span', {}, 'Stop-loss'), h('b', { class: 'dn' }, inr(i.stop))),

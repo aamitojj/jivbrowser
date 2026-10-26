@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.6.0 — 2026-10-26
+Trader "Pro" features, chosen from research across Zerodha, Upstox, Angel One, Groww, Dhan, Fyers, 5paisa, Sensibull, Opstra, Streak, TradingView, Tickertape, Screener and trader forums. Paper mode is still the default. The AI still only proposes trades. These are data flags and ideas, not investment or tax advice.
+
+### Added (Trading window → **Pro ▾** menu)
+- **Discipline Lock** (`shared/trading/discipline.js`; Pro ▸ Discipline Lock; 🛡 pill in the header):
+  - **Limits:** daily max loss, a daily profit target, max trades per day, a cool-down after N losses, a revenge-trade window, and a profit-lock trail (start ₹ plus allowed giveback %).
+  - **Frozen after 09:15 IST:** limits can only be tightened until the next session. A limit counts only after net MTM, after estimated charges, stays past it for 5 s.
+  - **On a breach:** Jiv disarms rules and plans, cancels open orders, squares off with market protection (paced at ≤3 orders/s), and blocks new entries until the next trading day (weekends and NSE holidays are skipped). Exits stay allowed. Lock history is kept and audited.
+  - **Order-window checks:** an averaging-down warning, plus a revenge-trade tag prompt (planned / revenge / FOMO / tip). Picking "revenge" cancels the order.
+  - The UI states clearly that Jiv **cannot** switch on Zerodha's account kill switch, because Kite Connect has no API for it.
+- **Reliable exits** (`shared/trading/trail.js`; Pro ▸ Exits & trailing SL; red **EXIT ALL** button in the header, Shift+X, Ctrl+Alt+X):
+  - **Exit All** cancels every open order and squares off every position. It needs a real click or key press. There is an opt-in setting to skip the confirm dialog; LIVE mode still asks the system confirm.
+  - **SL-limit not-filled guard:** an SL order still open N s after its trigger is converted to MARKET once.
+  - **Local trailing SL** by points, % or ATR. It modifies the real broker SL, ratchets only in your favour, uses a min step, and stops at the cap of about 25 modifications per order. It only trails while Jiv is open.
+  - **GTT triggered-but-rejected detection:** a Windows notification, then one-click "Retry at market" or Dismiss. A paper demo rejection is included.
+- **Event Radar** (`shared/trading/radar.js`; Pro ▸ Event Radar):
+  - Shows results, board meetings, corporate actions, bulk/block deals, insider (PIT), SAST and pledge filings for the watchlist and holdings.
+  - Category chips, a text filter and a link to each source.
+  - Optional AI summary that sends only the public filing text.
+  - Windows notifications. Optional **Telegram alerts** (`shared/trading/telegram.js`) are outbound only, through your own bot: the token is stored encrypted with safeStorage, only a mask is shown, it is never logged or sent to the AI, and nothing is ever read from Telegram.
+- **Workspace & screens** (`shared/trading/layout.js`; Pro ▸ Workspace & screens):
+  - Pop-out windows for chart, option chain, positions, depth, OI Pro, radar and pulse.
+  - Layouts are saved per monitor arrangement and restored with a clamp to the primary display.
+  - Opt-in global hotkeys (Ctrl+Alt+T/C/O/P/D/X/K).
+  - All windows share one tick feed.
+  - RAM/CPU meter and a low-RAM mode.
+- **Smallcap Risk Badge + Tip check** (`shared/trading/riskBadge.js`; badges in the watchlist, order window, stock drawer and Ask Jiv idea cards; Pro ▸ Tip check):
+  - The badge score combines ASM/GSM, price band, liquidity, spread, volatility, gaps, delivery %, pledge % and pump-like moves.
+  - Tip check reads a pasted WhatsApp/Telegram/X tip locally. It extracts the symbols and levels, flags red-flag claims, and shows the SEBI warning.
+  - Labelled "Data flags, not advice".
+- **OI Pro** (`shared/trading/oiPro.js`; Pro ▸ OI Pro):
+  - Per-strike OI and OI change bars (OI profile).
+  - Intraday CE/PE OI-change and PCR trend chart.
+  - PCR of OI change, max-OI support/resistance, participant-wise OI (NSE file), and OI spike alerts.
+- **Ledger & tax P&L** (`shared/trading/ledger.js`; Pro ▸ Ledger & tax P&L):
+  - **Import:** Zerodha Console tradebook, P&L and ledger CSVs (auto-detected; bad rows skipped).
+  - **FY tax P&L:** intraday is speculative, delivery is STCG 20% / LTCG 12.5% above ₹1.25 L, and F&O counts as non-speculative business. It covers charges, set-off and carry-forward, with no grandfathering.
+  - **Analysis:** tax-loss harvesting ideas, a slippage report (expected vs filled), and a weekday × time-of-day P&L heatmap.
+  - **Records:** per-stock timeline (bonus, split, dividend) with intent tags, and CSV export.
+  - Labelled "Not tax advice".
+- **Market Pulse** (`shared/trading/pulse.js`; Pro ▸ Market Pulse):
+  - Sector heatmap and RRG-style rotation quadrants.
+  - FII/DII provisional flows.
+  - "Why is it moving?" matches watchlist moves to filings and news.
+  - **Paper bar replay** (step bars and practise buy/sell with simulated fills; nothing is sent to the broker).
+
+### Changed
+- `riskGuard` has a `pre` hook, used by the Discipline Lock to block entries but never exits.
+- `paperBroker` and the executor support `modify` (trailing and SL→MARKET), with Kite modify in live mode.
+- The header folds Scanner, Journal and Tools into More on windows narrower than 1600 px, so Pro, More, EXIT ALL and the kill switch always stay visible.
+
+### Tests
+- `tests/unit/v06_pro.test.js` and `v06_wiring.test.js` add 26 tests (214 total). They cover:
+  - discipline rules, the lock and the hook
+  - trailing SL maths and mocked broker modify
+  - the SL guard and GTT rejection
+  - the risk score and tip parser
+  - OI maths and the participant OI file
+  - CSV import and tax fixtures
+  - radar parsing, layout restore and Exit All trust
+  - Telegram: outbound only, never accepts inbound commands, token never leaked
+- The trading smoke visits every Pro view and saves screenshots `20-discipline` … `27-pulse`.
+
+### Limitations
+- The Discipline Lock works inside Jiv only, because there is no Kite kill-switch API.
+- Trailing SL and the SL guard run only while Jiv is open; the broker SL stays as the backstop.
+- `market_protection` on modify is not verified against live Kite.
+- NSE/BSE endpoints are unofficial, so they may be delayed or rate-limited. Pledge data can be missing.
+- Not tested against a real Kite account or a real Telegram bot.
+- Screenshots use demo data.
+
 ## 0.5.0 — 2026-10-26
 Adds Trading (Zerodha Kite Connect) and Stock Intelligence. Paper mode is the default. The AI can only propose trades. These are ideas, not investment advice.
 

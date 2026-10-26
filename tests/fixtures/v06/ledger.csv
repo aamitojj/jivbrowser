@@ -1,0 +1,4 @@
+particulars,posting_date,cost_center,voucher_type,debit,credit,net_balance
+Opening Balance,2026-04-01,,,0,0,10000.00
+Funds added using UPI,2026-04-02,NSE-EQ - Z,Bank Receipts,0,50000.00,60000.00
+Net settlement for Equity with settlement number: 2026123,2026-04-16,NSE-EQ - Z,Book Voucher,15012.50,0,44987.50
