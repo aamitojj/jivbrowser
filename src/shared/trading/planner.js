@@ -103,6 +103,7 @@ class Planner {
     const out = [];
     for (const p of this.plans.values()) {
       if (p.mode !== 'local' || p.state !== 'armed' || p.instrument_token !== tick.instrument_token) continue;
+      if (num(p.notBefore) > this.now()) continue;
       const st = market.status(this.now(), p.exchange); if (st.session !== 'open') continue;
       const w = p.when || { type: 'open' }; const px = tick.last_price;
       const ok = w.type === 'open' || (w.type === 'ltp_above' && px >= num(w.level)) || (w.type === 'ltp_below' && px <= num(w.level));
@@ -162,6 +163,27 @@ class Planner {
   }
   /** Server mode: GTT reported triggered/deleted by polling. */
   onGttStatus(id, status) { const p = this.plans.get(id); if (!p || p.state !== 'protected') return []; if (status === 'triggered') { p.state = 'done'; p.outcome = 'gtt'; this.log(p, 'GTT triggered'); } return []; }
+  /**
+   * Move the stop-loss of a live plan (e.g. trail it). Before the entry fills only the stored stop changes; for a
+   * protected local plan the old SL order is cancelled and a new one placed. GTT (server) stops must be edited in Kite.
+   */
+  modifyStop(id, trigger, { ltp } = {}) {
+    const p = this.plans.get(id); if (!p) throw new Error('No such plan'); if (FINAL.has(p.state)) throw new Error('Plan already ' + p.state);
+    const t = num(trigger); if (!(t > 0)) throw new Error('Give a valid stop-loss price.');
+    const ref = num(ltp) || num(p.fillPrice) || refPrice(p);
+    if (ref > 0 && p.side === 'BUY' && t >= ref) throw new Error(`For a BUY the stop-loss must be below the current price (₹${ref}).`);
+    if (ref > 0 && p.side === 'SELL' && t <= ref) throw new Error(`For a SELL the stop-loss must be above the current price (₹${ref}).`);
+    const live = ['protected', 'protecting', 'unprotected'].includes(p.state);
+    if (p.mode === 'server' && (p.gttId || live)) throw new Error('This plan\'s stop-loss is a GTT on Zerodha – change it in Kite → GTT (or cancel the plan and make a new one).');
+    const old = num(p.stop.trigger); p.stop = { ...p.stop, trigger: t }; p.prebuilt.sl = slParams(p, p.qty, this.mp);
+    this.log(p, `stop-loss moved ₹${old} → ₹${t}`);
+    if (!live) return { acts: [], old };
+    const acts = [];
+    if (p.orders.sl) { acts.push({ op: 'cancel', role: 'sl', orderId: p.orders.sl, plan: p.id }); this.byOrder.delete(String(p.orders.sl)); delete p.orders.sl; }
+    p.state = 'protecting';
+    acts.push({ op: 'place', role: 'sl', variety: 'regular', order: slParams(p, p.filledQty || p.qty, this.mp), plan: p.id });
+    return { acts, old };
+  }
   /** User cancel or kill switch. Cancels unfilled entries; with exits=true also cancels protective legs/GTT. */
   cancel(id, { exits = false } = {}) {
     const p = this.plans.get(id); if (!p || FINAL.has(p.state)) return [];

@@ -106,3 +106,14 @@ ul { margin:4px 0; padding-left:18px; }
 #top { gap:10px; } #top .brand { min-width:0; }
 @media (max-width: 1150px) { #status .mut { display:none; } }
 .ow .extra .row { flex-wrap:nowrap; } .ow .extra input[type=number] { width:130px; }
+/* Ask Jiv */
+.ask-log{height:calc(100vh - 290px);min-height:260px;overflow:auto;padding:4px 2px;display:flex;flex-direction:column;gap:6px}
+.ask-msg{max-width:min(760px,92%);padding:7px 10px;border-radius:10px;background:var(--bg2,rgba(127,127,127,.08))}
+.ask-msg.me{align-self:flex-end;background:#2b7de9;color:#fff}
+.ask-msg.bot{align-self:flex-start;width:min(760px,92%)}
+.ask-msg.err{border:1px solid #e5484d}
+.ask-txt{white-space:pre-wrap}
+.ask-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.ask-chips button{font-size:12px}
+.ask-row{display:flex;gap:8px}
+.ask-in{flex:1;min-width:0}

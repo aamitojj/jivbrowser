@@ -208,3 +208,4 @@ tr.au-blocked td { color: #c5221f; } tr.au-approved td, tr.au-allowed td { color
 .about-logo { height: 190px; display: flex; align-items: center; justify-content: center; }
 .about h3 { margin: 6px 0 0; }
 .tab .fav.brandfav { background: none; object-fit: contain; border-radius: 3px; }
+.msg.trade { max-width: 100%; width: 100%; white-space: normal; }

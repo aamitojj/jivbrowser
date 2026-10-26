@@ -24,6 +24,10 @@ Open it from **Jiv menu → Trading (Zerodha)**, or go to **Settings → Trading
   - 5-level depth with an imbalance analysis
   - **fundamentals** (market cap, free float, P/E, sector/industry, face value, from NSE's public quote API; skipped gracefully if blocked)
   - events, news with sentiment, a technical summary and a suggested setup (→ order, rule or planner)
+- **💬 Ask Jiv** (Trading tab and the main chat dock):
+  - Ask "what should I buy today?" to get plain-language ideas: entry, stop-loss, targets, qty, capital, and profit/loss after charges.
+  - Type orders like "buy 10 INFY at 1450 sl 1420 target 1500", "place idea 1" or "execute these" to get an order ticket.
+  - Nothing is sent until you click **Confirm** or type "confirm". Tickets expire in 2 minutes. The AI can never confirm an order.
 - **Status bar:** session, tick feed, p50/p95 latency and keyboard hints.
 
 | Tab | What it does |

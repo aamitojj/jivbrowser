@@ -33,6 +33,7 @@ const setupGen = require('../../shared/trading/setup');
 const { NewsService } = require('./newsHost');
 const stockLib = require('../../shared/trading/stock');
 const tomorrowLib = require('../../shared/trading/tomorrow');
+const { TradeChat } = require('../../shared/trading/tradeChat');
 
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
 const SECRETS = 'trading-secrets.bin';
@@ -243,7 +244,7 @@ function createTrading(deps) {
     audit({ kind: 'mode', mode: 'live' }); startWarm(); save(); pushState(); return true;
   }
   function setPaper(why = 'user') { S.mode = 'paper'; for (const r of engine.list()) r.liveConfirmed = false; audit({ kind: 'mode', mode: 'paper', why }); save(); pushState(); return true; }
-  async function confirmLive(title, detail) { if (S.mode !== 'live' || SMOKE) return true; const r = await dialog.showMessageBox(twin, { type: 'warning', buttons: ['Cancel', 'Send LIVE'], defaultId: 0, cancelId: 0, title, message: title, detail }); return r.response === 1; }
+  async function confirmLive(title, detail, parent) { if (S.mode !== 'live' || SMOKE) return true; const win = parent && !parent.isDestroyed() ? parent : twin && !twin.isDestroyed() ? twin : null; const opts = { type: 'warning', buttons: ['Cancel', 'Send LIVE'], defaultId: 0, cancelId: 0, title, message: title, detail }; const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts); return r.response === 1; }
   function startWarm() { if (warmTimer) return; warmTimer = setInterval(() => { if (kite && S.mode === 'live') kite.warm().then((ms) => push('trd:warm', { ms, at: now() })).catch(() => {}); }, 20000); if (warmTimer.unref) warmTimer.unref(); if (kite) kite.warm().catch(() => {}); }
   function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); } catch { /* ignore */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state))) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
 
@@ -352,10 +353,10 @@ function createTrading(deps) {
     try { timeSync = await timesync.measure(); out.checks.push({ name: 'PC clock', ok: Math.abs(timeSync.offset) < 1000, detail: `offset ${Math.round(timeSync.offset)} ms (${timeSync.source})` }); } catch (e) { out.checks.push({ name: 'PC clock', ok: false, detail: e.message }); }
     out.ok = out.checks.every((c) => c.ok); return out;
   }
-  async function planArm(id) {
+  async function planArm(id, { confirmed = false } = {}) {
     const p = planner.get(id); if (!p) throw new Error('No such plan');
     const g = guard.check(p.prebuilt.entry, { ltp: Number(p.entry.price) || Number(p.entry.trigger) || (lastTick.get(Number(p.instrument_token)) || {}).last_price, allowAfterHours: true }); if (!g.ok) throw new Error(g.reason);
-    if (!(await confirmLive('Arm this plan LIVE?', `${p.side} ${p.qty} ${p.tradingsymbol} · entry ${p.entry.type}${p.entry.price ? ' ₹' + p.entry.price : ''} · stop ₹${p.stop.trigger} · target ₹${p.target.price || '-'} · ${p.mode === 'server' ? 'AMO + GTT OCO on Zerodha' : 'local OCO (keep Jiv running)'}. Fill price and queue position are not guaranteed.`))) throw new Error('Cancelled.');
+    if (!confirmed && !(await confirmLive('Arm this plan LIVE?', `${p.side} ${p.qty} ${p.tradingsymbol} · entry ${p.entry.type}${p.entry.price ? ' ₹' + p.entry.price : ''} · stop ₹${p.stop.trigger} · target ₹${p.target.price || '-'} · ${p.mode === 'server' ? 'AMO + GTT OCO on Zerodha' : 'local OCO (keep Jiv running)'}. Fill price and queue position are not guaranteed.`))) throw new Error('Cancelled.');
     if (S.mode === 'live') { p.prebuiltBody = { entry: exec.prebuild(p.prebuilt.entry), sl: exec.prebuild(p.prebuilt.sl), target: p.prebuilt.target ? exec.prebuild(p.prebuilt.target) : null }; startWarm(); if (kite) kite.warm().catch(() => {}); }
     p.armedLive = S.mode === 'live';
     const lt = lastTick.get(Number(p.instrument_token)); await doActions(planner.arm(id, { ltp: lt && lt.last_price })); resubscribe(); save(); return planner.get(id);
@@ -414,6 +415,122 @@ function createTrading(deps) {
       return exec.placeGtt(gttOco({ ...g, ltp: (lt && lt.last_price) || setup.entry }), { source: 'setup' });
     }
     throw new Error('Unknown target');
+  }
+
+
+  // ---------- chat trading (ideas + orders by chat command; the user confirms every ticket) ----------
+  const lastInput = { trading: 0, dock: 0 };
+  const REAL_INPUT = new Set(['mouseDown', 'mouseUp', 'keyDown', 'rawKeyDown', 'char', 'keyUp']);
+  function trackInput(wc, surface) { wc.on('input-event', (_e, inp) => { if (inp && REAL_INPUT.has(inp.type)) lastInput[surface] = Date.now(); }); }
+  const recentInput = (surface) => Date.now() - (lastInput[surface] || 0) < 5000;
+  const setupCache = new Map();
+  function resolveSym(c, exchange = 'NSE') {
+    const u = String(c || '').toUpperCase().trim(); if (!/^[A-Z0-9&][A-Z0-9&_.-]{0,39}$/.test(u)) return null;
+    const ex = exchange === 'BSE' ? 'BSE' : 'NSE';
+    const real = instruments.find((i) => i.exchange === ex && i.tradingsymbol === u && (!i.segment || i.segment === ex));
+    if (real) return real;
+    const demo = sim.DEMO.find((d) => d.tradingsymbol === u || d.tradingsymbol === 'DEMO-' + u.replace(/^DEMO-/, ''));
+    if (demo && S.mode !== 'live') return { ...demo, demo: true };
+    return null;
+  }
+  async function ltpOf(inst) {
+    const token = Number(inst && inst.instrument_token); const t = token && lastTick.get(token); if (t && t.last_price) return t.last_price;
+    const real = inst && inst.tradingsymbol && findSym(inst.exchange || 'NSE', inst.tradingsymbol);
+    if (kite && real && real.instrument_token < 9000000) { try { const q = await kite.ltp([`${real.exchange}:${real.tradingsymbol}`]); const v = Object.values(q)[0]; if (v && v.last_price) return v.last_price; } catch { /* fall back */ } }
+    if (real) { try { const c = await history(real.instrument_token, 'day', 5); if (c.length) return c[c.length - 1].close; } catch { /* none */ } }
+    return null;
+  }
+  async function setupOf(inst, { allowShort = false, intraday = false } = {}) {
+    const k = `${inst.exchange}:${inst.tradingsymbol}:${allowShort}:${intraday}`; const c = setupCache.get(k);
+    if (c && now() - c.at < 60e3) return c.st;
+    const st = await makeSetup({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, allowShort, intraday }); setupCache.set(k, { at: now(), st }); return st;
+  }
+  function nextOpenTs() { const d = nextSessionDate(); return d ? Date.parse(d + 'T09:15:00+05:30') : null; }
+  async function aiPhrase(slim) {
+    const prov = activeProvider(); if (!prov) return null;
+    const msgs = [{ role: 'system', content: 'Rewrite these stock trade ideas for a beginner in 2-3 short plain sentences (Indian English). Use ONLY numbers that appear in the JSON, never new prices. Do not tell the user to skip the stop-loss. Do not say anything is guaranteed. No markdown.' }, { role: 'user', content: JSON.stringify(slim).slice(0, 4000) }];
+    const r = await providers.chat(prov, store.getKey(prov.id), msgs, { temperature: 0.2, maxTokens: 220, timeoutMs: 15000 });
+    audit({ kind: 'ai', action: 'chat ideas phrasing', provider: prov.name }); return r.text;
+  }
+  async function aiExtract(text) {
+    const prov = activeProvider(); if (!prov) return null;
+    const msgs = [{ role: 'system', content: 'Extract ONE stock order from the user\'s message as JSON with exactly these keys: side ("BUY"|"SELL"), qty (integer), symbol (NSE symbol, uppercase), exchange ("NSE"|"BSE"), priceType ("market"|"limit"|"stop"), price (number or null), sl (number or null), targets (array of numbers), product ("CNC"|"MIS"|null), when ("now"|"tomorrow"). If anything is unclear reply {}. Reply with JSON only. You cannot place or confirm orders.' }, { role: 'user', content: String(text).slice(0, 160) }];
+    const r = await providers.chat(prov, store.getKey(prov.id), msgs, { temperature: 0, maxTokens: 200, timeoutMs: 15000 });
+    audit({ kind: 'ai', action: 'chat order extract', provider: prov.name });
+    const m = String(r.text || '').match(/\{[\s\S]*\}/); if (!m) return null; const o = JSON.parse(m[0]); return o && Object.keys(o).length ? o : null;
+  }
+  const chatPlans = () => planner.list();
+  async function executeTicket(t, parent) {
+    if (guard.killed) throw new Error('Kill switch is ON – nothing was sent.');
+    if (t.mode !== S.mode) throw new Error('Trading mode changed – ask again.');
+    if (S.mode === 'live') {
+      if (t.orders.some((o) => o.demo)) throw new Error('Demo symbols cannot be traded LIVE.');
+      if (!(await confirmLive('Send LIVE from chat?', `${t.summary}\\n\\nReal money. Fill price and queue position are not guaranteed.`, parent))) throw new Error('Cancelled in the LIVE confirmation dialog – nothing was sent.');
+      startWarm();
+    }
+    const out = [];
+    for (const o of t.orders) {
+      const label = t.kind === 'cancel' ? `Cancel ${o.side} ${o.qty} ${o.symbol} (${o.orderId})` : t.kind === 'modify_sl' ? `${o.symbol} stop-loss ₹${o.from} → ₹${o.to}` : `${o.side} ${o.qty} ${o.symbol}`;
+      try {
+        if (t.kind === 'cancel') { const r = await exec.cancel(o.orderId); out.push({ ok: r !== false, label, detail: r !== false ? 'cancel sent' : 'could not cancel (already filled/cancelled?)' }); continue; }
+        if (t.kind === 'modify_sl') {
+          const p = planner.get(o.planId); if (!p) throw new Error('plan no longer exists');
+          const lt = lastTick.get(Number(p.instrument_token));
+          const r = planner.modifyStop(o.planId, o.to, { ltp: lt && lt.last_price });
+          if (S.mode === 'live' && p.prebuiltBody) p.prebuiltBody.sl = exec.prebuild(p.prebuilt.sl);
+          const cancels = r.acts.filter((a) => a.op === 'cancel'); const rest = r.acts.filter((a) => a.op !== 'cancel');
+          let cancelOk = true; for (const a of cancels) { try { const c = await exec.cancel(a.orderId); if (c === false) cancelOk = false; } catch (e) { cancelOk = false; audit({ kind: 'plan', action: 'modify_cancel', error: e.message }); } }
+          if (!cancelOk) { p.state = 'unprotected'; notify('Stop-loss change failed', `${p.tradingsymbol}: the old stop-loss could not be cancelled, so no new one was placed. Check Orders now.`, true); out.push({ ok: false, label, detail: 'old stop-loss could not be cancelled – new one NOT placed; check Orders' }); save(); continue; }
+          await doActions(rest); push('trd:plan', planner.get(p.id)); save();
+          out.push({ ok: true, label, detail: rest.length ? `new stop-loss placed (${planner.get(p.id).state})` : 'plan updated' }); continue;
+        }
+        if (o.route === 'exit') {
+          for (const p of planner.list()) if (p.tradingsymbol === o.symbol && ['protected', 'protecting', 'unprotected'].includes(p.state)) await doActions(planner.cancel(p.id, { exits: true }));
+          const v = market.varietyNow(now(), o.exchange, { orderType: 'MARKET' }); if (!v.variety) throw new Error(v.reason || 'market closed');
+          const r = await exec.place({ exchange: o.exchange, tradingsymbol: o.symbol, transaction_type: o.side, quantity: o.qty, product: o.product, order_type: 'MARKET', validity: 'DAY', tag: 'jivchat', market_protection: S.marketProtection }, { variety: v.variety, source: 'chat', exit: true, ltp: o.refLtp });
+          out.push({ ok: r.ok, label, detail: r.ok ? `exit order ${r.order_id} sent` : `blocked: ${r.reason}` }); continue;
+        }
+        if (o.route === 'plan') {
+          const input = { mode: o.planMode, exchange: o.exchange, tradingsymbol: o.symbol, side: o.side, qty: o.qty, product: o.product, entry: o.orderType === 'MARKET' ? { type: 'MARKET' } : o.orderType === 'SL' ? { type: 'SL', trigger: o.trigger, price: o.price } : { type: 'LIMIT', price: o.price }, stop: { trigger: o.sl, type: 'SL-M' }, target: o.target ? { price: o.target } : {}, source: 'chat', ticket: t.id };
+          if (o.notBefore) input.notBefore = o.notBefore;
+          const p = await planCreate(input);
+          try { await planArm(p.id, { confirmed: true }); } catch (e) { try { planner.remove(p.id); } catch { /* keep */ } throw e; }
+          const q = planner.get(p.id); push('trd:plan', q);
+          out.push({ ok: !['error', 'rejected'].includes(q.state), label, detail: q.state === 'armed' ? `plan armed – ${o.notBefore ? 'entry goes at the next 09:15 open' : 'entry goes on the next tick in market hours'}; stop-loss${o.target ? ' + target' : ''} after the fill (local)` : `plan ${q.state}${q.orders.entry ? ` – entry order ${q.orders.entry}` : ''}${q.mode === 'server' ? '; GTT stop-loss + target after the fill' : ''}${q.error ? ' – ' + q.error : ''}` });
+          continue;
+        }
+        const ord = { exchange: o.exchange, tradingsymbol: o.symbol, transaction_type: o.side, quantity: o.qty, product: o.product, order_type: o.orderType, validity: 'DAY', tag: 'jivchat' };
+        if (o.price) ord.price = o.price; if (o.trigger) ord.trigger_price = o.trigger; if (o.orderType === 'MARKET' || o.orderType === 'SL-M') ord.market_protection = S.marketProtection;
+        const v = market.varietyNow(now(), o.exchange, { orderType: o.orderType }); if (!v.variety) throw new Error(v.reason || 'orders cannot be placed now');
+        const r = await exec.place(ord, { variety: v.variety, source: 'chat', exit: !!o.holdingExit, ltp: o.refLtp, meta: { ticket: t.id } });
+        out.push({ ok: r.ok, label, detail: r.ok ? `${v.variety === 'amo' ? 'AMO ' : ''}order ${r.order_id} sent` : `blocked: ${r.reason}` });
+      } catch (e) { out.push({ ok: false, label, detail: e.message }); }
+    }
+    pushState(); return out;
+  }
+  const chatDeps = (parent) => ({
+    now, mode: () => S.mode, disclaimerAccepted: () => !!S.disclaimerAccepted, killed: () => (guard.killed ? (guard.halted && guard.halted.reason) || 'kill switch' : null), loggedIn: () => !!kite,
+    resolve: async (c, ex) => resolveSym(c, ex), ltp: (i) => ltpOf(i), setup: (i, o) => setupOf(i, o),
+    tomorrow: () => (tomorrowCache ? tomorrowCache : buildTomorrow({})), scan: (u) => eodScan({ universe: u, top: 10 }),
+    watchlist: async () => { const out = []; for (const w of S.watchlists) for (const it of w.items) { const i = findSym(it.exchange, it.tradingsymbol); if (i) out.push(i.instrument_token >= 9000000 ? { ...i, demo: true } : i); } for (const p of paper.positions()) { const i = findSym(p.exchange || 'NSE', p.tradingsymbol); if (i) out.push(i); } return out; },
+    circuit: async (i) => { if (!kite || !i || Number(i.instrument_token) >= 9000000) return null; try { const q = Object.values(await quotes([`${i.exchange}:${i.tradingsymbol}`]))[0]; return q ? { upper: q.upper_circuit_limit, lower: q.lower_circuit_limit } : null; } catch { return null; } },
+    settings: () => ({ capital: S.capital, riskPct: S.riskPct, limits: guard.limits }),
+    positions: async () => (S.mode === 'live' && kite ? ((await kite.positions()).net || []) : paper.positions()),
+    holdings: async () => (S.mode === 'live' && kite ? kite.holdings() : []),
+    openOrders: () => H.orders(), plans: async () => chatPlans(),
+    window: (ex, ot) => market.varietyNow(now(), ex || 'NSE', { orderType: ot }), nextOpenTs, marketInfo: () => market.status(now(), 'NSE'),
+    guardCheck: (o, { ltp, exit }) => guard.check(o, { ltp, exit, allowAfterHours: true }),
+    aiPhrase: activeProvider && activeProvider() ? aiPhrase : null, aiExtract: activeProvider && activeProvider() ? aiExtract : null,
+    execute: (t) => executeTicket(t, parent), audit: (e) => audit(e), ready: () => { if (!started) start(); },
+  });
+  const tradeChat = new TradeChat(chatDeps(null));
+  /** Refresh deps per call so the AI provider / parent window are current. */
+  function chatFor(parent) { tradeChat.d = chatDeps(parent); return tradeChat; }
+  /** Entry points. `userInput` must be computed by the caller from real input events of that surface's webContents. */
+  async function chatMessage({ text, surface, userInput, parent }) { return chatFor(parent).handle({ text: String(text || '').slice(0, 2000), surface, origin: 'user', userInput: !!userInput }); }
+  async function chatConfirm({ id, nonce, isTrusted, surface, userInput, parent }) {
+    if (!isTrusted) { audit({ kind: 'chat', action: 'confirm_refused', code: 'untrusted_event' }); return { text: 'Confirmation must be a real click.', trade: { kind: 'error', code: 'untrusted' } }; }
+    return chatFor(parent).confirm({ id, nonce, via: 'click', surface, origin: 'user', userInput: !!userInput });
   }
 
   // ---------- state ----------
@@ -542,6 +659,9 @@ function createTrading(deps) {
     stock: (o) => stockDetail(o), margin: (o) => marginFor(o), cues: () => globalCues(),
     tomorrow: ({ rebuild, includeEod, universe: u } = {}) => (rebuild || !tomorrowCache ? buildTomorrow({ includeEod, universe: u }) : tomorrowCache),
     setTheme: ({ theme }) => { S.theme = theme === 'dark' ? 'dark' : 'light'; save(); return S.theme; },
+    chat: ({ text }) => chatMessage({ text, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
+    chatConfirm: ({ id, nonce, isTrusted }) => chatConfirm({ id, nonce, isTrusted, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
+    chatCancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
     amoInfo: ({ exchange, orderType }) => market.amoWindow(now(), exchange || 'NSE', { orderType }),
   };
   const slimIdea = (r) => ({ symbol: r.symbol, side: r.side, score: r.score ?? r.strength, changePct: r.changePct ?? r.gapPct, volRatio: r.volRatio, delivPct: r.delivPct, atrPct: r.atrPct, imbalance: r.imbalance, reasons: r.reasons, levels: r.levels });
@@ -555,6 +675,7 @@ function createTrading(deps) {
     registerIpc();
     twin = new BrowserWindow({ width: 1440, height: 920, minWidth: 1000, minHeight: 640, title: 'Jiv Trading – Zerodha', icon, autoHideMenuBar: true, backgroundColor: S.theme === 'dark' ? '#16181d' : '#ffffff', webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
     twin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    trackInput(twin.webContents, 'trading');
     twin.webContents.on('will-navigate', (e) => e.preventDefault());
     twin.loadFile(html);
     twin.on('closed', () => { twin = null; });
@@ -570,6 +691,12 @@ function createTrading(deps) {
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
   function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); try { saveNow(); } catch { /* ignore */ } started = false; }
-  return { open, start, stop, propose, state, kill, H, _internals: { engine, planner, guard, paper, exec, onTicks, S } };
+  const dock = {
+    track: (wc) => trackInput(wc, 'dock'),
+    message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
+    confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
+    cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
+  };
+  return { open, start, stop, propose, state, kill, H, dock, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER };

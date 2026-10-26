@@ -4,7 +4,7 @@
 (function () {
   const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText } = J;
 
-  const MAIN = [['dash', 'Dashboard'], ['chart', 'Chart'], ['depth', 'Depth'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['rules', 'Rules'], ['planner', 'Planner'], ['scanner', 'Scanner'], ['tomorrow', 'Tomorrow'], ['journal', 'Journal'], ['tools', 'Tools']];
+  const MAIN = [['dash', 'Dashboard'], ['ask', '💬 Ask Jiv'], ['chart', 'Chart'], ['depth', 'Depth'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['rules', 'Rules'], ['planner', 'Planner'], ['scanner', 'Scanner'], ['tomorrow', 'Tomorrow'], ['journal', 'Journal'], ['tools', 'Tools']];
   const MORE = [['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));

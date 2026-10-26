@@ -98,12 +98,50 @@ async function runTrading(ctx, { step, outDir }) {
   await go('chart', 2500); await shot('16-dark-chart');
   await js("document.querySelector('#themeBtn').click()"); await wait(400);
 
+
+  // chat trading: plain-language ideas → ticket → real-click confirm (paper, demo data)
+  const realClick = async (sel) => { const r = await js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`); if (!r) return false; await wait(150); tw.focus(); tw.webContents.focus(); tw.webContents.sendInputEvent({ type: 'mouseDown', x: r.x, y: r.y, button: 'left', clickCount: 1 }); tw.webContents.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 }); return true; };
+  const askSend = async (text) => { await js(`document.querySelector('.ask-in').value = ${JSON.stringify(text)}`); return realClick('.ask-row button'); };
+  await go('ask', 800);
+  step('Ask Jiv tab renders', await js("!!document.querySelector('.ask-log') && !!document.querySelector('.ask-in')"));
+  await askSend('What should I buy today?');
+  const gotIdeas = await until("document.querySelectorAll('.ask-log .jc-idea').length > 0 || /No |nothing|no trade/i.test(document.querySelector('.ask-log').lastElementChild.innerText)", 25000);
+  const ideaTxt = await js("(document.querySelector('.ask-log .jc-card') || {}).innerText || document.querySelector('.ask-log').lastElementChild.innerText");
+  step('chat ideas: side, entry, stop-loss, targets, qty, P&L after charges, "not investment advice"', gotIdeas && /Stop-loss/.test(ideaTxt) && /At SL/.test(ideaTxt) && /after charges/.test(ideaTxt) && /not investment advice/i.test(ideaTxt), ideaTxt.slice(0, 400));
+  await js("(() => { const c = document.querySelector('.ask-log .jc-card'); if (c) c.closest('.ask-msg').scrollIntoView({ block: 'start' }); })()");
+  await shot('17-chat-ideas');
+  const nIdeas = await js("document.querySelectorAll('.ask-log .jc-idea button').length");
+  if (nIdeas) await askSend('place idea 1');
+  else { const px = await js("(() => { for (const t of window.J.S.ticks.values()) if (t.instrument_token >= 9000000) return t.last_price; return null; })()"); await askSend(`buy 5 RELIANCE at market sl ${Math.floor(px * 0.98)} target ${Math.ceil(px * 1.03)}`); }
+  const gotTicket = await until("!!document.querySelector('.ask-log .jc-ticket')", 15000);
+  const tkTxt = await js("(document.querySelector('.ask-log .jc-ticket') || {}).innerText || document.querySelector('.ask-log').lastElementChild.innerText");
+  step('chat order ticket: PAPER badge, SL, target, loss/profit after charges, Confirm button', gotTicket && /PAPER/.test(tkTxt) && /Confirm/.test(tkTxt) && /chg ~/.test(tkTxt), tkTxt.slice(0, 400));
+  await shot('18-chat-order-ticket');
+  // a programmatic confirm (no real input on this window for >5 s) must be refused – like an AI/tool call would be
+  await wait(5600);
+  const tk = trading._internals.tradeChat.book.latestFor('trading');
+  const refused = tk ? await trading.H.chatConfirm({ id: tk.id, nonce: tk.nonce, isTrusted: true }) : null;
+  step('confirm without a real user input event is refused', !!refused && refused.trade && refused.trade.code === 'no_input', refused && refused.text);
+  const refusedAi = tk ? await trading._internals.tradeChat.handle({ text: 'confirm', surface: 'trading', origin: 'ai', userInput: true }) : null;
+  step('confirm from AI origin is refused', !!refusedAi && refusedAi.trade.kind === 'error');
+  const plansBefore = trading._internals.planner.list().length;
+  await realClick('.ask-log .jc-ticket .jc-acts .jc-btn');
+  const confirmed = await until("[...document.querySelectorAll('.ask-log .jc-res')].length > 0", 15000);
+  const resTxt = await js("[...document.querySelectorAll('.ask-log .jc-card')].pop().innerText");
+  step('real click on Confirm executes the ticket (paper)', confirmed && /✅/.test(resTxt), resTxt.slice(0, 300));
+  step('chat order created a plan with stop-loss', trading._internals.planner.list().length > plansBefore || /order .* sent/.test(resTxt), { before: plansBefore, after: trading._internals.planner.list().length });
+  await js("(() => { const c = [...document.querySelectorAll('.ask-log .jc-ticket')].pop(); if (c) c.closest('.ask-msg').scrollIntoView({ block: 'start' }); })()");
+  await shot('19-chat-confirmed');
+  const dockR = await trading.dock.message({ text: 'what should I buy today?' });
+  step('dock chat routes trading questions to the deterministic advisor', !!dockR && dockR.trade && ['ideas', 'info'].includes(dockR.trade.kind), dockR && dockR.text.slice(0, 120));
+  step('dock chat ignores normal questions', (await trading.dock.message({ text: 'Summarise this page' })) === null);
+
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
   step('trading renderer is sandboxed (no node, narrow bridge)', leak === 'invoke,on', leak);
   const forbid = await js("window.trd.invoke('../x').then(() => 'allowed', (e) => 'blocked')");
   step('trading bridge rejects bad channel names', forbid === 'blocked');
   step('no renderer errors in trading window', errors.length === 0, errors.slice(0, 5));
-  step('trading screenshots saved', shots.length >= 14, { dir: shotsDir, count: shots.length });
+  step('trading screenshots saved', shots.length >= 17, { dir: shotsDir, count: shots.length });
   tw.close();
 }
 module.exports = { runTrading };

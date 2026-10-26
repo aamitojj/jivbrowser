@@ -37,6 +37,42 @@ Adds Trading (Zerodha Kite Connect) and Stock Intelligence. Paper mode is the de
   - event calendar, and plans sent to the Planner as drafts
 - **Tests:** `tests/unit/v05_trading_ui.test.js` (8 tests). The trading smoke now covers 43 steps and saves 16 screenshots (`AIB_TRADING_SHOTS=<dir>`).
 
+- **💬 Ask Jiv: trade ideas and orders in plain words.** Available in the main chat dock and as the new **Ask Jiv** tab in the Trading window.
+  - **Ideas** ("what should I buy today?", "ideas for tomorrow", "smallcap ideas", "should I buy INFY?"):
+    - BUY/SELL, entry, stop-loss and targets
+    - qty from your risk settings, and the capital needed
+    - profit at each target and loss at the SL, in ₹ and %, **after charges**
+    - R:R, confidence, a short reason and tips
+    - always labelled "Idea, not investment advice"
+    - The numbers are deterministic, from the setup engine, and work offline. An AI provider (if set) may only re-phrase them. Any rephrasing that adds a number, JSON/markup, guarantees or skip-the-SL advice is discarded.
+  - **Orders by chat**, for example:
+    - "buy 10 INFY at 1450 sl 1420 target 1500"
+    - "INFY 5 share kharido 1450 pe, SL 1420"
+    - "buy 5 TCS tomorrow at open sl 2% target 4%" (a % SL or target is worked out from the entry; an SL more than 25% away is refused as a likely typo)
+    - "place idea 1" / "execute these"
+    - "sell 5 SBIN", "exit all", "cancel order X", "move SL of INFY to 1430"
+  - The parser is deterministic English/Hinglish. The AI is only a validated fallback for unclear wording.
+  - Each command produces an **order ticket** showing:
+    - side, symbol, qty, price, SL, target and product
+    - estimated charges and max loss/profit
+    - a PAPER/LIVE badge and an expiry countdown
+  - "Execute these" produces one combined ticket.
+- **Confirmation safety:**
+  - Nothing is sent until **you** click Confirm or type "confirm"/"yes" as your next message to that ticket.
+  - The main process only accepts a confirmation within 5 s of a real keyboard/mouse input event on that window. Clicks also need the ticket's one-time nonce.
+  - AI output, page/news text, tool calls and stale tickets can never confirm.
+  - Tickets expire after 2 minutes and are single-use. If the price drifts more than 1%, you get a fresh quote.
+  - LIVE also needs the live toggle and a native one-line summary dialog. Demo symbols are refused in live mode.
+  - The kill switch, risk limits, rate limits, AMO timing and the audit log all apply.
+- Planner: `notBefore` (for "tomorrow at open" plans) and `modifyStop`.
+- **Tests:** `tests/unit/v05_trading_chat.test.js` (14 tests) covers:
+  - the parser: good, ambiguous and malicious input, including news injection
+  - P&L after charges
+  - ticket expiry and binding
+  - AI-can't-confirm
+  - multi-order tickets
+  - The trading smoke now has 52 steps and saves 19 screenshots.
+
 ### Notes
 - Live trading needs a Kite Connect subscription (₹500/month) and a registered static IP. It has not yet been tested against a real Kite account.
 - NSE/BSE web endpoints are unofficial and may change.

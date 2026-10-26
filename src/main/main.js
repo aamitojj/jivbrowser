@@ -828,6 +828,10 @@ async function screenshotB64() {
 }
 
 async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, screenshot = false, translateTo = null }) {
+  // trading ideas / orders by chat command (deterministic; orders only become a ticket the user must confirm)
+  if (trading && trading.dock && text && !fileIds.length && !screenshot && !translateTo) {
+    try { const r = await trading.dock.message({ text, parent: win }); if (r) return { text: r.text, trade: r.trade || null }; } catch { /* fall through to normal chat */ }
+  }
   const prov = activeProvider();
   let page = null;
   const t = activeTab();
@@ -1170,6 +1174,9 @@ function registerIpc() {
   handle('agent:click', ({ bid, confirmed }) => click(bid, confirmed));
   handle('agent:focus', async (fid) => { const t = activeTab(); if (t) await bridge.focusField(t.view.webContents, fid); });
   handle('chat:send', (o) => chatSend(o));
+  // chat order tickets: only the dock renderer (sender-checked) with a real click (isTrusted + recent input event on win)
+  handle('trading:chatConfirm', (o) => trading.dock.confirm({ id: o && o.id, nonce: o && o.nonce, isTrusted: !!(o && o.isTrusted), parent: win }));
+  handle('trading:chatCancel', (o) => trading.dock.cancel({ id: o && o.id }));
   handle('research:run', () => runStartupResearch(true));
   handle('open:external', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
 
@@ -1309,6 +1316,7 @@ app.whenReady().then(async () => {
   splash = branding.createSplash({ version: app.getVersion(), minMs: SMOKE ? 2500 : 1100 });
   if (SMOKE) splash.win.webContents.once('did-finish-load', () => setTimeout(() => { if (!splash.win.isDestroyed()) splash.win.webContents.capturePage().then((img) => { global.__splashPng = img.toPNG(); }).catch(() => {}); }, 1200));
   createWindow();
+  if (trading && trading.dock && win) trading.dock.track(win.webContents);
   loadExtensions().catch(() => {});
   taskbarAnim = branding.createTaskbarAnimator(() => win);
   global.__taskbarAnim = taskbarAnim;

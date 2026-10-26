@@ -682,6 +682,7 @@ async function sendChat(text, opts = {}) {
     if (r.needsCloudConsent) {
       return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => { e.target.parentElement.remove(); sendChat(text, { ...opts, allowCloud: true, resend: true }); } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
     }
+    if (r.trade) { showTradeReply(r); state.history.push({ role: 'assistant', content: r.text || '' }); return; }
     addMsg('assistant', r.text || '(empty reply)', { actions: actionButtons(r.actions, text) });
     if (r.warning) sys(r.warning, true);
     state.history.push({ role: 'assistant', content: r.text || '' });
@@ -689,6 +690,22 @@ async function sendChat(text, opts = {}) {
 }
 $('#send').onclick = () => sendChat($('#input').value);
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(e.target.value); } });
+
+// ---------- chat trading (ideas / order tickets; Confirm needs a real click, main re-checks it) ----------
+const tradeCtx = {
+  send: (t) => sendChat(t),
+  confirm: (o) => aib.invoke('trading:chatConfirm', o),
+  cancel: (o) => aib.invoke('trading:chatCancel', o),
+  onReply: (r) => { if (r) showTradeReply(r); },
+};
+function showTradeReply(r) {
+  const card = window.JivChatCards && r.trade ? window.JivChatCards.render(r.trade, tradeCtx) : null;
+  const acts = r.trade && r.trade.openTrading ? [el('button', { class: 'primary', text: 'Open 💹 Trading', onclick: () => ROUTES.trading() })] : [];
+  if (!card) return addMsg('assistant', r.text || '(empty reply)', { actions: acts, warn: r.trade && r.trade.kind === 'error' });
+  const lead = r.trade.kind === 'ideas' ? String(r.text || '').split('\n\n')[0] : '';
+  const m = addMsg('assistant', lead && r.trade.kind === 'ideas' && /^In short:/.test(lead) ? lead : (r.trade.kind === 'ticket' ? 'Here is your order ticket – check it, then Confirm:' : r.trade.kind === 'result' ? 'Done:' : 'Here are some ideas (in simple words):'), {});
+  m.classList.add('trade'); m.append(card); $('#messages').scrollTop = 1e9; return m;
+}
 
 function renderQuick() {
   const box = $('#quick'); box.textContent = '';
@@ -708,6 +725,8 @@ function renderQuick() {
   q('Is this site official?', () => sendChat('Is this the official government site?'));
   q('💬 Complete my profile', () => startInterview());
   q('⇧ Check for updates', () => aiCheckUpdate());
+  q('📈 What should I buy today?', () => sendChat('What should I buy today?'));
+  q('🌅 Trade ideas for tomorrow', () => sendChat('Trade ideas for tomorrow stocks'));
 }
 
 // ---------- events ----------
