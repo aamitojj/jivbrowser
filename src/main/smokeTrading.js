@@ -17,7 +17,7 @@ async function runTrading(ctx, { step, outDir }) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (code, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await wait(250); } return false; };
   const shots = [];
-  const shot = async (name) => { await wait(350); if (/^2\d-/.test(name)) await js("document.querySelectorAll('#toasts .toast').forEach((t) => t.remove())"); try { const img = await tw.webContents.capturePage(); const f = path.join(shotsDir, name + '.png'); fs.writeFileSync(f, img.toPNG()); shots.push(f); } catch (e) { step('screenshot ' + name, false, String(e.message)); } };
+  const shot = async (name) => { await wait(350); if (/^[23]\d-/.test(name)) { await js("document.querySelectorAll('#toasts .toast').forEach((t) => t.remove())"); await wait(200); } try { const img = await tw.webContents.capturePage(); const f = path.join(shotsDir, name + '.png'); fs.writeFileSync(f, img.toPNG()); shots.push(f); } catch (e) { step('screenshot ' + name, false, String(e.message)); } };
   const key = (k) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true }))`);
   const go = async (tab, ms = 900) => { await js(`window.J.go(${JSON.stringify(tab)})`); await wait(ms); return js("document.querySelector('#view').innerText.length"); };
   await wait(1200);
@@ -33,8 +33,8 @@ async function runTrading(ctx, { step, outDir }) {
   step('watchlist is virtualised (absolute rows in a sized spacer)', virt.rows > 0 && virt.h >= virt.rows * 44 - 1, virt);
   const tabs = await js("[...document.querySelectorAll('#tabs button')].map(b => b.dataset.tab)");
   const want = ['dash', 'chart', 'depth', 'orders', 'positions', 'holdings', 'rules', 'planner', 'scanner', 'tomorrow', 'journal', 'tools', 'more', 'pro'];
-  const folded = await js("window.innerWidth < 1600") ? ['scanner', 'journal', 'tools'] : [];
-  step('Kite-style main tabs present (narrow windows fold Scanner/Journal/Tools into More)', want.every((t) => tabs.includes(t) || folded.includes(t)), { tabs, folded });
+  const folded = await js("window.innerWidth < 1600") ? ['rules', 'scanner', 'tomorrow', 'journal', 'tools'] : [];
+  step('Kite-style main tabs present (narrow windows fold Rules/Scanner/Tomorrow/Journal/Tools into More)', want.every((t) => tabs.includes(t) || folded.includes(t)), { tabs, folded });
   step('header fits: More and Pro menus are visible without scrolling', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
   await wait(1500); await go('dash', 2500); await shot('01-dashboard');
 
@@ -195,6 +195,40 @@ async function runTrading(ctx, { step, outDir }) {
   await go('pulse', 2500);
   step('Market Pulse: sector heatmap, rotation, FII/DII, replay', await js("!!document.querySelector('#view .heatgrid') && !!document.querySelector('#view .quad') && /FII/.test(document.querySelector('#view').innerText)"));
   await shot('27-pulse');
+
+  // v0.7 Daily Goal (PAPER, demo data): setup → plan → ONE real-click approval → running → test on past data
+  await H.goalSave({ target: 1000, maxLoss: 500, capital: 100000, maxTrades: 3, universe: 'watchlist', product: 'MIS', lockLoss: true, autoBuild: true });
+  await go('goal', 1200);
+  const gt = await vt();
+  step('Daily Goal: setup + feasibility (target % of capital, break-even win rate, 0.5%/day warning) + practice banner', /Is this realistic/.test(gt) && /win rate/i.test(gt) && /0\.5%\/day/.test(gt) && /20 PAPER days/.test(gt), gt.slice(0, 300));
+  step('header still fits with the Daily Goal tab', await js("(() => { const t = document.querySelector('#tabs'); const r = t.getBoundingClientRect(); return ['goal', 'more', 'pro'].every((k) => { const b = t.querySelector(`[data-tab=${k}]`); return b && b.getBoundingClientRect().right <= r.right + 1; }); })()"));
+  await shot('28-daily-goal-setup');
+  await realClick('#goalBuild');
+  const built = await until("!!document.querySelector('#goalApprove') && !document.querySelector('#goalApprove').disabled", 30000);
+  const gp = await H.goalState();
+  step('Daily Goal plan: ≤ max trades, Σ stop ≤ max loss, entry/SL/T1/T2/qty/₹ after charges/reasons', built && gp.plan && gp.plan.trades.length >= 1 && gp.plan.trades.length <= 3 && gp.plan.totals.stop <= 500 && /₹ at target/.test(await vt()) && /₹ at stop/.test(await vt()), gp.plan && { trades: gp.plan.trades.map((t) => `${t.side} ${t.qty} ${t.symbol} @${t.entry} SL ${t.stop} T ${t.t1}/${t.t2} ₹${t.netAtTarget}/${t.netAtStop}`), totals: gp.plan.totals, msgs: gp.plan.messages });
+  await js("(() => { const b = document.querySelector('#goalApprove'); if (b) b.closest('.card').scrollIntoView({ block: 'start' }); })()");
+  await shot('29-daily-goal-plan');
+  // a programmatic approval (no real input for >5 s – like an AI/tool call) is refused; chat cannot approve either
+  await wait(5600);
+  const aiTry = gp.plan ? await H.goalApprove({ planId: gp.plan.id, hash: gp.plan.hash, nonce: gp.plan.nonce, isTrusted: true }).then(() => 'approved', (e) => e.message) : 'no plan';
+  step('Daily Goal: approval without a real click is refused (AI cannot approve)', /No recent real click/.test(aiTry), aiTry);
+  await go('goal', 800);
+  await realClick('#goalApprove');
+  const running = await until("/Running day/.test(document.querySelector('#view').innerText)", 10000);
+  const gr = await H.goalState();
+  step('Daily Goal: one real click approves → running in PAPER with goal/loss lock', running && gr.run && gr.run.state === 'running' && gr.mode === 'paper' && gr.plan.approvedAt > 0, gr.run && gr.run.events.slice(-3));
+  await wait(2500); await go('goal', 1200); await js("document.querySelector('#view').scrollTop = 0");
+  await shot('30-daily-goal-running');
+  await realClick('#goalBt');
+  const bt = await until("/DEMO RESULT/.test(document.querySelector('#view').innerText) && !!document.querySelector('.goal-eq canvas')", 30000);
+  const gb = (await H.goalState()).backtest;
+  step('Daily Goal: test on past data (DEMO): target/loss/neither days, net, max DD, equity curve, caveats', bt && gb && gb.demo && gb.goalDays + gb.lossDays + gb.neitherDays === gb.days && gb.caveats.length >= 3, gb && { days: gb.days, goal: gb.goalDays, loss: gb.lossDays, neither: gb.neitherDays, net: gb.net, dd: gb.maxDrawdown });
+  await js("(() => { const c = document.querySelector('.goal-eq'); if (c) c.closest('.card').scrollIntoView({ block: 'start' }); })()");
+  await shot('31-daily-goal-backtest');
+  await js("document.querySelector('#view').scrollTop = 0"); await wait(200);
+  await realClick('#goalStop'); await wait(300); await realClick('#goalStopExit');
+  step('Daily Goal: stop for today (real click) ends the run', await until("!/RUNNING/.test((document.querySelector('#view .pill') || {}).innerText || '')", 8000) && (await H.goalState()).run.state === 'stopped');
   await go('dash', 400);
 
   const leak = await js("typeof window.require === 'undefined' && typeof window.process === 'undefined' && !!window.trd && Object.keys(window.trd).join(',')");
@@ -202,7 +236,7 @@ async function runTrading(ctx, { step, outDir }) {
   const forbid = await js("window.trd.invoke('../x').then(() => 'allowed', (e) => 'blocked')");
   step('trading bridge rejects bad channel names', forbid === 'blocked');
   step('no renderer errors in trading window', errors.length === 0, errors.slice(0, 5));
-  step('trading screenshots saved', shots.length >= 27, { dir: shotsDir, count: shots.length });
+  step('trading screenshots saved', shots.length >= 31, { dir: shotsDir, count: shots.length });
   tw.close();
 }
 module.exports = { runTrading };

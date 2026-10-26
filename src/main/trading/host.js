@@ -35,6 +35,7 @@ const stockLib = require('../../shared/trading/stock');
 const tomorrowLib = require('../../shared/trading/tomorrow');
 const { TradeChat } = require('../../shared/trading/tradeChat');
 const { createPro } = require('./pro');
+const { createGoal } = require('./goal');
 
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
 const SECRETS = 'trading-secrets.bin';
@@ -45,6 +46,7 @@ function createTrading(deps) {
   const { store, electron, providers, activeProvider, userData, SMOKE = false, preload, html, icon, now = () => Date.now() } = deps;
   const { BrowserWindow, ipcMain, dialog, Notification, session } = electron;
   let pro = null; // v0.6 Pro features (created after the handler map)
+  let goal = null; // v0.7 Daily Goal mode
   let twin = null; let loginWin = null; let kite = null; let ticker = null; let demoTimer = null; let pollTimer = null; let warmTimer = null; let statusTimer = null; let saveTimer = null;
   let tickerStatus = { state: 'off' }; let timeSync = null; let instruments = []; const tokenMap = new Map(); const lastTick = new Map(); const pendingPush = new Map(); let pushTimer = null;
   const feed = new sim.DemoFeed({});
@@ -187,6 +189,7 @@ function createTrading(deps) {
   async function onOrderUpdate(u, t) {
     push('trd:order', u);
     if (pro && !u.gtt) { try { pro.onOrderUpdate(u); } catch { /* ignore */ } }
+    if (goal && !u.gtt) { try { goal.onOrderUpdate(u); } catch { /* ignore */ } }
     if (u.gtt) { for (const p of planner.list()) if (p.gttId === u.gtt) planner.onGttStatus(p.id, u.status); return; }
     await doActions(planner.onOrderUpdate(u));
     const ro = ruleOrders.get(String(u.order_id));
@@ -214,7 +217,7 @@ function createTrading(deps) {
           const lt = a.tick || (p && lastTick.get(Number(p.instrument_token)));
           const body = S.mode === 'live' && p && p.prebuiltBody && a.order === p.prebuilt[a.role] ? p.prebuiltBody[a.role] : undefined;
           const res = await exec.place(a.order, { variety: a.variety, source: 'plan', exit: a.role !== 'entry', ltp: lt && lt.last_price, recvTs: lt && lt.recv_ts, meta: { planId: a.plan, role: a.role, protective: a.role !== 'entry' }, body });
-          await doActions(res.ok ? planner.onPlaced(a.plan, a.role, res.order_id) : planner.onPlaceFailed(a.plan, a.role, res.reason));
+          await doActions(res.ok ? planner.onPlaced(a.plan, a.role, res.order_id) : planner.onPlaceFailed(a.plan, a.role, res.reason, res.code));
         } else if (a.op === 'cancel') await exec.cancel(a.orderId);
         else if (a.op === 'gtt') { const g = await exec.placeGtt(gttOco(a.params), { source: 'plan' }); await doActions(g.ok ? planner.onPlaced(a.plan, 'oco', g.id) : planner.onPlaceFailed(a.plan, 'oco', g.reason)); }
         else if (a.op === 'deleteGtt') await exec.deleteGtt(a.gttId);
@@ -677,6 +680,11 @@ function createTrading(deps) {
     setLowRam: () => {}, disarm: (why) => { engine.stopAll(); for (const r of engine.list()) push('trd:rule', r); audit({ kind: 'halt', reason: why }); },
   });
   Object.assign(H, pro.H);
+  goal = createGoal({
+    S, save, now, SMOKE, guard, planner, exec, audit, notify, push, findSym, lastTick, history, setupOf, eodScan, preopenScan, planCreate, planArm, doActions,
+    watchlist: () => chatDeps(twin).watchlist(), recentInput, confirmLive: (t, d) => confirmLive(t, d, twin), getKite: () => kite, pro: () => pro,
+  });
+  Object.assign(H, goal.H);
   const slimIdea = (r) => ({ symbol: r.symbol, side: r.side, score: r.score ?? r.strength, changePct: r.changePct ?? r.gapPct, volRatio: r.volRatio, delivPct: r.delivPct, atrPct: r.atrPct, imbalance: r.imbalance, reasons: r.reasons, levels: r.levels });
   let ipcReady = false;
   function registerIpc() {
@@ -700,17 +708,17 @@ function createTrading(deps) {
     makeKite(); loadInstruments(false).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
     statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
-    pro.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
+    pro.start(); goal.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro } };
+  return { open, start, stop, propose, state, kill, H, dock, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER };

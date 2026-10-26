@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.7.0 — 2026-10-26
+**Daily Goal mode** in Jiv Trade (🎯 Daily Goal tab, also reachable from Ask Jiv). You set a daily ₹ target and a max loss. Jiv builds a plan of at most N setups, you approve it with **one real click**, and Jiv runs only that plan. PAPER is the default. A target is a discipline tool, not a promise. This is not investment advice.
+
+### Added
+- **Setup card** (`shared/trading/dailyGoal.js`, `main/trading/goal.js`, `renderer/trading/goal.js`):
+  - Inputs: target ₹ (default 1000), max loss ₹ (default 500, must be ≤ target, optionally tied to the Discipline Lock), capital, max trades (default 3), universe (Smallcap 250 / Midcap 150 / watchlist) and product (MIS/CNC). Settings are locked while a plan is running.
+  - **Feasibility:** target as a % of capital, ₹ per trade, the breakeven win rate from reward:risk after charges, and a warning above 0.5 %/day.
+- **Morning plan**, auto-built about 09:08–09:14 IST or on demand:
+  - Draws on the pre-open analyser, the setup generator, risk badges, Event Radar (stocks with results that day are skipped), liquidity and spread.
+  - Sized so Σ stop-loss ≤ max loss and Σ target ≈ goal, with charges included. When the goal can't be reached within your limits, Jiv says so and sizes to your risk.
+  - Each trade shows entry, SL, T1, T2, qty, capital, ₹ at target and ₹ at stop after charges, and the reasons.
+- **One approval:**
+  - It must come from a real user input event (isTrusted plus recent real input). The approval is bound to the plan id, a content hash and a one-time nonce, and expires.
+  - LIVE also needs the live confirm dialog.
+  - The AI/chat can never approve. "approve the plan" in Ask Jiv only opens the tab.
+- **Autonomous run** of only the approved trades:
+  - Entry on trigger, then the broker SL immediately. Half books at T1, the SL on the rest trails from cost, and the rest exits at T2.
+  - **Goal lock:** net (realised + open, after charges) ≥ target → exit all Daily Goal trades and stop.
+  - **Loss lock:** net ≤ −max loss → exit all, plus the Discipline Lock.
+  - No new entries after 14:30. MIS is squared off at 15:15.
+  - RiskGuard, ≤3 orders/s, the kill switch and the audit log apply to every order. "Stop for today" needs a real click.
+- **Practice streak (PAPER):** days, target days, loss days, net, win rate, average slippage and expectancy.
+  - A banner asks for ≥20 paper days with positive net before going live.
+  - LIVE asks for an extra typed phrase (`I ACCEPT DAILY GOAL RISK`) while that is not met. This is a warning, not a hard block.
+- **Test on past data:** last N days on Kite daily candles (live), or DEMO synthetic candles otherwise, clearly labelled.
+  - Reports days that hit the target / hit the loss limit / neither, net, max drawdown and an equity curve.
+  - Honest caveats: daily bars, the stop is assumed to hit first, slippage is modelled, the event filter can't be replayed, and past results don't guarantee anything.
+
+### Fixed
+- Planner: a fill that arrives before `place()` returns (instant paper fills, fast Kite postbacks) is buffered and replayed, so it is no longer lost.
+- Planner: a rate-limited entry is re-armed, and a rate-limited SL/target is retried first on the next tick, never dropped.
+- Header: on screens < 1600 px, Rules and Tomorrow move into **More ▾** so every tab fits.
+
+### Tests
+- `tests/unit/v07_goal.test.js` (25 tests) covers:
+  - sizing, feasibility and the goal/loss locks
+  - no extra trades, 14:30/15:15 timing and approval binding (untrusted, stale, reused, expired, live phrase)
+  - streak stats and the backtest on `tests/fixtures/v07/daily_candles.json` (no look-ahead)
+  - a full paper wiring run
+- The smoke adds Daily Goal screenshots 28–31.
+
 ## 0.6.0 — 2026-10-26
 Trader "Pro" features, chosen from research across Zerodha, Upstox, Angel One, Groww, Dhan, Fyers, 5paisa, Sensibull, Opstra, Streak, TradingView, Tickertape, Screener and trader forums. Paper mode is still the default. The AI still only proposes trades. These are data flags and ideas, not investment or tax advice.
 

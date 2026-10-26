@@ -101,6 +101,13 @@ class Planner {
   /** Local plans: evaluate the trigger on each tick. */
   onTick(tick) {
     const out = [];
+    // protective exits that hit the order rate limit go first (≤3 orders/s is never exceeded – they wait for the next tick)
+    for (const p of this.plans.values()) {
+      if (!p.retryExits || p.instrument_token !== tick.instrument_token) continue;
+      const roles = p.retryExits; p.retryExits = null;
+      if (p.state !== 'protecting' && p.state !== 'protected' && p.state !== 'unprotected') continue;
+      for (const role of roles) if (p.exitOrders && p.exitOrders[role] && !p.orders[role]) out.push({ op: 'place', role, variety: 'regular', order: p.exitOrders[role], plan: p.id });
+    }
     for (const p of this.plans.values()) {
       if (p.mode !== 'local' || p.state !== 'armed' || p.instrument_token !== tick.instrument_token) continue;
       if (num(p.notBefore) > this.now()) continue;
@@ -120,10 +127,18 @@ class Planner {
     p.orders[role] = orderId; this.byOrder.set(String(orderId), { id, role });
     if (role === 'entry' && p.state === 'entry_pending') { p.state = 'entry_open'; this.log(p, `entry order ${orderId} open`); }
     if ((role === 'sl' || role === 'target') && p.state === 'protecting' && p.orders.sl && (p.orders.target || !p.prebuilt.target)) { p.state = 'protected'; this.log(p, 'stop-loss and target are live (local OCO)'); }
+    // an instant fill (paper, or a fast Kite postback) can arrive before the place() response gave us the id – replay it now
+    const early = this.early && this.early.get(String(orderId));
+    if (early) { this.early.delete(String(orderId)); return this.onOrderUpdate(early); }
     return [];
   }
-  onPlaceFailed(id, role, reason) {
+  onPlaceFailed(id, role, reason, code) {
     const p = this.plans.get(id); if (!p) return [];
+    if (code === 'rate' && p.mode === 'local') { // order rate limit: not a failure – retry on the next tick
+      this.log(p, `${role} waiting for the order rate limit – retrying on the next tick`);
+      if (role === 'entry' && p.state === 'entry_pending') { p.state = 'armed'; return []; }
+      if ((role === 'sl' || role === 'target') && p.exitOrders && p.exitOrders[role]) { p.retryExits = [...new Set([...(p.retryExits || []), role])]; return []; }
+    }
     this.log(p, `${role} failed: ${reason}`);
     if (role === 'entry') { p.state = 'error'; p.error = reason; return p.gttId ? [{ op: 'deleteGtt', gttId: p.gttId, plan: id }] : []; }
     p.state = 'unprotected'; p.error = reason;
@@ -131,7 +146,11 @@ class Planner {
   }
   /** Kite order update (WebSocket postback or polling): {order_id, status, filled_quantity, average_price, status_message} */
   onOrderUpdate(u) {
-    const ref = this.byOrder.get(String(u.order_id)); if (!ref) return [];
+    const ref = this.byOrder.get(String(u.order_id));
+    if (!ref) { // remember updates for ids we don't know yet (they may belong to an order whose place() is still returning)
+      if (u && u.order_id != null) { const m = this.early || (this.early = new Map()); m.set(String(u.order_id), u); if (m.size > 200) m.delete(m.keys().next().value); }
+      return [];
+    }
     const p = this.plans.get(ref.id); if (!p || FINAL.has(p.state)) return [];
     const st = String(u.status || '').toUpperCase(); const filled = num(u.filled_quantity); const role = ref.role;
     if (role === 'entry') {
@@ -159,6 +178,7 @@ class Planner {
     const sl = qty === p.qty ? p.prebuilt.sl : slParams(p, qty, this.mp);
     const acts = [{ op: 'place', role: 'sl', variety: 'regular', order: sl, plan: p.id }];
     if (p.prebuilt.target) acts.push({ op: 'place', role: 'target', variety: 'regular', order: qty === p.qty ? p.prebuilt.target : targetParams(p, qty), plan: p.id });
+    p.exitOrders = Object.fromEntries(acts.map((x) => [x.role, x.order]));
     return acts;
   }
   /** Server mode: GTT reported triggered/deleted by polling. */

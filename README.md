@@ -1,4 +1,4 @@
-# Jiv Browser (v0.6.0)
+# Jiv Browser (v0.7.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,19 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.7.0: Daily Goal mode
+Open **Jiv Trade → 🎯 Daily Goal**, or type "daily goal" in Ask Jiv. It is PAPER by default.
+1. **Set your rules:** a daily target (e.g. ₹1,000), max loss (≤ target), capital, max trades (3), stocks (Smallcap 250 / Midcap 150 / your watchlist) and MIS/CNC. Jiv tells you honestly whether the target is realistic: % of capital, breakeven win rate, and a warning above 0.5 %/day.
+2. **Morning plan** (about 09:08–09:14, or "Build today's plan"): at most N setups from the pre-open, setups, risk badges, Event Radar (no results-day stocks) and liquidity. They are sized so all stops together stay ≤ your max loss. Each one shows entry, SL, T1, T2, qty and ₹ at target / at stop after charges, plus why. If the goal isn't reachable within your limits, Jiv says so.
+3. **One click approves the plan.** Jiv then trades only those setups: SL at the broker right after entry, half booked at T1, trailing SL, exit at T2.
+   - It stops for the day when net ≥ target (goal lock) or net ≤ −max loss (loss lock plus Discipline Lock).
+   - No entries after 14:30. MIS is squared off at 15:15.
+   - The AI can never approve.
+4. **Practice streak:** run ≥ 20 PAPER days with positive net before going live. Live asks for an extra typed confirmation until then.
+5. **Test on past data:** see how your rules would have done over the last N days (Kite candles when connected, otherwise DEMO data, clearly labelled), with caveats.
+
+A target is a discipline tool, not a promise. Most days won't hit it exactly. This is not investment advice.
 
 ## What's new in v0.6.0: Pro tools for traders
 Open the Trading window and use the **Pro ▾** menu. Everything works in PAPER mode with demo data. Live trading still needs the live toggle plus a typed confirmation, and every order still needs your click.

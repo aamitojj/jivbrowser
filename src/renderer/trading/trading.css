@@ -140,3 +140,11 @@ ul { margin:4px 0; padding-left:18px; }
 .sebi { border:2px solid var(--dn); border-radius:6px; padding:10px 12px; margin-top:12px; color:var(--strong); background:var(--dnBg); font-weight:500; }
 body.pop #wl, body.pop #tabs, body.pop .brand, body.pop .cues { display:none !important; }
 @media (max-width: 1500px) { #tabs button { padding:0 6px; font-size:13px; } #top .right { gap:6px; } }
+/* v0.7 Daily Goal */
+.goal-banner { background:color-mix(in srgb, var(--warn) 18%, transparent); border:1px solid var(--warn); color:var(--strong); padding:8px 12px; border-radius:6px; margin-bottom:10px; font-size:12px; }
+.goal-ok { background:color-mix(in srgb, var(--up) 15%, transparent); border:1px solid var(--up); padding:8px 12px; border-radius:6px; margin-bottom:10px; font-size:12px; }
+.goal-feas div { margin:2px 0; } .goal-why { font-size:11px; color:var(--mut); max-width:260px; white-space:normal; }
+.goal-tot { gap:18px; margin-top:8px; font-size:12px; } .goal-eq { height:180px; margin:10px 0; }
+.goalbar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:8px; } .goalbar i { display:block; height:100%; } .goalbar i.up { background:var(--up); } .goalbar i.dn { background:var(--dn); }
+.goal-log { font-size:11px; max-height:180px; overflow:auto; } .goal-cav { font-size:11px; color:var(--mut); margin:4px 0 0 16px; padding:0; }
+button.big { padding:8px 16px; font-size:14px; }
