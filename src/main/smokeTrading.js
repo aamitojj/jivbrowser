@@ -354,5 +354,61 @@ async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
   step('Local AI recommend screenshot saved', fs.existsSync(f39), { file: f39 });
   { const st = ctx.store.getSettings(); st.providers = st.providers.filter((x) => x.presetId !== 'ollama'); st.activeProviderId = 'mock1'; ctx.store.saveSettings(st); }
   await mj("document.getElementById('modal-close').click()"); await wait(200);
+  await aiBackupShots(ctx, { step, shot, outDir, shotsDir, mj, wait, win });
+}
+
+// v0.7.3 AI backup list: four free cloud AIs + Mock behind a scripted fake HTTP layer (no network, fake keys)
+async function aiBackupShots(ctx, { step, shot, outDir, shotsDir, mj, wait, win }) {
+  const AI = global.__aibSmokeAi; if (!AI) { step('AI backup list hooks available', false); return; }
+  const fake = [
+    { id: 'sg', presetId: 'gemini', name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
+    { id: 'sq', presetId: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+    { id: 'sm', presetId: 'mistral', name: 'Mistral', type: 'openai', baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest' },
+    { id: 'so', presetId: 'openrouter', name: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+  ];
+  const calls = []; let geminiLimited = false;
+  const res = (status, json, headers = {}) => ({ ok: status < 300, status, headers: { get: (k) => headers[k.toLowerCase()] ?? null }, text: async () => JSON.stringify(json) });
+  global.__aiFetchFake = async (url, init) => {
+    const h = init.headers || {}; const who = /googleapis/.test(url) ? 'sg' : /groq/.test(url) ? 'sq' : /mistral/.test(url) ? 'sm' : 'so';
+    calls.push({ who, key: h['x-goog-api-key'] || h.authorization || '' });
+    if (who === 'sg') return geminiLimited ? res(429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota. Please retry in 41s.', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '2400s' }] } }) : res(200, { candidates: [{ content: { parts: [{ text: 'OK' }] } }] });
+    if (who === 'so') return res(401, { error: { message: 'No auth credentials found', code: 401 } });
+    return res(200, { choices: [{ message: { content: who === 'sq' ? 'Hello from Groq' : 'OK' } }] });
+  };
+  try {
+    const st = ctx.store.getSettings(); st.providers = [...fake, ...st.providers.filter((x) => x.id === 'mock1')]; delete st.aiBackup; st.activeProviderId = null; ctx.store.saveSettings(st);
+    for (const p of fake) { ctx.store.setKey(p.id, `smoke-fake-key-${p.id}`); AI.router().reset(p.id); }
+    const order = AI.router().config().order;
+    step('AI backup list: default order is Gemini, Groq, Mistral, OpenRouter (Mock switched off)', order.slice(0, 4).join(',') === 'sg,sq,sm,so' && AI.router().config().off.includes('mock1'), order);
+    win.webContents.send('menu:route', { route: 'connectAI' });
+    let rows = 0; for (let i = 0; i < 40 && rows < 5; i++) { await wait(250); rows = await mj("document.querySelectorAll('#ai-backup-list .ai-saved-row').length"); }
+    await mj("document.getElementById('ai-test-all').click()");
+    let txt = ''; for (let i = 0; i < 40 && !/Key problem/.test(txt); i++) { await wait(250); txt = await mj("(document.getElementById('ai-backup-list') || {}).innerText || ''"); }
+    step('AI backup list: rows with On toggle, ▲▼, drag handle and live status after "Test all" (OK / Key problem)', rows === 5 && /OK/.test(txt) && /Key problem/.test(txt) && await mj("document.querySelectorAll('#ai-backup-list .ai-toggle').length === 5 && document.querySelectorAll('#ai-backup-list .ai-up').length === 5 && document.querySelectorAll('#ai-backup-list [draggable=true]').length === 5 && !!document.getElementById('ai-spread')"), txt.slice(0, 400));
+    step('AI backup list: each AI received only its own key', calls.every((c) => c.key.includes(`smoke-fake-key-${c.who}`)), calls.length);
+    // a 429 from Gemini → the next request is answered by Groq, with a notice
+    geminiLimited = true; calls.length = 0;
+    const r = await AI.chat(null, null, [{ role: 'user', content: 'hello' }], { public: true });
+    step('AI backup list: Gemini 429 → switched to Groq for the same request', r.via.id === 'sq' && calls.map((c) => c.who).join(',') === 'sg,sq' && /Gemini hit its limit, now using Groq/.test((r.switched || {}).text || ''), { via: r.via.name, calls: calls.map((c) => c.who) });
+    win.webContents.send('menu:route', { route: 'connectAI' }); await wait(600);
+    let lim = ''; for (let i = 0; i < 20 && !/Limit reached – retry at \d\d:\d\d/.test(lim); i++) { await wait(250); lim = await mj("(document.querySelector('#ai-backup-list .ai-saved-row[data-id=sg]') || {}).innerText || ''"); }
+    step('AI backup list: Gemini row shows "Limit reached – retry at HH:MM" and Groq is in use', /Limit reached – retry at \d\d:\d\d/.test(lim) && await mj("!!document.querySelector('#ai-backup-list .ai-saved-row.active[data-id=sq]')"), lim);
+    await mj("document.getElementById('ai-backup-list').scrollIntoView({ block: 'center' })"); await wait(400);
+    const c40 = await shot('40-ai-backup-list.png'); const f40 = path.join(shotsDir, '40-ai-backup-list.png'); if (c40) fs.copyFileSync(path.join(outDir, '40-ai-backup-list.png'), f40);
+    step('AI backup list screenshot saved', fs.existsSync(f40), { file: f40 });
+    await mj("document.getElementById('modal-close').click()"); await wait(300);
+    let note = ''; for (let i = 0; i < 20 && !/🔁 Gemini hit its limit, now using Groq/.test(note); i++) { await wait(250); note = await mj("document.getElementById('messages').innerText"); }
+    const pill = await mj("document.getElementById('ai-status').textContent");
+    const ts = global.__trading && global.__trading.H && global.__trading.H.aiStatus ? await Promise.resolve(global.__trading.H.aiStatus()).catch(() => null) : null;
+    step('switch notice: chat dock shows "🔁 Gemini hit its limit, now using Groq." and the AI pill shows Groq', /🔁 Gemini hit its limit, now using Groq\./.test(note) && /Groq/.test(pill), { pill, trade: ts && { name: ts.name, last: ts.lastSwitch && ts.lastSwitch.text } });
+    if (ts) step('Jiv Trade AI pill data: active AI is Groq and the last switch is recorded', ts.name === 'Groq' && /now using Groq/.test((ts.lastSwitch || {}).text || '') && ts.backup && ts.backup.total === 4, { name: ts.name, backup: ts.backup && ts.backup.total });
+    await wait(300);
+    const c41 = await shot('41-ai-switch-notice.png'); const f41 = path.join(shotsDir, '41-ai-switch-notice.png'); if (c41) fs.copyFileSync(path.join(outDir, '41-ai-switch-notice.png'), f41);
+    step('AI switch notice screenshot saved', fs.existsSync(f41), { file: f41 });
+  } catch (e) { step('AI backup list smoke', false, e.message); } finally {
+    delete global.__aiFetchFake;
+    const st = ctx.store.getSettings(); st.providers = st.providers.filter((x) => !fake.some((f) => f.id === x.id)); st.activeProviderId = 'mock1'; delete st.aiBackup; ctx.store.saveSettings(st);
+    for (const p of fake) { ctx.store.setKey(p.id, null); AI.router().reset(p.id); } AI.router().config();
+  }
 }
 module.exports = { runTrading };

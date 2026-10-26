@@ -134,11 +134,13 @@ document.querySelectorAll('#tiles button').forEach((b) => { b.onclick = () => RO
 // ---------- providers / settings ----------
 async function refreshProviders() {
   state.settings = await aib.invoke('settings:get');
+  const bs = state.settings.providers.length ? await aib.invoke('aiBackup:status').catch(() => null) : null;
+  const act = (bs && bs.activeId && state.settings.providers.find((p) => p.id === bs.activeId)) || activeProv(); // the AI answering now (skips ones at their limit)
   const sel = $('#provider-select'); sel.textContent = '';
   sel.append(el('option', { value: '', text: 'No AI (built-in only)' }));
-  for (const p of state.settings.providers) sel.append(el('option', { value: p.id, selected: p.id === state.settings.activeProviderId, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
-  const act = activeProv();
-  $('#ai-status').textContent = act ? `AI: ${isLocal(act) ? 'local' : 'cloud'}` : 'AI: none';
+  for (const p of state.settings.providers) sel.append(el('option', { value: p.id, selected: !!act && p.id === act.id, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
+  $('#ai-status').textContent = act ? `AI: ${act.name.replace(/^Google /, '').replace(/ \(this PC\)$/, '')}${isLocal(act) ? ' (local)' : ''}` : 'AI: none';
+  $('#ai-status').title = act ? `${act.name} answers first${state.settings.providers.length > 1 ? '; the next AI in your backup list takes over when it reaches its limit' : ''}. Click to manage your AIs.` : 'Connect an AI';
   $('#ai-status').classList.toggle('on', !!act);
   if ($('#btn-connect-ai')) $('#btn-connect-ai').hidden = !!act;
 }
@@ -185,10 +187,11 @@ function providerForm(existing, prefill, opts = {}) {
       const saved = await aib.invoke('providers:save', { provider: collect(), apiKey: key.value ? key.value.trim() : '__keep__' });
       key.value = ''; key.placeholder = '•••••• saved (leave blank to keep)';
       if (!opts.wizard) { await refreshProviders(); openSettings(); return; }
-      await aib.invoke('providers:setActive', saved.id); await refreshProviders();
+      await refreshProviders(); // saved keys join the backup list in the default order (Gemini, Groq, Mistral, OpenRouter, others, local last)
       result.hidden = false; result.className = 'ai-result note'; result.textContent = 'Saved 🔒. Testing the connection…';
       const r = await aib.invoke('providers:testPlain', saved.id);
-      result.className = 'ai-result ' + (r.ok ? 'okbox' : 'badbox'); result.textContent = r.ok ? r.message + ' It is now the AI Jiv uses.' : r.message;
+      const where = saved.total > 1 ? ` Added to your AI backup list as number ${saved.position} of ${saved.total}${saved.position === 1 ? ': Jiv tries it first.' : '.'}` : ' It is now the AI Jiv uses.';
+      result.className = 'ai-result ' + (r.ok ? 'okbox' : 'badbox'); result.textContent = r.ok ? r.message + where : r.message;
       if (opts.onSaved) opts.onSaved(saved, r);
     } catch (e) { status.textContent = 'Error: ' + cleanErr(e); }
   } });
@@ -260,16 +263,56 @@ async function connectAiCard() {
   const tiles = await aib.invoke('ai:tiles');
   const wrap = el('div', { class: 'card connect-ai', id: 'connect-ai' });
   const saved = el('div', { id: 'ai-saved' }); const formBox = el('div', { id: 'ai-form' }); const localBox = el('div', { id: 'ai-local' });
-  const drawSaved = () => {
-    const s = state.settings; saved.textContent = '';
+  let drawing = 0;
+  const drawSaved = async () => {
+    const my = ++drawing;
+    const s = state.settings;
+    const st = s.providers.length ? await aib.invoke('aiBackup:status').catch(() => null) : null;
+    if (my !== drawing) return;
+    saved.textContent = '';
     if (!s.providers.length) { saved.append(el('p', { class: 'note', text: 'No AI connected yet. Pick one below: paste its API key, or install a free AI that runs on this PC.' })); return; }
-    for (const p of s.providers) {
-      const res = el('span', { class: 'note ai-test-res' }); const act = p.id === s.activeProviderId;
-      saved.append(el('div', { class: 'row ai-saved-row' + (act ? ' active' : '') },
-        el('label', { class: 'use-ai' }, el('input', { type: 'radio', name: 'use-ai', checked: act, onchange: async () => { await aib.invoke('providers:setActive', p.id); await refreshProviders(); drawSaved(); } }), ' Use this AI'),
-        el('b', { text: p.name }), aiChips(p, act), el('span', { class: 'grow' }), res,
-        el('button', { text: 'Test', onclick: async () => { res.textContent = 'Testing…'; res.className = 'note ai-test-res'; const r = await aib.invoke('providers:testPlain', p.id).catch((e) => ({ ok: false, message: cleanErr(e) })); res.textContent = r.message; res.className = 'ai-test-res ' + (r.ok ? 'ok' : 'bad'); } })));
+    const rows = st ? st.rows : s.providers.map((p, i) => ({ id: p.id, name: p.name, position: i + 1, enabled: true, state: 'untested', text: '', active: p.id === s.activeProviderId }));
+    const byId = new Map(s.providers.map((p) => [p.id, p]));
+    const redraw = async (r) => { await refreshProviders(); await drawSaved(); return r; };
+    const testAll = el('button', { id: 'ai-test-all', text: '🧪 Test all', title: 'Sends a one-word test message to every AI that is switched on', onclick: async () => {
+      testAll.disabled = true; testAll.textContent = 'Testing all…';
+      try { await aib.invoke('aiBackup:testAll'); } catch (e) { sys('Test all failed: ' + cleanErr(e), true); }
+      testAll.disabled = false; testAll.textContent = '🧪 Test all'; redraw();
+    } });
+    const spread = el('label', { class: 'note', title: 'Off: always use the first AI that is free, and only move down the list when it is busy. On: take turns between your online AIs so each one\'s free limit lasts longer.' },
+      el('input', { type: 'checkbox', id: 'ai-spread', checked: !!(st && st.spread), onchange: async (e) => { await aib.invoke('aiBackup:save', { spread: e.target.checked }); redraw(); } }), ' Spread usage (take turns)');
+    saved.append(el('div', { class: 'row ai-backup-head' },
+      el('b', { text: '🔁 Your AI backup list' }),
+      el('span', { class: 'note grow', text: rows.length > 1 ? 'Jiv uses the first AI that is free. When one reaches its limit or stops working, Jiv switches to the next one by itself and goes back when it is free again. Drag rows or use ▲ ▼ to change the order.' : 'Add a second AI (for example a free Groq or Mistral key) and Jiv will switch to it by itself when this one reaches its limit.' }),
+      rows.length > 1 ? spread : null, testAll));
+    const list = el('div', { id: 'ai-backup-list', class: 'ai-backup-list' });
+    let dragId = null;
+    for (const row of rows) {
+      const p = byId.get(row.id); if (!p) continue;
+      const res = el('span', { class: 'note ai-test-res' });
+      const stateCls = { ok: 'ok', limit: 'warn', error: 'bad', key: 'bad', nokey: 'warn' }[row.state] || 'muted';
+      const act = !!row.active;
+      const r = el('div', { class: 'row ai-saved-row' + (act ? ' active' : '') + (row.enabled ? '' : ' off'), 'data-id': p.id, draggable: 'true',
+        ondragstart: (e) => { dragId = p.id; e.dataTransfer.effectAllowed = 'move'; r.classList.add('dragging'); },
+        ondragend: () => r.classList.remove('dragging'),
+        ondragover: (e) => { if (dragId && dragId !== p.id) { e.preventDefault(); r.classList.add('dropto'); } },
+        ondragleave: () => r.classList.remove('dropto'),
+        ondrop: async (e) => { e.preventDefault(); r.classList.remove('dropto'); if (!dragId || dragId === p.id) return;
+          const order = rows.map((x) => x.id).filter((id) => id !== dragId); order.splice(order.indexOf(p.id) + (rows.findIndex((x) => x.id === dragId) < rows.findIndex((x) => x.id === p.id) ? 1 : 0), 0, dragId);
+          dragId = null; await aib.invoke('aiBackup:save', { order }); redraw(); } },
+        el('span', { class: 'ai-grip', title: 'Drag to change the order', text: '⋮⋮' }),
+        el('span', { class: 'ai-pos', text: `${row.position}.` }),
+        el('label', { class: 'use-ai', title: 'Make this the first AI Jiv tries' }, el('input', { type: 'radio', name: 'use-ai', checked: act, onchange: async () => { await aib.invoke('providers:setActive', p.id); redraw(); } }), ' Use this AI'),
+        el('b', { text: p.name }), aiChips(p, act),
+        el('span', { class: 'ai-row-status ' + stateCls, title: row.detail || '', text: row.enabled ? row.text : 'Switched off' }),
+        el('span', { class: 'grow' }), res,
+        el('label', { class: 'note ai-on', title: 'Switch off to keep the key but never use this AI' }, el('input', { type: 'checkbox', class: 'ai-toggle', checked: row.enabled, onchange: async (e) => { await aib.invoke('aiBackup:toggle', { id: p.id, on: e.target.checked }); redraw(); } }), ' On'),
+        el('button', { class: 'ai-up', text: '▲', title: 'Move up', disabled: row.position === 1, onclick: async () => { await aib.invoke('aiBackup:move', { id: p.id, delta: -1 }); redraw(); } }),
+        el('button', { class: 'ai-down', text: '▼', title: 'Move down', disabled: row.position === rows.length, onclick: async () => { await aib.invoke('aiBackup:move', { id: p.id, delta: 1 }); redraw(); } }),
+        el('button', { text: 'Test', onclick: async () => { res.textContent = 'Testing…'; res.className = 'note ai-test-res'; const t = await aib.invoke('providers:testPlain', p.id).catch((e) => ({ ok: false, message: cleanErr(e) })); await drawSaved(); const res2 = saved.querySelector(`.ai-saved-row[data-id="${p.id}"] .ai-test-res`); if (res2) { res2.textContent = t.message; res2.className = 'ai-test-res ' + (t.ok ? 'ok' : 'bad'); } } }));
+      list.append(r);
     }
+    saved.append(list);
   };
   const openTile = (t) => {
     wrap.querySelectorAll('.ai-tile').forEach((b) => b.classList.toggle('sel', b.dataset.id === t.id));
@@ -287,6 +330,7 @@ async function connectAiCard() {
     el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { id: 'ai-recommend-btn', class: 'primary', text: '💡 Recommend & install local AI', onclick: () => localAiPanel(localBox, drawSaved) }), el('span', { class: 'note', text: 'Checks this PC\'s memory and graphics card and suggests a free model for Ollama.' })),
     localBox);
   drawSaved();
+  wrap.redraw = () => drawSaved();
   wrap.openTile = (id) => { const t = tiles.find((x) => x.id === id); if (t) openTile(t); };
   return wrap;
 }
@@ -878,6 +922,12 @@ function renderQuick() {
 
 // ---------- events ----------
 aib.on('notice', (n) => sys(n.text, n.level === 'warn'));
+aib.on('ai:switched', async (n) => {
+  sys('🔁 ' + n.text);
+  await refreshProviders();
+  const c = document.getElementById('connect-ai'); if (c && c.redraw) c.redraw();
+  if (window.agentSwitchNotice) window.agentSwitchNotice(n);
+});
 aib.on('page:loaded', async (p) => {
   $('#page-info').textContent = p.title || p.url;
   if (p.domain && p.domain.level === 'danger') sys('⛔ ' + p.domain.message, true);

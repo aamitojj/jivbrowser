@@ -21,6 +21,7 @@ const { KnowledgeBase } = require('../shared/kb');
 const providers = require('../shared/providers');
 const { detectLocalAI } = require('../shared/detect');
 const aiConnect = require('../shared/aiConnect');
+const { createFailover } = require('../shared/aiFailover');
 const localAi = require('./localAi');
 const agent = require('../shared/agent');
 const safety = require('../shared/safety');
@@ -710,9 +711,37 @@ async function omniboxSuggest(text) {
   return { items: [first, ...local.filter((x) => x.url !== first.url), ...remote].slice(0, 10), engine: eng.name };
 }
 
+// v0.7.3 AI backup list: every AI call goes through the failover router; it picks the next AI when one hits its limit.
+let aiRouter = null;
+function router() {
+  if (!aiRouter) {
+    aiRouter = createFailover({
+      getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id),
+      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => providers.chat(p, key, msgs, smokeFetch(opts)),
+      loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
+      onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
+    });
+  }
+  return aiRouter;
+}
+/** smoke run only: a scripted fake HTTP layer for the AI backup-list screenshots (never set in a real app) */
+function smokeFetch(opts) { return SMOKE && global.__aiFetchFake ? { ...(opts || {}), fetch: global.__aiFetchFake } : opts; }
+if (SMOKE) global.__aibSmokeAi = { chat: (...a) => aiChat(...a), router: () => router() };
+/** Same signature as providers.chat (the key argument is ignored: each AI gets only its own key). */
+function aiChat(prov, _key, messages, opts) { return router().chat(prov, messages, opts); }
+const aiProviders = Object.freeze({ ...providers, chat: aiChat, current: () => router().current(), backupStatus: () => router().status() });
+/** Direct test of ONE AI (no failover). A pass clears its cooldown / "Key problem" mark; a failure records it. */
+async function testProvider(p) {
+  const t0 = Date.now();
+  try {
+    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 10, timeoutMs: 60000 }));
+    router().markOk(p.id);
+    return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
+  } catch (e) { router().markFailure(p, e); return { ok: false, message: aiConnect.explainError(e, p) }; }
+}
 function activeProvider() {
-  const s = store.getSettings();
-  return s.providers.find((p) => p.id === s.activeProviderId) || null;
+  if (!store) return null;
+  return router().current();
 }
 
 // ---------------- agent operations ----------------
@@ -735,7 +764,7 @@ async function plan({ instruction, mode } = {}) {
   const prov = mode === 'quick' ? null : activeProvider();
   const s = store.getSettings();
   const res = await agent.planFill({
-    fields: page.fields, page, profile: store.getProfile(), kb, provider: prov, apiKey: prov ? store.getKey(prov.id) : null,
+    fields: page.fields, page, profile: store.getProfile(), kb, provider: prov, apiKey: null, chatImpl: aiChat,
     shareValues: prov ? (providers.isLocalProvider(prov) || s.shareProfileWithCloud) : false, userInstruction: instruction,
   });
   if (page.domain.level === 'danger' || page.domain.level === 'warn') res.warnings.unshift(page.domain.message);
@@ -857,7 +886,7 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
   }
   const local = providers.isLocalProvider(prov);
   if ((docs.length || screenshot) && !local && !allowCloudFiles) {
-    return { needsCloudConsent: true, text: `To answer, the content of ${docs.length ? docs.map((d) => `"${d.name}"`).join(', ') : 'a screenshot of this page'} would be sent to **${prov.name}** (a cloud AI). Allow this once?` };
+    return { needsCloudConsent: true, text: `To answer, the content of ${docs.length ? docs.map((d) => `"${d.name}"`).join(', ') : 'a screenshot of this page'} would be sent to **${prov.name}** (a cloud AI${router().status().rows.filter((r) => r.enabled && !r.local).length > 1 ? ', or the next cloud AI in your backup list if it is busy' : ''}). Allow this once?` };
   }
   let images = null;
   if (screenshot) { try { images = [await screenshotB64()]; } catch { images = null; } }
@@ -872,7 +901,7 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     // F6: field values are masked/redacted unless the provider is local or the user shares profile data with cloud AIs
     profile: profile || {}, shareValues: !!(local || store.getSettings().shareProfileWithCloud),
   });
-  const res = await providers.chat(prov, store.getKey(prov.id), messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000 });
+  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000 });
   const parsed = agent.parseChatActions(res.text);
   // Drop click proposals for final buttons; they are never allowed.
   parsed.actions = parsed.actions.filter((a) => a.type !== 'click' || (page && page.buttons.some((b) => b.bid === a.bid && b.cls !== 'final')));
@@ -897,7 +926,7 @@ async function proposeImport({ fileIds = [], useAI = true } = {}) {
     if (useAI && prov && !mayUseAI) notes.push(`AI clean-up skipped for ${d.name}: your AI is a cloud service and "share profile values with cloud AI" is off. Built-in parsing was used.`);
     if (mayUseAI && d.docType !== 'passport') {
       try {
-        const r = await providers.chat(prov, store.getKey(prov.id), importer.buildNormalizeMessages(d), { json: true, temperature: 0, maxTokens: 3000, timeoutMs: 180000, task: { kind: 'normalize', file: d } });
+        const r = await aiChat(prov, null, importer.buildNormalizeMessages(d), { json: true, temperature: 0, maxTokens: 3000, timeoutMs: 180000, task: { kind: 'normalize', file: d } });
         const obj = providers.parseJsonLoose(r.text);
         const ai = importer.parseNormalizeReply(obj, `AI (${prov.name}) from ${d.name}`);
         lists.push(ai); aiUsed = true;
@@ -978,7 +1007,7 @@ async function runStartupResearch(manual = false) {
   const { results, cache } = await runRefresh({
     kb, guides, cache: store.readJson('research-cache.json', {}), maxUrls: 25,
     onProgress: (p) => send('research:progress', { text: `Checking ${p.i + 1}/${p.n}: ${p.url}` }),
-    summarize: prov ? async (prompt) => (await providers.chat(prov, store.getKey(prov.id), [{ role: 'system', content: agent.SYSTEM_RULES }, { role: 'user', content: prompt }], { temperature: 0.1, maxTokens: 600 })).text : null,
+    summarize: prov ? async (prompt) => (await aiChat(prov, null, [{ role: 'system', content: agent.SYSTEM_RULES }, { role: 'user', content: prompt }], { temperature: 0.1, maxTokens: 600 })).text : null,
   });
   store.writeJson('research-cache.json', cache);
   s.startupResearch.lastRun = new Date().toISOString(); store.saveSettings(s);
@@ -1147,11 +1176,27 @@ function registerIpc() {
     if (i >= 0) s.providers[i] = clean; else s.providers.push(clean);
     if (!s.activeProviderId) s.activeProviderId = clean.id;
     store.saveSettings(s);
-    if (apiKey !== undefined && apiKey !== null && apiKey !== '__keep__') store.setKey(clean.id, apiKey);
-    return clean;
+    if (apiKey !== undefined && apiKey !== null && apiKey !== '__keep__') { apiKey = apiKey ? providers.cleanKey(apiKey) : apiKey; store.setKey(clean.id, apiKey); router().reset(clean.id); }
+    // v0.7.3: a new AI joins the backup list at its default place (Gemini, Groq, Mistral, OpenRouter, other cloud, local last)
+    const row = router().status().rows.find((r) => r.id === clean.id);
+    return { ...clean, position: row ? row.position : null, total: router().status().rows.length };
   });
-  handle('providers:delete', (id) => { const s = store.getSettings(); s.providers = s.providers.filter((p) => p.id !== id); if (s.activeProviderId === id) s.activeProviderId = s.providers[0]?.id || null; store.saveSettings(s); store.setKey(id, null); });
-  handle('providers:setActive', (id) => { const s = store.getSettings(); s.activeProviderId = id; store.saveSettings(s); });
+  handle('providers:delete', (id) => { const s = store.getSettings(); s.providers = s.providers.filter((p) => p.id !== id); if (s.activeProviderId === id) s.activeProviderId = null; store.saveSettings(s); store.setKey(id, null); router().reset(id); router().config(); }); // the next AI in the backup list takes over
+  // "Use this AI" = move it to the top of the backup list (and turn it on)
+  handle('providers:setActive', (id) => { const s = store.getSettings(); if (!id) { const c = router().config(); router().saveConfig({ off: c.order }); return; } if (!s.providers.some((p) => p.id === id)) throw new Error('not found'); router().moveToTop(id); }); // "No AI" switches every AI off (keys stay saved)
+  // ---- v0.7.3 AI backup list ----
+  handle('aiBackup:status', () => router().status());
+  handle('aiBackup:save', (patch) => router().saveConfig({ order: Array.isArray(patch && patch.order) ? patch.order : undefined, off: Array.isArray(patch && patch.off) ? patch.off : undefined, spread: patch && 'spread' in patch ? !!patch.spread : undefined }));
+  handle('aiBackup:toggle', ({ id, on }) => router().setEnabled(String(id), !!on));
+  handle('aiBackup:move', ({ id, delta }) => router().move(String(id), Math.sign(Number(delta) || 0)));
+  handle('aiBackup:testAll', async () => {
+    const st = router().status(); const results = [];
+    await Promise.all(st.rows.filter((row) => row.enabled).map(async (row) => {
+      const p = store.getSettings().providers.find((x) => x.id === row.id); if (!p) return;
+      const r = await testProvider(p); results.push({ id: p.id, ok: r.ok, message: r.message });
+    }));
+    return { ...router().status(), results };
+  });
   handle('providers:listModels', async ({ provider, apiKey }) => {
     const key = apiKey && apiKey !== '__keep__' ? apiKey : (provider.id ? store.getKey(provider.id) : null);
     return providers.listModels(provider, key);
@@ -1159,7 +1204,8 @@ function registerIpc() {
   handle('providers:test', async (id) => {
     const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
     const t0 = Date.now();
-    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000 });
+    let r; try { r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000 }); } catch (e) { router().markFailure(p, e); throw e; }
+    router().markOk(p.id);
     return { ok: true, ms: Date.now() - t0, reply: r.text.slice(0, 100) };
   });
   handle('detect:run', () => detectLocalAI());
@@ -1168,11 +1214,7 @@ function registerIpc() {
   handle('ai:tiles', () => aiConnect.TILES);
   handle('providers:testPlain', async (id) => {
     const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
-    const t0 = Date.now();
-    try {
-      const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000 });
-      return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
-    } catch (e) { return { ok: false, message: aiConnect.explainError(e, p) }; }
+    return testProvider(p);
   });
   handle('ai:localInfo', async () => {
     const fake = SMOKE ? (global.__localAiFake || (global.__localAiFake = localAi.smokeFakes())) : null;
@@ -1192,7 +1234,7 @@ function registerIpc() {
       const s = store.getSettings();
       let prov = s.providers.find((x) => x.presetId === 'ollama' && x.baseUrl === localAi.OLLAMA);
       if (prov) prov.model = model; else { prov = { id: `p${Date.now()}`, presetId: 'ollama', name: 'Ollama (this PC)', type: 'ollama', baseUrl: localAi.OLLAMA, model, deployment: '', apiVersion: '', jsonMode: false }; s.providers.push(prov); }
-      s.activeProviderId = prov.id; store.saveSettings(s);
+      s.activeProviderId = prov.id; store.saveSettings(s); router().moveToTop(prov.id); // "Install & use" = put it first in the backup list
       send('ai:pullProgress', { model, status: 'success', pct: 100, done: true });
       return { ok: true, provider: { ...prov, hasKey: false } };
     } catch (e) {
@@ -1350,11 +1392,11 @@ app.whenReady().then(async () => {
   lock.startTimer();
   slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
-  cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers, SMOKE, send });
-  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+  cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers: aiProviders, SMOKE, send });
+  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: aiProviders, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
-  agentHost = createAgentHost({ trading, store, kb, providers, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
+  agentHost = createAgentHost({ trading, store, kb, providers: aiProviders, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
     addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },
     activeProvider, SMOKE, searchUrls: (q) => searchLib.agentSearchUrls(bset().search, q), onState: (st) => setMascot({ state: st.state, note: st.note }), autoApprove: SMOKE ? (kind, p) => (global.__smokeApprove ? global.__smokeApprove(kind, p) : true) : null });
   registerIpc();

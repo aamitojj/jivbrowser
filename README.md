@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.2)
+# Jiv Browser (v0.7.3)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,15 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.7.3: use several AIs together (AI backup list)
+- Save keys for several AIs in **Settings → 🤖 Connect AI**, for example the free tiers of **Gemini, Groq, Mistral and OpenRouter**. They form your **🔁 AI backup list**.
+- Jiv uses the first AI that is free. When that AI reaches its limit (or has an error), Jiv switches to the next one by itself and tells you, for example "🔁 Gemini hit its limit, now using Groq." When the first AI is free again, Jiv goes back to it.
+- Each row shows **OK**, **Limit reached – retry at HH:MM**, **Key problem** or **Error**. You can switch an AI off, change the order with ▲ ▼ or by dragging, or press **🧪 Test all**.
+- The default order is Gemini → Groq → Mistral → OpenRouter → other cloud AIs → local AI last.
+- **Spread usage (take turns)** is optional and off by default. It shares requests between your cloud AIs so each free limit lasts longer.
+- Jiv never switches in the middle of an answer. A 401/403 key problem is skipped until you fix the key and press **Test**. Each AI only ever receives its own key.
+- **Gemini keys:** since 2026 Google only accepts Gemini keys that are restricted to the Gemini API, or the new `AQ.` keys ([Google docs](https://ai.google.dev/gemini-api/docs/api-key)). If **Test** says the key was blocked, go to AI Studio → API keys → **Add restrictions** → **Restrict to Gemini API only**, or create a new key.
 
 ## What's new in v0.7.2: Connect AI (API key or free local AI)
 - **Settings → 🤖 Connect AI** is now at the top. You can also open it from **▾ → 🤖 Connect AI**, the AI status in the chat panel, or the **🤖 AI** pill in Jiv Trade.

@@ -111,9 +111,27 @@ function pullProgress(line) {
 }
 
 // Plain-language explanation of a provider test / model-list failure (never echoes keys).
+/**
+ * v0.7.3 Gemini key errors in plain words. Google's 2026 key change (ai.google.dev/gemini-api/docs/api-key):
+ * new AI Studio keys are "auth keys" (start with AQ.); the Gemini API rejects UNRESTRICTED standard (AIza…) keys,
+ * restricted ones still work. Fix: AI Studio → API keys → hover "Unrestricted" → Add restrictions → Gemini API only.
+ */
+const GEMINI_RESTRICT = 'In Google AI Studio (aistudio.google.com/apikey) open API keys, hover "Unrestricted" next to the key, choose Add restrictions → "Restrict to Gemini API only" – or simply create a new key – then press Test again.';
+function geminiHint(msg, provider) {
+  const isGem = !!(provider && (provider.type === 'gemini' || provider.presetId === 'gemini' || /generativelanguage\.googleapis\.com/.test(provider.baseUrl || '')));
+  if (!isGem) return null;
+  if (/unrestricted|restrict(ed|ion)|API_KEY_SERVICE_BLOCKED|are blocked|SERVICE_DISABLED|not been used in project|PERMISSION_DENIED|\b403\b/i.test(msg)) return `Google blocked this Gemini key: since 2026 the Gemini API only accepts keys that are restricted to the Gemini API (or the new "AQ." keys). ${GEMINI_RESTRICT}`;
+  if (/ACCESS_TOKEN_TYPE_UNSUPPORTED|\b401\b|UNAUTHENTICATED/i.test(msg)) return 'Google did not accept this Gemini key. It may be cut short – new keys start with "AQ." and are long. Copy the whole key again from aistudio.google.com/apikey (no quotes or spaces) and save.';
+  if (/API_KEY_INVALID|API key not valid|API key expired/i.test(msg)) return 'Google says this Gemini key is not valid (or has expired). Copy it again from aistudio.google.com/apikey without quotes or spaces, or create a new key.';
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)) return 'Gemini\'s free limit is used up for now (per-minute or per-day). Jiv will use the next AI in your backup list; Gemini\'s daily limit resets at midnight Pacific time.';
+  if (/location is not supported|FAILED_PRECONDITION/i.test(msg)) return 'Google says the Gemini API is not available for this account or country. Use another AI in your backup list.';
+  return null;
+}
 function explainError(err, provider) {
   const raw = String((err && err.message) || err || '');
-  const msg = raw.replace(/(sk|xai|gsk|AIza)[-_A-Za-z0-9]{6,}/g, '••••').replace(/key=[^&\s]+/gi, 'key=••••');
+  const msg = raw.replace(/(sk|xai|gsk|AIza)[-_A-Za-z0-9]{6,}/g, '••••').replace(/\bAQ\.[-_.A-Za-z0-9]{6,}/g, '••••').replace(/key=[^&\s]+/gi, 'key=••••');
+  if (err && err.code === 'AI_ALL_BUSY') return msg; // already plain (AI backup list)
+  const gem = geminiHint(msg, provider); if (gem) return gem;
   const local = !!(provider && /^(ollama|lmstudio|jan|gpt4all|localai|llamacpp|vllm|koboldcpp|textgen)$/.test(provider.presetId || ''));
   if (/\b401\b|unauthori[sz]ed|invalid.*(api[ _-]?key|x-api-key)|incorrect api key|API_KEY_INVALID|authentication/i.test(msg)) return 'The API key was rejected. Copy it again from the provider\'s key page (no spaces) and save.';
   if (/\b403\b|permission|forbidden/i.test(msg)) return 'The key works but has no access to this model or API. Check the account/project permissions or pick another model.';
@@ -125,4 +143,4 @@ function explainError(err, provider) {
   return `The AI did not answer: ${msg.slice(0, 160)}`;
 }
 
-module.exports = { KEY_PAGES, TILES, OLLAMA_DOWNLOAD, LMSTUDIO_DOWNLOAD, MODELS, keyPageFor, ramGBFromBytes, isDedicatedName, parseVideoControllers, parseNvidiaSmi, mergeGpus, bestGpu, recommendLocal, validModelName, pullProgress, explainError };
+module.exports = { geminiHint, KEY_PAGES, TILES, OLLAMA_DOWNLOAD, LMSTUDIO_DOWNLOAD, MODELS, keyPageFor, ramGBFromBytes, isDedicatedName, parseVideoControllers, parseNvidiaSmi, mergeGpus, bestGpu, recommendLocal, validModelName, pullProgress, explainError };

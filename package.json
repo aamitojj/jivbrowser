@@ -1,7 +1,7 @@
 {
   "name": "jiv-browser",
   "productName": "Jiv Browser",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Jiv Browser: an AI-guided Windows browser that helps fill visa application forms with any local or cloud LLM, analyses your documents and keeps your profile encrypted. Never submits or pays on its own.",
   "main": "src/main/main.js",
   "author": "Jiv Browser project",

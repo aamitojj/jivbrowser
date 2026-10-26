@@ -128,7 +128,7 @@ test('AI keys: stored encrypted with store.setKey, settings:get / aiStatus / ai:
   assert.match(main, /store\.setKey\(clean\.id, apiKey\)/);
   assert.match(main, /providers: s\.providers\.map\(\(p\) => \(\{ \.\.\.p, hasKey: store\.hasKey\(p\.id\) \}\)\)/);
   // getKey is only ever passed into provider calls, never returned from a handler
-  for (const line of main.split('\n').filter((l) => l.includes('store.getKey('))) assert.match(line, /providers\.(chat|listModels)\(|const key = |apiKey: prov \? store\.getKey/, line.trim().slice(0, 120));
+  for (const line of main.split('\n').filter((l) => l.includes('store.getKey('))) assert.match(line, /providers\.(chat|listModels)\(|const key = |apiKey: prov \? store\.getKey|getKey: \(id\) => store\.getKey\(id\)/, line.trim().slice(0, 120));
   assert.match(main, /return \{ ok: true, provider: \{ \.\.\.prov, hasKey: false \} \}/);
   const host = read('src/main/trading/host.js'); const ai = host.slice(host.indexOf('aiStatus: () =>'), host.indexOf('openConnectAI: () =>'));
   assert.ok(!/getKey|apiKey|hasKey/.test(ai)); assert.match(ai, /connected: true, name: .*model: .*local: /);

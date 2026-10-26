@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.7.3 — 2026-10-26
+### Added
+- **🔁 AI backup list** in **Settings → 🤖 Connect AI**. You can save keys for several AIs at once (for example free keys for Gemini, Groq, Mistral and OpenRouter), and Jiv uses them together:
+  - Jiv asks the first AI in the list that is free. When that AI reaches its limit or stops working, Jiv moves on to the next one by itself, and goes back to the first one once its cooldown ends.
+  - Each row has an **On** switch, **▲ ▼** buttons (or drag ⋮⋮) to change the order, and a live status: **OK**, **Limit reached – retry at HH:MM**, **Out of credits**, **Key problem – fix the key, then press Test**, **Error – retry at HH:MM**, or **No key saved**.
+  - **🧪 Test all** tests every AI that is switched on.
+  - The default order is **Gemini, Groq, Mistral, OpenRouter**, then the other cloud AIs, with **local AI last**. **Use this AI** puts an AI first in the list.
+  - **Spread usage (take turns)** shares requests between your cloud AIs so each free limit lasts longer. It is off by default.
+- **Switch notices:**
+  - in the chat: "🔁 Gemini hit its limit, now using Groq." and "… is available again";
+  - in the Jiv Agent panel, next to "Brain";
+  - in Jiv Trade, as a toast. The **🤖 AI** pill shows the AI that is answering now, how many backups you have (for example `+3`), and the full list with status and the last switch in its tooltip.
+- When every AI is busy, you get one clear message that lists when each AI is back, for example "Gemini: limit reached – back at 13:30".
+
+### How switching works
+- These move on to the next AI and put the failed one on a cooldown:
+  - limit or quota responses: 429, 402 or "quota";
+  - server errors (5xx);
+  - timeouts and network errors.
+- How long the cooldown lasts:
+  - Jiv uses the provider's own reset time when it gives one: `Retry-After`, Gemini `RetryInfo.retryDelay`, Groq `x-ratelimit-reset-requests/-tokens`, `X-RateLimit-Reset` (OpenRouter), or the reset time written in the error message.
+  - Otherwise the cooldown starts at 60 s and doubles after each failure, up to 1 hour.
+  - Daily limits last until the next local midnight. For Gemini they last until midnight Pacific time, when Google resets its free tier. If the provider gives a reset time, Jiv uses that instead.
+- **401 / 403 → Key problem.** That AI is skipped until you fix the key and press **Test**.
+- **400 (bad request):** Jiv tries one other AI, at most.
+- **Never mid-answer:** once the first word of an answer has arrived, Jiv does not switch AI.
+- Tool calls work across switches, because each AI's adapter rewrites the request in its own format.
+- Cooldowns are saved in `ai-cooldowns.json`, so they still apply after a restart. That file holds no keys.
+- **Privacy:**
+  - Each AI only ever receives its own key.
+  - Requests prepared for a local AI (with unredacted profile data) never move to a cloud AI.
+  - Jiv Trade market-data questions can use any AI in the list.
+- Older setups with one AI keep working: the AI you picked stays first, and the others follow the default order.
+
+### Fixed
+- **Gemini keys (2026 auth-key change):**
+  - Pasted keys are cleaned: spaces, quotes, invisible characters and a `Bearer ` prefix are removed.
+  - Gemini errors now explain what to do. Since 2026 Google rejects unrestricted keys, so you need to restrict the key to the Gemini API in AI Studio (API keys → **Add restrictions** → **Restrict to Gemini API only**) or create a new key (new keys start with `AQ.`). A cut-off `AQ.` key, an invalid key, and a key bound to another service each get their own explanation.
+- Keys that look like `AQ.…` are now hidden in error messages too.
+
+### Safety
+- Trading safety is unchanged:
+  - paper mode is the default;
+  - AI can only propose trades;
+  - orders need your own click to confirm.
+
 ## 0.7.2 — 2026-10-26
 ### Added
 - **🤖 Connect AI**, now the first card in **Settings** (above Zerodha).

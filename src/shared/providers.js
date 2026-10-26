@@ -52,7 +52,14 @@ function isLocalUrl(u) {
 function isLocalProvider(p) { return p.type === 'mock' || isLocalUrl(p.baseUrl); }
 
 class ProviderError extends Error {
-  constructor(msg, status, body) { super(msg); this.status = status; this.body = body; }
+  constructor(msg, status, body, headers) { super(msg); this.status = status; this.body = body; this.headers = headers || {}; }
+}
+// v0.7.3: only rate-limit timing headers are kept on errors (for the AI backup list's cooldowns). Never auth headers.
+const RATE_HEADERS = ['retry-after', 'ratelimit-reset', 'x-ratelimit-reset', 'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-remaining-requests', 'x-ratelimit-remaining-tokens', 'anthropic-ratelimit-requests-reset', 'anthropic-ratelimit-tokens-reset'];
+function rateHeaders(h) {
+  const out = {}; if (!h) return out;
+  for (const k of RATE_HEADERS) { let v = null; try { v = typeof h.get === 'function' ? h.get(k) : (h[k] ?? h[k.toLowerCase()]); } catch { v = null; } if (v != null && v !== '') out[k] = String(v).slice(0, 80); }
+  return out;
 }
 
 async function httpJson(fetchImpl, url, { method = 'GET', headers = {}, body, timeoutMs = 120000, signal } = {}) {
@@ -69,13 +76,15 @@ async function httpJson(fetchImpl, url, { method = 'GET', headers = {}, body, ti
     let json; try { json = text ? JSON.parse(text) : {}; } catch { json = null; }
     if (!res.ok) {
       const msg = (json && (json.error?.message || json.error || json.message)) || text.slice(0, 300);
-      throw new ProviderError(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`, res.status, text.slice(0, 2000));
+      throw new ProviderError(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`, res.status, text.slice(0, 2000), rateHeaders(res.headers));
     }
     if (json === null) throw new ProviderError('Response was not JSON', res.status, text.slice(0, 2000));
     return json;
   } catch (e) {
     if (e instanceof ProviderError) throw e;
-    throw new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
+    const pe = new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
+    if (signal && signal.aborted) pe.aborted = true; else if (/timeout/i.test(String(e.message || '')) || (e.name === 'AbortError' && !signal?.aborted)) pe.timeout = true;
+    throw pe;
   } finally { clearTimeout(t); }
 }
 
@@ -216,13 +225,15 @@ async function chat(provider, apiKey, messages, opts = {}) {
   const a = adapters[provider.type];
   if (!a) throw new ProviderError(`Unknown provider type ${provider.type}`);
   if (provider.type !== 'mock' && !provider.model && provider.type !== 'azure') throw new ProviderError('No model selected for this provider. Open Settings and pick a model.');
-  return a(provider, apiKey, messages, opts, opts.fetch || globalThis.fetch);
+  return a(provider, cleanKey(apiKey), messages, opts, opts.fetch || globalThis.fetch);
 }
+/** v0.7.3: pasted keys often carry spaces, line breaks, quotes or a 'Bearer ' prefix – Gemini answers those with 400 API_KEY_INVALID. */
+function cleanKey(k) { if (k == null) return k; return String(k).replace(/[\s\u200b\ufeff]+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^Bearer(?=[A-Za-z0-9])/i, '').replace(/^["'`]+|["'`]+$/g, ''); }
 
 async function listModels(provider, apiKey, fetchImpl) {
   const l = modelListers[provider.type];
   if (!l) return [];
-  return l(provider, apiKey, fetchImpl || globalThis.fetch);
+  return l(provider, cleanKey(apiKey), fetchImpl || globalThis.fetch);
 }
 
 /** Extract the first JSON object/array from model text (handles ```json fences and chatter). */
@@ -238,4 +249,4 @@ function parseJsonLoose(text) {
   return null;
 }
 
-module.exports = { PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };
+module.exports = { cleanKey, PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };

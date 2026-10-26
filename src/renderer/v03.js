@@ -38,6 +38,14 @@ function renderAgent(info) {
   if (i.answer && !running) ans.append(el('div', { class: `msg assistant${i.result === 'error' ? ' warn' : ''}` }, i.answer));
 }
 aib.on('agent:update', renderAgent);
+// AI backup list: show in the agent panel when Jiv switched to another AI
+window.agentSwitchNotice = (n) => {
+  const b = $('#ag-brain'); if (!b) return;
+  let tag = document.getElementById('ag-switch');
+  if (!tag) { tag = el('span', { id: 'ag-switch', class: 'ag-switch' }); b.after(tag); }
+  tag.textContent = '🔁 ' + n.text; tag.title = 'Jiv switched AI by itself because the previous one is busy or reached its limit. Manage the order in Settings → Connect AI.';
+  if (n.to && n.to.name && AG.info && AG.info.brain && !/^Built-in|^Mock/.test(AG.info.brain)) b.textContent = `Brain: ${n.to.name}${n.to.model ? ' / ' + n.to.model : ''}`;
+};
 async function runAgent(goal) {
   goal = String(goal || $('#ag-goal').value).trim(); if (!goal) return;
   openAgent(); $('#ag-prompt').textContent = '';

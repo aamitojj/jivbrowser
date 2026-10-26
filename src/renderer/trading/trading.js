@@ -61,9 +61,14 @@
   // v0.7.2 '🤖 AI' pill: active AI name or 'Connect AI'; click opens the Connect AI card in the main window
   async function refreshAi() {
     const a = await T.invoke('aiStatus').catch(() => null); const b = $('#aiBtn'); if (!b || !a) return;
-    const t = a.connected ? `🤖 AI: ${a.name.length > 14 ? a.name.slice(0, 13) + '…' : a.name}` : '🤖 Connect AI';
+    const nm = a.connected ? a.name.replace(/^Google /, '').replace(/ \(this PC\)$/, '') : '';
+    const bk = a.backup && a.backup.total > 1 ? a.backup : null; // v0.7.3 AI backup list
+    const recent = a.lastSwitch && Date.now() - a.lastSwitch.at < 10 * 60e3;
+    const t = a.connected ? `${recent ? '🔁' : '🤖'} AI: ${nm.length > 14 ? nm.slice(0, 13) + '…' : nm}${bk ? ` +${bk.total - 1}` : ''}` : '🤖 Connect AI';
     if (b.textContent !== t) { b.textContent = t; renderTabs(); } b.className = 'pill ' + (a.connected ? 'ok' : 'warn'); b.dataset.state = a.connected ? 'on' : 'none';
-    b.title = a.connected ? `Assistant uses ${a.name}${a.model ? ' · ' + a.model : ''} (${a.local ? 'runs on this PC' : 'cloud'}). Click to change.` : 'No AI connected: click to add an API key or install a free local AI';
+    b.title = a.connected ? `Assistant uses ${a.name}${a.model ? ' · ' + a.model : ''} (${a.local ? 'runs on this PC' : 'cloud'}).`
+      + (bk ? `\nBackup list (Jiv switches by itself when one reaches its limit):\n${bk.rows.map((r, i) => `${i + 1}. ${r.name}: ${r.text}${r.active ? '  ← in use' : ''}`).join('\n')}` : '')
+      + (a.lastSwitch ? `\nLast switch: ${a.lastSwitch.text}` : '') + '\nClick to manage your AIs.' : 'No AI connected: click to add an API key or install a free local AI';
   }
   J.refreshAi = refreshAi;
   // re-fold the tabs whenever the right-hand pills change width (Zerodha / AI status text, mode, market)
@@ -365,6 +370,7 @@
   T.on('trd:ticks', (arr) => { for (const t of arr) { S.ticks.set(t.instrument_token, t); dirty.add(t.instrument_token); } onFrame('ticks', () => { updateWlTicks(dirty); dirty.clear(); const v = V[S.tab]; if (v && v.onTicks) v.onTicks(); updateDetail(); }); });
   T.on('trd:state', (s) => { const prevWl = S.ST && S.ST.watchlists; S.ST = s; renderHeader(); if (!prevWl) { renderWlTabs(); drawWl(); } });
   T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency }); renderHeader(); const v = V[S.tab]; if (v && v.onClock) v.onClock(); });
+  T.on('trd:aiSwitch', (n) => { if (n && n.text) toast('🔁 ' + n.text); refreshAi(); });
   T.on('trd:ticker', (s) => { if (S.ST) { S.ST.ticker = s; renderHeader(); } });
   T.on('trd:latency', (l) => { if (l && l.total != null) $('#lat').textContent = `last tick→order ${l.total} ms`; });
   T.on('trd:alert', (a) => toast(`${a.title}: ${a.body}`, a.urgent ? 'urgent' : ''));

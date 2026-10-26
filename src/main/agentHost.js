@@ -114,7 +114,8 @@ function createAgentHost(ctx) {
     const share = local || ctx.store.getSettings().shareProfileWithCloud;
     const pr = profile() || {};
     const msgs = share ? messages : messages.map((m) => ({ ...m, content: guard.redact(m.content, pr).text }));
-    return ctx.providers.chat(prov, ctx.store.getKey(prov.id), msgs, { tools: native, temperature: 0, maxTokens: 1200, timeoutMs: 120000, signal, task: { kind: 'agent' } });
+    return ctx.providers.chat(prov, null, msgs, // the AI backup list picks the key for whichever AI answers
+      { tools: native, temperature: 0, maxTokens: 1200, timeoutMs: 120000, signal, task: { kind: 'agent' } });
   }
 
   function request(kind, payload) {
