@@ -14,6 +14,7 @@ const NEXT_V = process.env.AIB_SMOKE_NEXT || '0.0.0';
 const { runWidgets } = require('./smoke_widgets');
 const { runBrand } = require('./smoke_brand');
 const { runBrowser, runIncognito } = require('./smoke_browser');
+const { runGooglePw, runGooglePwIncognito } = require('./smoke_v074');
 function waitLoad(wc) { return new Promise((r) => { if (!wc.isLoading()) r(); else wc.once('did-finish-load', r); }); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,6 +29,7 @@ async function run(ctx) {
     const fixtures = process.env.AIB_FIXTURES || path.join(__dirname, '..', '..', 'tests', 'fixtures');
     if (process.env.AIB_SMOKE_ONLY === 'incognito') {
       await runIncognito(ctx, { step, shot });
+      await runGooglePwIncognito(ctx, { step });
       throw Object.assign(new Error('only'), { only: true });
     }
     const profile = JSON.parse(fs.readFileSync(path.join(fixtures, 'profile.json'), 'utf8'));
@@ -42,6 +44,10 @@ async function run(ctx) {
     }
     if (process.env.AIB_SMOKE_ONLY === 'brand') {
       await runBrand({ ...ctx, report }, { step, shot, outDir });
+      throw Object.assign(new Error('only'), { only: true });
+    }
+    if (process.env.AIB_SMOKE_ONLY === 'pwimport') { // v0.7.4 Google account + password import
+      await runGooglePw(ctx, { step, shot, outDir, shotsDir: process.env.AIB_TRADING_SHOTS });
       throw Object.assign(new Error('only'), { only: true });
     }
     if (process.env.AIB_SMOKE_ONLY === 'browser') {
@@ -471,6 +477,8 @@ async function run(ctx) {
     await runBrand({ ...ctx, report }, { step, shot, outDir });
     // ---- v0.4: everyday-browser features ----
     await runBrowser(ctx, { step, shot });
+    // ---- v0.7.4: Google account + password import ----
+    await runGooglePw(ctx, { step, shot, outDir, shotsDir: process.env.AIB_TRADING_SHOTS });
     ctx.activate(t.id);
     const v4 = await evalPage('window.__readState()');
     step('nothing submitted at the very end', !v4.submitted);

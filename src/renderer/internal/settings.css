@@ -4,3 +4,15 @@ main section.page h1 { font-size: 22px; font-weight: 400; margin: 8px 0 16px; }
 .pwrow .pw { font-family: ui-monospace, Consolas, monospace; min-width: 110px; }
 .sites .perm { font-size: 12px; color: var(--muted); }
 .incog-banner { background: #3c3c3c; color: #e8eaed; }
+.gacct .ghead { gap: 16px; min-height: 72px; }
+.gavatar { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font: 700 20px Arial, sans-serif; color: #fff; background: conic-gradient(#ea4335 0 25%, #fbbc05 0 50%, #34a853 0 75%, #4285f4 0); flex: none; }
+.gacct[data-signed-in="1"] .gavatar { box-shadow: 0 0 0 3px var(--ok); }
+.gacct .gtitle { font-size: 15px; font-weight: 500; }
+.gdetails { display: block; } .gdetails summary { cursor: pointer; color: var(--accent); padding: 4px 0; } .gdetails p { margin: 6px 0; }
+.gcheck-title { margin-top: 8px; font-weight: 500; color: var(--fg); } .gchecks-list { margin: 4px 0 6px; padding-left: 18px; } .gchecks-list li { margin: 2px 0; }
+.pwhowto { display: flex; flex-direction: column; gap: 4px; width: 100%; } .howto summary { cursor: pointer; color: var(--accent); padding: 3px 0; } .howto ol { margin: 4px 0 8px; padding-left: 22px; font-size: 13px; } .howto li { margin: 2px 0; }
+.dlg.wide { width: 780px; max-height: 86vh; overflow: auto; }
+.pwreview .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; } .chip { background: var(--accent-bg); border-radius: 12px; padding: 3px 10px; font-size: 12.5px; } .chip.warn { background: var(--warn-bg); }
+.pwreview h4 { margin: 14px 0 6px; font-weight: 500; } .pwreview .bulk { display: flex; gap: 8px; margin-bottom: 6px; }
+.pwtable { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; } .pwtable th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 4px 6px; } .pwtable td { border-bottom: 1px solid var(--line); padding: 5px 6px; } .pwtable .pwm { font-family: ui-monospace, Consolas, monospace; letter-spacing: 1px; } .pwtable .st { color: var(--muted); font-size: 12px; } .pwtable tr.same td { color: var(--muted); }
+.pwreview .skipped { font-size: 12.5px; color: var(--muted); margin: 0; padding-left: 18px; max-height: 120px; overflow: auto; }

@@ -46,6 +46,9 @@ const netPolicy = require('./netPolicy');
 const { createDownloads } = require('./downloads');
 const internal = require('./internal');
 const { createPasswords } = require('./passwords');
+const { createPwImport } = require('./pwImport');
+const { createGoogleAccount } = require('./googleAccount');
+const gacctLib = require('../shared/googleAccount');
 const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
@@ -80,7 +83,7 @@ let overlay = false;
 let lastPage = null; // last extracted page for the active tab
 let slotMon; let cap; let agentHost; let trading = null; let lock; let uploader; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
 const ds160 = { timer: null, lastNav: 0, warned: false };
-let data = null; let bsCache = null; let policy = null; let downloads = null; let passwords = null; let popup = null; let reader = null; let A = null;
+let data = null; let bsCache = null; let policy = null; let downloads = null; let passwords = null; let pwImport = null; let google = null; let popup = null; let reader = null; let A = null;
 const groups = new Map(); let nextGroupId = 1;
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -273,6 +276,7 @@ function createTab(url, opts = {}) {
     if (data && code !== 204) data.addVisit(u, wc.getTitle(), { typed });
     if (/^https?:|^file:/.test(u)) wc.setZoomFactor(data ? data.getZoom(u) : 1); else wc.setZoomFactor(1);
     if (findState.tabId === id) stopFind();
+    if (google && gacctLib.hostOf(u) === 'accounts.google.com') { t.googleBlockShown = false; google.inspectTab(t).catch(() => {}); }
     upd();
   });
   wc.on('did-navigate-in-page', (_e, u, isMain) => { if (isMain && data) data.addVisit(u, wc.getTitle()); upd(); });
@@ -292,6 +296,8 @@ function createTab(url, opts = {}) {
   });
   wc.on('did-finish-load', () => {
     upd();
+    if (google && gacctLib.hostOf(wc.getURL()) === 'accounts.google.com') google.inspectTab(t).catch(() => {});
+    if (policy && !policy.calibrated() && /^https?:/.test(wc.getURL())) wc.executeJavaScriptInIsolatedWorld(1010, [{ code: 'navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues(["fullVersionList"]).then((v) => ({ brands: v.brands, fullVersionList: v.fullVersionList })) : null' }]).then((v) => policy.calibrate(v)).catch(() => {});
     onDs160Load(id, wc).catch(() => {});
     if (id === activeTabId) { lastPage = null; send('page:loaded', { tabId: id, url: wc.getURL(), title: wc.getTitle(), domain: safety.domainVerdict(wc.getURL(), kb.data), guide: kb.guessGuide({ url: wc.getURL(), title: wc.getTitle() }) }); }
   });
@@ -526,6 +532,23 @@ function browserHandlers() {
     'passwords:reveal': (id, meta) => { if (!meta || meta.page !== 'settings') throw new Error('Passwords can only be shown on the Passwords settings page.'); return data.revealPassword(String(id)); },
     'passwords:removeNever': (o) => { data.removeNeverSave(String(o)); return true; },
     'passwords:respond': (o) => passwords.respond(o || {}),
+    // password import (CSV from Chrome / Edge / Firefox): the file is chosen in a system dialog (never a path from a page);
+    // only masked reviews come back, plaintext stays in the main process
+    'pwimport:pick': async () => {
+      if (INCOGNITO) throw new Error('Passwords cannot be imported in an incognito window.');
+      let file = SMOKE && process.env.AIB_SMOKE_PWCSV ? process.env.AIB_SMOKE_PWCSV : null;
+      if (!file) { const r = await dialog.showOpenDialog(win, { title: 'Import passwords', properties: ['openFile'], filters: [{ name: 'Password export (CSV)', extensions: ['csv'] }] }); if (r.canceled || !r.filePaths[0]) return null; file = r.filePaths[0]; }
+      return pwImport.load(file);
+    },
+    'pwimport:commit': (o = {}) => pwImport.commit({ id: o.id, choices: o.choices && typeof o.choices === 'object' ? o.choices : {}, conflictDefault: o.conflictDefault === 'replace' ? 'replace' : 'keep' }),
+    'pwimport:cancel': (o = {}) => pwImport.cancel(o),
+    'pwimport:deleteFile': (o = {}) => pwImport.deleteFile(o),
+    // Google account (Sign in with Google): cookie presence only, never values
+    'google:status': () => google.status(),
+    'google:signin': () => google.openSignIn(),
+    'google:retry': () => google.retry(),
+    'google:signout': () => google.signOut(),
+    'google:checks': () => google.checks(policy),
     // site settings
     'sites:list': () => ({ ...data.listSites(), defaults: b().permDefaults }),
     'sites:set': ({ origin, perm, value } = {}) => { data.setPerm(String(origin), String(perm), value); return true; },
@@ -638,6 +661,7 @@ function makeActions() {
     bookmarkPage: () => send('bookmark:star', {}),
     bookmarkAll: () => { const f = data.bookmarkOp('addFolder', { parentId: 'other', title: `Tabs ${new Date().toLocaleDateString()}` }); for (const t of ordered()) { const u = t.view.webContents.getURL(); if (/^https?:|^file:/.test(u)) data.bookmarkOp('add', { parentId: f.id, title: t.view.webContents.getTitle(), url: u }); } bmChanged(); send('notice', { level: 'info', text: `Bookmarked all tabs in "${f.title}" (Other bookmarks).` }); },
     openPage: (name, hash) => openInternal(name, hash),
+    signInGoogle: () => { if (google) google.openSignIn(); },
     about: () => send('menu:about'),
     jiv: (route, arg) => { send('menu:route', { route, arg }); win.webContents.focus(); },
     quit: () => app.quit(),
@@ -748,6 +772,7 @@ function activeProvider() {
 async function scan() {
   const t = activeTab(); if (!t) throw new Error('No tab');
   if (internal.isJiv(t.view.webContents.getURL())) throw new Error('This is a Jiv Browser page (settings, history, …). The Jiv Agent does not read or act on browser pages.');
+  if (gacctLib.isNoActHost(t.view.webContents.getURL())) throw new Error('This is Google\'s sign-in page. The Jiv Agent never reads or acts on it; sign in yourself.');
   const page = await bridge.extractPage(t.view.webContents);
   const portalDate = widgets.portalDateFormat(page.url);
   if (portalDate) page.fields = page.fields.map((f) => ({ ...f, portalDate }));
@@ -853,6 +878,7 @@ function fileContext(fileIds = []) {
 
 async function screenshotB64() {
   const t = activeTab(); if (!t) return null;
+  if (gacctLib.isNoActHost(t.view.webContents.getURL())) return null; // never screenshot Google's sign-in page for an AI
   let img = await t.view.webContents.capturePage();
   const sz = img.getSize();
   if (sz.width > 1280) img = img.resize({ width: 1280 });
@@ -1119,9 +1145,10 @@ function registerIpc() {
   handle('groups:menu', ({ id, x, y } = {}) => { const g = groups.get(id); if (!g) return; menus.groupMenu(A, g).popup({ window: win, x: Math.round(x), y: Math.round(y) }); });
   handle('groups:create', ({ tabIds, title, color } = {}) => newGroupFor((tabIds || []).filter((i) => tabs.has(i)), { title, color }));
   handle('groups:update', ({ id, patch } = {}) => groupUpdate(id, patch || {}));
-  handle('menu:app', ({ x, y } = {}) => {
+  handle('menu:app', async ({ x, y } = {}) => {
+    let googleSignedIn = false; try { googleSignedIn = !!(google && (await google.status()).signedIn); } catch { googleSignedIn = false; }
     const t = activeTab();
-    menus.appMenu(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, extensions: extList(), http: !!(t && /^https?:/.test(t.view.webContents.getURL())) }).popup({ window: win, x: Math.round(x), y: Math.round(y) });
+    menus.appMenu(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, extensions: extList(), googleSignedIn, http: !!(t && /^https?:/.test(t.view.webContents.getURL())) }).popup({ window: win, x: Math.round(x), y: Math.round(y) });
   });
   const PAGE_ACTIONS = ['print', 'savePage', 'savePdf', 'find', 'reader', 'viewSource', 'fullscreen', 'bookmarkAll', 'newIncognito', 'reopenClosed', 'zoomIn', 'zoomOut', 'zoomReset', 'tabSearch', 'toggleBookmarksBar', 'copyLink'];
   handle('page:action', (name) => { if (!PAGE_ACTIONS.includes(name)) throw new Error('unknown action'); return A[name](); });
@@ -1137,6 +1164,12 @@ function registerIpc() {
     if (kind === 'permission') { const fn = pendingPerm.get(id); pendingPerm.delete(id); if (fn) fn(['allow', 'block'].includes(answer) ? answer : 'dismiss'); return true; }
     if (kind === 'popup') { const t = tabs.get(tabId); if (!t) return false; const origin = BrowserData.originOf(t.view.webContents.getURL()); if (answer === 'always' && origin && !INCOGNITO) data.setPerm(origin, 'popups', 'allow'); if (answer === 'open' || answer === 'always') for (const u of t.blockedPopups || []) createTab(u, { afterId: t.id, openerId: t.id }); t.blockedPopups = []; return true; }
     if (kind === 'password') return passwords.respond({ id, action: answer });
+    if (kind === 'googleblock') {
+      if (answer === 'retry') { google.retry().catch(() => {}); return true; }
+      if (answer === 'passkey') { createTab(gacctLib.PASSKEY_HELP_URL, { afterId: activeTabId }); google.retry().catch(() => {}); send('notice', { level: 'info', text: 'On Google’s page: type your email, then choose “Try another way” → “Use your passkey”.' }); return true; }
+      if (answer === 'sites') { A.openPage('settings', '#google'); return true; }
+      return true;
+    }
     return false;
   });
   handle('incognito:open', (url) => openIncognito(url));
@@ -1370,6 +1403,8 @@ function setupSession() {
   });
   downloads.attach(ses);
   passwords = createPasswords({ data, isTab: isTabWc, tabIdOf: (wc) => { const t = tabOfWc(wc); return t ? t.id : null; }, getSettings: bset, getProfile: () => { try { return store.getProfile(); } catch { return {}; } }, incognito: INCOGNITO, onPrompt: (tabId, p) => send('infobar', { tabId, kind: 'password', ...p }) });
+  pwImport = createPwImport({ data });
+  google = createGoogleAccount({ getSession: () => session.fromPartition(PARTITION), createTab: (u) => createTab(u, { afterId: activeTabId }), send, app, incognito: INCOGNITO });
   popup = createPopup({ win: () => win, send, onAction: popupAction });
   reader = createReader();
   if (bset().adblock) netPolicy.loadEngine();
@@ -1409,7 +1444,7 @@ app.whenReady().then(async () => {
   global.__taskbarAnim = taskbarAnim;
   if (store.getSettings().animatedTaskbarIcon) taskbarAnim.apply(true);
   if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend, slotMon: () => slotMon, cap: () => cap, agentHost: () => agentHost, lock: () => lock, mascot: () => mascot, mascotState: () => mascotState, setMascot, activate, bridge, uploader: () => uploader,
-    browser: { data: () => data, H: browserHandlers(), A: () => A, tabs, groups, ordered, tabInfo, closeTab, reopenClosed, moveTab, startFind, stopFind, findState, zoom, saveSessionNow, startupTabs, policy: () => policy, downloads: () => downloads, popup: () => popup, sbAllow: (h) => sbAllowed.add(h), bset, saveBset, omniboxSuggest, openInternal, pendingPerm, permissionPrompt, normalizeUrl, newGroupFor, INCOGNITO, PARTITION } });
+    browser: { data: () => data, H: browserHandlers(), A: () => A, tabs, groups, ordered, tabInfo, closeTab, reopenClosed, moveTab, startFind, stopFind, findState, zoom, saveSessionNow, startupTabs, policy: () => policy, downloads: () => downloads, popup: () => popup, sbAllow: (h) => sbAllowed.add(h), bset, saveBset, omniboxSuggest, openInternal, pendingPerm, permissionPrompt, normalizeUrl, newGroupFor, INCOGNITO, PARTITION, google: () => google } });
 });
 
 app.on('window-all-closed', () => app.quit());
@@ -1421,4 +1456,4 @@ app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());
 });
 // page-preload reports trusted user edits (debounced) → auto-record when capture is armed
-ipcMain.on('aib:changed', (e) => { const wc = e.sender; if (cap && isTabWc(wc) && !internal.isJiv(wc.getURL())) cap.onChanged(wc); });
+ipcMain.on('aib:changed', (e) => { const wc = e.sender; if (cap && isTabWc(wc) && !internal.isJiv(wc.getURL()) && !gacctLib.isNoActHost(wc.getURL())) cap.onChanged(wc); });

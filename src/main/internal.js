@@ -16,7 +16,7 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 const ALLOW = {
-  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito):/, /^tabs:open$/, /^jiv:openAiSettings$/],
+  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^tabs:open$/, /^jiv:openAiSettings$/],
   history: [/^history:/, /^tabs:open$/, /^bookmarks:toggle$/],
   bookmarks: [/^bookmarks:/, /^tabs:open$/],
   downloads: [/^downloads:/],

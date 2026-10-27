@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.3)
+# Jiv Browser (v0.7.4)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,21 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.7.4: Sign in with Google, and import passwords
+### Sign in to Google websites
+- **Settings → You and Jiv → Google account** (at the top, like Chrome's "You and Google") and **⋮ → Sign in with Google…** open Google's own sign-in page in a normal tab. When you're signed in, the card says **Signed in to Google** with **Manage your Google Account** and **Sign out**.
+- This signs you in to **Google websites only** (Gmail, YouTube, Drive…). It does **not** sync Chrome bookmarks, passwords, history or extensions; use **Import** for those.
+- Jiv presents itself honestly as a Chromium-based browser: a Chrome-compatible user agent with a `JivBrowser/0.7.4` token and no "Electron" token, `Sec-CH-UA` client hints that match the bundled Chromium (brand "Chromium", never "Google Chrome"), JavaScript on, no automation flags, no remote debugging, and Google's sign-in cookies allowed even when you block third-party cookies.
+- **Google may still block sign-in** ("This browser or app may not be secure"). Google blocks browsers built on embedded frameworks, and Jiv is built on Electron. That's Google's decision. Jiv does **not** try to get around it (no captcha or 2FA bypass, no fake sign-in pages). If Google blocks you, a banner offers **Try again** (Jiv first clears only the accounts.google.com cookies where Google stores the rejection), **Sign in with a passkey**, or using the **"Sign in with Google"** button on individual sites.
+- Jiv only checks **whether** Google's sign-in cookies (SAPISID / SID) exist. It never reads their values. **Sign out** (after you confirm) removes google.com and youtube.com cookies only.
+- The Jiv Agent is never allowed to open or act on accounts.google.com.
+
+### Import passwords from Chrome, Edge or Firefox
+- **Settings → Autofill and passwords → Import passwords** (or **⋮ → Passwords → Import passwords…**). Step-by-step export instructions are built in for each browser.
+- Jiv reads the CSV file in the main process and shows a **review**: counts of new, already-saved, conflicting and skipped rows, with **passwords always masked**. For each conflict you choose **Keep existing** or **Replace with imported**. Skipped rows give the reason (for example Android app entries, non-web addresses, missing password).
+- Nothing is saved until you click **Save**. Passwords go only into Jiv's encrypted password store and are only ever filled into the website they belong to. The Jiv Agent and AI can never read them.
+- Afterwards Jiv explains that the CSV still holds your passwords in plain text and offers **Delete the CSV file**, which overwrites the file and then deletes it. It only does this when you click the button.
 
 ## What's new in v0.7.3: use several AIs together (AI backup list)
 - Save keys for several AIs in **Settings → 🤖 Connect AI**, for example the free tiers of **Gemini, Groq, Mistral and OpenRouter**. They form your **🔁 AI backup list**.

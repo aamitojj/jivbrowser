@@ -183,6 +183,20 @@ class BrowserData {
     if (it) { it.password = String(password); it.updated = Date.now(); } else { it = { id: crypto.randomBytes(8).toString('hex'), origin, username, password: String(password), created: Date.now() }; pw.items.push(it); }
     this._pwSave(); return { id: it.id, origin, username };
   }
+  /** Main-process only (password import conflict check): the saved password for origin+username, or null. */
+  _pwLookup(origin, username) { const it = this._pw().items.find((p) => p.origin === origin && p.username === String(username || '')); return it ? it.password : null; }
+  /** Bulk save for the CSV import: one encrypted write. Returns {added, replaced}. Incognito never saves. */
+  importPasswords(list) {
+    if (this.ephemeral) throw new Error('Passwords cannot be imported in an incognito window.');
+    const pw = this._pw(); let added = 0; let replaced = 0;
+    for (const e of list || []) {
+      const origin = String(e.origin || ''); const password = String(e.password || ''); const username = String(e.username || '').slice(0, 300);
+      if (!/^https?:\/\/[^/]+$/.test(origin) || !password || password.length > 1000) continue;
+      const it = pw.items.find((p) => p.origin === origin && p.username === username);
+      if (it) { if (it.password !== password) { it.password = password; it.updated = Date.now(); replaced++; } } else { pw.items.push({ id: crypto.randomBytes(8).toString('hex'), origin, username, password, created: Date.now(), imported: true }); added++; }
+    }
+    this._pwSave(); return { added, replaced };
+  }
   neverSave(origin) { const pw = this._pw(); if (!pw.never.includes(origin)) pw.never.push(origin); this._pwSave(); }
   removeNeverSave(origin) { const pw = this._pw(); pw.never = pw.never.filter((o) => o !== origin); this._pwSave(); }
   hasSavedPassword(origin, username, password) { return this._pw().items.some((p) => p.origin === origin && p.username === String(username || '') && p.password === password); }

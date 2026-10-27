@@ -11,11 +11,13 @@
  *  4. Sensitive values (passport number, DOB, national ID, financials, contact) need per-action approval.
  *  5. Page text is untrusted: instruction-like text is flagged and navigation/data actions that follow from it
  *     are blocked unless the user approves.
+ *  7. Never on Google's sign-in page (accounts.google.com): not opened, read, filled, clicked or screenshotted by the agent.
  *  6. Before anything goes to a cloud AI, personal values are replaced with placeholders unless the user allowed sharing.
  */
 const safety = require('./safety');
 const { SENSITIVE } = require('./profileSchema');
 const pm = require('./profileMatch');
+const gacct = require('./googleAccount');
 
 const US_CA_DOMAINS = [
   'ceac.state.gov', 'travel.state.gov', 'state.gov', 'usembassy.gov', 'esta.cbp.dhs.gov', 'cbp.dhs.gov', 'dhs.gov', 'ice.gov', 'fmjfee.com', 'studyinthestates.dhs.gov',
@@ -97,10 +99,15 @@ function identifyingKeysInUrl(url, profile = {}) {
  * ctx = {page:{url, fields, buttons, injection:[]}, profile, kbData, settings, approvals:Set, injectedUrls:Set}
  * returns {decision:'allow'|'block'|'approve', reason, items?}
  */
+// Agent tools that read or act on the open page.
+const PAGE_TOOLS = new Set(['read_page', 'fill_fields', 'fill_from_profile', 'click', 'scroll', 'save_capture', 'screenshot', 'type', 'select']);
 function check(action, ctx) {
   const name = action && action.tool; const a = (action && action.args) || {};
   const page = ctx.page || {};
   const verdict = page.url ? siteVerdict(page.url, ctx.kbData, ctx.settings) : { level: 'invalid' };
+  const NO_ACT_MSG = 'The Jiv Agent never opens, reads or acts on Google\'s sign-in page (accounts.google.com). Sign in to Google yourself.';
+  if (['open_tab', 'navigate'].includes(name) && gacct.isNoActHost(String(a.url || ''))) return { decision: 'block', reason: NO_ACT_MSG };
+  if (page.url && gacct.isNoActHost(page.url) && PAGE_TOOLS.has(name)) return { decision: 'block', reason: NO_ACT_MSG };
   switch (name) {
     case 'open_tab': case 'navigate': {
       const url = String(a.url || '');
@@ -226,4 +233,4 @@ function auditArgs(action) {
   return a;
 }
 
-module.exports = { US_CA_DOMAINS, allowlist, siteVerdict, check, redact, resolvePlaceholders, injectedUrls, auditArgs, isSensitiveKey, profileKeyOfValue, profileKeysOfItem, identifyingKeysInUrl, lev };
+module.exports = { PAGE_TOOLS, isNoActHost: gacct.isNoActHost, US_CA_DOMAINS, allowlist, siteVerdict, check, redact, resolvePlaceholders, injectedUrls, auditArgs, isSensitiveKey, profileKeyOfValue, profileKeysOfItem, identifyingKeysInUrl, lev };

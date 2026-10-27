@@ -30,7 +30,7 @@ function createAgentHost(ctx) {
   async function context() {
     const s = ctx.store.getSettings();
     let page = {};
-    if (/^(https?|file):/i.test(tabUrl())) { try { page = await ctx.scan(); } catch { page = { url: tabUrl() }; } }
+    if (/^(https?|file):/i.test(tabUrl()) && !guard.isNoActHost(tabUrl())) { try { page = await ctx.scan(); } catch { page = { url: tabUrl() }; } } else if (guard.isNoActHost(tabUrl())) page = { url: tabUrl() }; // Google sign-in: never read
     const text = page.textSample || '';
     page.injection = safety.injectionSignals(text);
     const inj = guard.injectedUrls(text);
@@ -68,7 +68,7 @@ function createAgentHost(ctx) {
         case 'plan': publish({ plan: (args.steps || []).slice(0, 10) }); return { ok: true, note: (args.steps || []).join(' → ').slice(0, 300) };
         case 'open_tab': { const nt = ctx.createTab(args.url); await waitLoad(nt.view.webContents); return { ok: true, url: nt.view.webContents.getURL(), title: nt.view.webContents.getTitle() }; }
         case 'navigate': { const tt = t || ctx.createTab('about:blank'); const wc = tt.view.webContents; wc.loadURL(args.url).catch(() => {}); await waitLoad(wc); return { ok: true, url: wc.getURL(), title: wc.getTitle() }; }
-        case 'read_page': { if (!/^(https?|file):/i.test(tabUrl())) return { ok: false, error: 'No web page is open.' }; const p = await ctx.scan(); p.injection = safety.injectionSignals(p.textSample); return { ok: true, data: compactPage(p) }; }
+        case 'read_page': { if (!/^(https?|file):/i.test(tabUrl())) return { ok: false, error: 'No web page is open.' }; if (guard.isNoActHost(tabUrl())) return { ok: false, error: 'The Jiv Agent never reads Google\'s sign-in page.' }; const p = await ctx.scan(); p.injection = safety.injectionSignals(p.textSample); return { ok: true, data: compactPage(p) }; }
         case 'fill_from_profile': case 'fill_fields': {
           const items = args.items || [];
           if (!items.length) return { ok: true, filled: 0, sig: c.page && `${c.page.url}#${(c.page.headings || [])[0] || ''}`, note: 'Nothing to fill from the profile on this page.' };

@@ -355,6 +355,7 @@ async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
   { const st = ctx.store.getSettings(); st.providers = st.providers.filter((x) => x.presetId !== 'ollama'); st.activeProviderId = 'mock1'; ctx.store.saveSettings(st); }
   await mj("document.getElementById('modal-close').click()"); await wait(200);
   await aiBackupShots(ctx, { step, shot, outDir, shotsDir, mj, wait, win });
+  await require('./smoke_v074').runGooglePw(ctx, { step, shot, outDir, shotsDir });
 }
 
 // v0.7.3 AI backup list: four free cloud AIs + Mock behind a scripted fake HTTP layer (no network, fake keys)

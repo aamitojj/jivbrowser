@@ -41,6 +41,8 @@
 /* infobars + find bar (rows in the header so they never hide under the page) */
 .infobar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; background: var(--accent-weak); border-bottom: 1px solid var(--line); font-size: 13px; }
 .infobar.password { background: #e6f4ea; }
+.infobar.googleblock { background: #fef7e0; align-items: flex-start; }
+.infobar.googleblock .ii { font-weight: 700; color: #4285f4; font-family: Arial, sans-serif; }
 .infobar .it { flex: 1; }
 .infobar .pill { padding: 3px 12px; font-size: 12px; }
 #findbar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 12px; background: var(--bg); border-bottom: 1px solid var(--line); }
@@ -73,6 +75,7 @@ body.dark button.primary { background: var(--accent); color: #202124; border-col
 body.dark input, body.dark select, body.dark textarea { background: #202124; color: #e8eaed; border-color: #5f6368; }
 body.dark #blank, body.dark #dock, body.dark .modal, body.dark #modal > * { background-color: var(--surface); color: var(--ink); }
 body.dark .infobar.password { background: #1e3a2a; }
+body.dark .infobar.googleblock { background: #3a3320; }
 body.incognito { --bg: #35363a; --strip: #202124; }
 body.incognito #incog-badge { background: #5f6368; }
 /* dark/incognito: dock chat readability */

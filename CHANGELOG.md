@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.7.4 — 2026-10-27
+### Added
+- **Sign in with Google.**
+  - A **Google account** card sits at the top of `jiv://settings` (You and Jiv), with a matching **⋮ → Sign in with Google…** / **Google account** menu entry. It opens `https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com` in a normal tab of the persistent session.
+  - Signed-in state comes from the **presence** of the SAPISID / `__Secure-1PSID` / SID cookies only. Values are never read.
+  - **Sign out** asks first, then removes google.com and youtube.com cookies only.
+  - The copy is honest: Google websites only, no Chrome sync; it points to Import.
+- **Presenting as a regular Chromium browser, honestly:**
+  - `Sec-CH-UA`, `-Mobile`, `-Platform` (plus the high-entropy hints Google asks for via `Accept-CH`) are added to https requests. Electron sends none, so they are built from the bundled Chromium version and calibrated against `navigator.userAgentData`. The brand is "Chromium" plus GREASE, never "Google Chrome".
+  - The UA keeps the Chromium version, has no Electron token, and keeps the `JivBrowser/x.y.z` product token.
+  - accounts.google.com cookies are allowed even with "Block third-party cookies".
+  - A checklist in Settings shows: user agent, client hints, no automation / remote debugging, JavaScript on, Google cookies allowed.
+- **Google block page detection.** When Google shows "This browser or app may not be secure" or `/signin/rejected`, a banner explains it in plain words and offers:
+  - **Try again**, which first clears the host-only accounts.google.com cookies where Google stores the rejection (such as `__Host-GAPS`, `OTZ`). Your google.com sign-in cookies are untouched;
+  - **Sign in with a passkey**;
+  - **Use "Sign in with Google" on sites**.
+  - No captcha or 2FA bypass, and no rewriting of Google's pages.
+- **Guard:** accounts.google.com is on the Jiv Agent's no-act list.
+- **Password import (Chrome, Edge, Firefox CSV).**
+  - A robust RFC 4180 parser handles quotes, embedded commas and newlines, CRLF/LF/CR, a leading BOM, and header aliases for Chrome/Edge (`name,url,username,password,note`) and Firefox (`url,username,password,httpRealm,formActionOrigin,guid,…`). It has limits of 20 MB and 50,000 rows.
+  - Built-in export steps for each browser.
+  - A **review screen** shows masked values, counts and **Keep existing / Replace with imported** per conflict (plus keep-all / replace-all). Skipped rows show their reasons, including Android app entries.
+  - Saves go into the encrypted password store only, bound to each row's origin.
+  - **Delete the CSV file** runs only when you click it. It overwrites the file, then deletes it, with an explanation of why.
+### Security
+- CSV plaintext stays in the main process. The renderer only gets masked rows, keyed by an opaque, single-use import id with a 15-minute TTL. Nothing is logged, and nothing is sent to the AI or the network. Import is disabled in incognito.
+- The file path comes only from the system file dialog.
+- The Jiv Agent has no route to read passwords. Trading safety behaviour is unchanged.
+### Tests
+- 290 unit tests (20 new): parser and format detection, masked review, keep/replace, origin binding, cancel/TTL/incognito, overwrite-then-delete, no logging or network, guard no-act, client hints and Accept-CH, cookie-presence status, sign-out scope, and the netPolicy hints/cookie exception.
+- New xvfb smoke pass (`AIB_SMOKE_ONLY=pwimport`, also part of the full and trading passes): 23 checks, and screenshots `42-google-signin.png`, `43-password-import.png`, `44-password-import-review.png`.
+### Known limitations
+- Real Google sign-in was not exercised in tests (no Google contact). Google may still block Electron-based browsers, including Jiv.
+- Passkey support depends on Electron's WebAuthn support on each OS.
+- JavaScript strings can't be wiped from memory after import.
+
 ## 0.7.3 — 2026-10-26
 ### Added
 - **🔁 AI backup list** in **Settings → 🤖 Connect AI**. You can save keys for several AIs at once (for example free keys for Gemini, Groq, Mistral and OpenRouter), and Jiv uses them together:

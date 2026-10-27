@@ -77,7 +77,10 @@ function appMenu(A, st) {
     { label: 'New tab', accelerator: 'Ctrl+T', click: A.newTab },
     { label: 'New Incognito window', accelerator: 'Ctrl+Shift+N', click: A.newIncognito },
     { type: 'separator' },
-    { label: 'Passwords and autofill', submenu: [{ label: 'Password manager', click: () => A.openPage('settings', '#passwords') }, { label: 'Addresses and more', click: () => A.openPage('settings', '#autofill') }] },
+    st.googleSignedIn
+      ? { label: 'Google account', submenu: [{ label: 'Signed in to Google', enabled: false }, { label: 'Google account settings', click: () => A.openPage('settings', '#google') }] }
+      : { label: 'Sign in with Google…', click: () => (A.signInGoogle ? A.signInGoogle() : A.openPage('settings', '#google')) },
+    { label: 'Passwords and autofill', submenu: [{ label: 'Password manager', click: () => A.openPage('settings', '#passwords') }, { label: 'Import passwords…', click: () => A.openPage('settings', '#pwimport') }, { label: 'Addresses and more', click: () => A.openPage('settings', '#autofill') }] },
     { label: 'History', submenu: [{ label: 'History', accelerator: 'Ctrl+H', click: () => A.openPage('history') }, { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: !!st.canReopen, click: A.reopenClosed }, { type: 'separator' },
       ...(st.recentlyClosed || []).slice(0, 8).map((c) => ({ label: (c.title || c.url).slice(0, 60), click: () => A.reopenClosed(c.index) }))] },
     { label: 'Downloads', accelerator: 'Ctrl+J', click: () => A.openPage('downloads') },

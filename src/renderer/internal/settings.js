@@ -10,10 +10,129 @@ const row = (title, sub, ...right) => h('div', { class: 'row' }, h('div', { clas
 const toggleRow = (title, sub, get, set) => row(title, sub, switchEl(get(), set, title));
 const section = (id, title, ...kids) => h('section', { class: 'page', id: 's-' + id, 'data-s': id }, h('h1', { text: title }), kids);
 
+
+// ---------------- Google account (like Chrome's "You and Google") ----------------
+function googleCard() {
+  const box = h('div', { class: 'card gacct', id: 'google-card' });
+  const checksBox = h('div', { class: 'gchecks' });
+  async function render() {
+    const st = await safe(api('google:status')) || { signedIn: false };
+    box.textContent = '';
+    box.dataset.signedIn = st.signedIn ? '1' : '0';
+    const avatar = h('div', { class: 'gavatar', 'aria-hidden': 'true', text: 'G' });
+    const head = h('div', { class: 'row ghead' }, avatar,
+      h('div', { class: 'grow' },
+        h('div', { class: 'gtitle', text: st.signedIn ? 'Signed in to Google' : 'Sign in to Google websites' }),
+        h('div', { class: 'sub', text: st.signedIn ? 'Gmail, YouTube, Drive and other Google sites open signed in. Only the presence of Google’s sign-in cookies is checked; Jiv never reads them.' : 'Sign in once to use Gmail, YouTube, Drive and other Google websites in Jiv.' })),
+      st.signedIn
+        ? [h('button', { text: 'Manage your Google Account', onclick: () => api('tabs:open', { url: 'https://myaccount.google.com/' }) }),
+          h('button', { id: 'google-signout', text: 'Sign out of Google', onclick: async () => {
+            if (!await confirmDlg('Sign out of Google?', 'This removes all google.com and youtube.com cookies from Jiv, so you are signed out of Gmail, YouTube, Drive and other Google sites in this browser. Your Google Account itself is not changed.', 'Sign out')) return;
+            const r = await safe(api('google:signout')); if (r) { toast('Signed out of Google'); render(); }
+          } })]
+        : h('button', { class: 'primary', id: 'google-signin', text: 'Sign in with Google', onclick: () => safe(api('google:signin')) }));
+    box.append(head,
+      h('div', { class: 'row' }, h('div', { class: 'grow sub', text: 'This signs you in to Google websites only. It does not sync Chrome bookmarks, passwords, history or extensions — use Import below to bring those over. Jiv does not see your Google password: you type it on Google’s own page, and the Jiv Agent is never allowed on Google’s sign-in page.' })),
+      h('details', { class: 'row gdetails' }, h('summary', { text: 'If Google says “This browser or app may not be secure”' }),
+        h('div', { class: 'sub' },
+          h('p', { text: 'Google blocks sign-in from browsers it cannot verify, especially apps built on embedded browser frameworks — Jiv is built on Electron (Chromium). This is Google’s decision, not a problem with your account. Jiv does not try to get around it.' }),
+          h('p', { text: 'What you can do: try again (Jiv clears Google’s “rejected” marker first), sign in with a passkey, or use the “Sign in with Google” button on individual websites. Gmail and YouTube also work in your regular browser.' }),
+          h('p', {}, 'Google’s explanation: ', h('a', { href: '#', text: 'Sign in with a supported browser', onclick: (e) => { e.preventDefault(); api('tabs:open', { url: 'https://support.google.com/accounts/answer/7675428' }); } })),
+          checksBox)));
+    const c = await safe(api('google:checks'));
+    checksBox.textContent = '';
+    if (c) {
+      const ok = (b) => (b ? '✓' : '✗');
+      checksBox.append(h('div', { class: 'gcheck-title', text: 'What Jiv shows Google’s sign-in page' }), h('ul', { class: 'gchecks-list' },
+        h('li', { text: `${ok(c.uaOk)} Identifies as Jiv Browser on Chromium ${c.chromium} (Chrome-compatible user agent with a JivBrowser token, no “Electron” token)` }),
+        h('li', { text: `${ok(c.clientHints && /Chromium/.test(c.clientHints['sec-ch-ua'] || ''))} Client hints match the built-in Chromium: ${c.clientHints ? c.clientHints['sec-ch-ua'] : '—'}` }),
+        h('li', { text: `${ok(!c.automation && !c.remoteDebugging)} No automation flags, remote debugging off` }),
+        h('li', { text: `${ok(c.javascript)} JavaScript on` }),
+        h('li', { text: `${ok(c.thirdPartyCookiesForGoogleSignIn)} Third-party cookies allowed for accounts.google.com` })));
+    }
+  }
+  render();
+  window.addEventListener('focus', render);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+  return box;
+}
+
+// ---------------- Import passwords (CSV) ----------------
+const PW_HOWTO = [
+  ['Chrome', ['Open Chrome and go to chrome://password-manager/settings (or ⋮ → Passwords and autofill → Google Password Manager → Settings).', 'Next to “Export passwords”, click Download file.', 'Enter your Windows / Mac password if asked. Chrome saves “Chrome Passwords.csv”.', 'Come back here and click Choose CSV file.']],
+  ['Edge', ['Open Edge and go to edge://wallet/passwords (or ⋯ → Settings → Passwords).', 'Click ⋯ (More actions) next to Saved passwords → Export passwords → Export passwords.', 'Confirm with your Windows PIN or password. Edge saves “Microsoft Edge Passwords.csv”.', 'Come back here and click Choose CSV file.']],
+  ['Firefox', ['Open Firefox and go to about:logins (or ☰ → Passwords).', 'Click ⋯ (top right) → Export passwords… → Export.', 'Confirm with your system password. Firefox saves “logins.csv”.', 'Come back here and click Choose CSV file.']],
+];
+function pwHowto() {
+  return h('div', { class: 'pwhowto' }, PW_HOWTO.map(([name, steps]) => h('details', { class: 'howto', 'data-browser': name.toLowerCase() }, h('summary', { text: `How to export from ${name}` }), h('ol', {}, steps.map((t) => h('li', { text: t }))))));
+}
+const STATUS_TEXT = { new: 'New', same: 'Already saved', conflict: 'Different password saved' };
+/** Review screen: the main process sends only masked values. */
+function pwReviewDialog(rv) {
+  return new Promise((resolve) => {
+    const choices = {};
+    const conflicts = rv.items.filter((i) => i.status === 'conflict');
+    const close = (v) => { back.remove(); resolve(v); };
+    const c = rv.counts;
+    const saveN = () => c.new + conflicts.filter((i) => choices[i.key] === 'replace').length;
+    const saveBtn = h('button', { class: 'primary', id: 'pwimport-save', text: '', onclick: () => close({ choices }) });
+    const upd = () => { saveBtn.textContent = saveN() ? `Save ${saveN()} password${saveN() === 1 ? '' : 's'}` : 'Done'; };
+    const conflictRows = conflicts.map((i) => {
+      choices[i.key] = 'keep';
+      const sel = h('select', { 'aria-label': `What to do with ${i.username} on ${i.host}`, 'data-key': i.key }, h('option', { value: 'keep', text: 'Keep existing' }), h('option', { value: 'replace', text: 'Replace with imported' }));
+      sel.onchange = () => { choices[i.key] = sel.value; upd(); };
+      return h('tr', { class: 'conflict' }, h('td', { class: 'ell', text: i.host }), h('td', { class: 'ell', text: i.username || '(no username)' }), h('td', { class: 'pwm', text: i.password }), h('td', {}, sel));
+    });
+    const setAll = (v) => { for (const i of conflicts) choices[i.key] = v; for (const sel of back.querySelectorAll('tr.conflict select')) sel.value = v; upd(); };
+    const listRows = rv.items.filter((i) => i.status !== 'conflict').slice(0, 500).map((i) => h('tr', { class: i.status }, h('td', { class: 'ell', text: i.host }), h('td', { class: 'ell', text: i.username || '(no username)' }), h('td', { class: 'pwm', text: i.password }), h('td', { class: 'st', text: STATUS_TEXT[i.status] || i.status })));
+    const chip = (n, t, cls) => h('span', { class: 'chip ' + (cls || '') }, h('b', { text: String(n) }), ' ' + t);
+    const back = h('div', { class: 'dlg-back' }, h('div', { class: 'dlg wide pwreview', role: 'dialog', 'aria-label': 'Review imported passwords' },
+      h('h3', { text: `Review ${c.total} row${c.total === 1 ? '' : 's'} from ${rv.formatName}${rv.file ? ` (${rv.file})` : ''}` }),
+      h('div', { class: 'chips' }, chip(c.new, 'new'), chip(c.same, 'already saved'), chip(c.conflict, 'conflict' + (c.conflict === 1 ? '' : 's'), c.conflict ? 'warn' : ''), chip(c.skipped, 'skipped'), c.fileDup ? chip(c.fileDup, 'repeated in the file') : null),
+      h('div', { class: 'sub', text: 'Passwords stay hidden here. Nothing is saved until you click Save. Saved passwords are encrypted on this PC and only ever filled into the website they belong to — the Jiv Agent can never read them.' }),
+      conflicts.length ? [h('h4', { text: 'Same site and username, different password' }),
+        h('div', { class: 'bulk' }, h('button', { text: 'Keep all existing', onclick: () => setAll('keep') }), h('button', { text: 'Replace all with imported', onclick: () => setAll('replace') })),
+        h('table', { class: 'pwtable' }, h('tr', {}, h('th', { text: 'Site' }), h('th', { text: 'Username' }), h('th', { text: 'Imported password' }), h('th', { text: '' })), conflictRows)] : null,
+      listRows.length ? [h('h4', { text: 'Passwords in the file' }), h('table', { class: 'pwtable' }, h('tr', {}, h('th', { text: 'Site' }), h('th', { text: 'Username' }), h('th', { text: 'Password' }), h('th', { text: '' })), listRows)] : null,
+      rv.skipped.length ? [h('h4', { text: `Skipped (${rv.skipped.length})` }), h('ul', { class: 'skipped' }, rv.skipped.slice(0, 200).map((x) => h('li', { text: `Row ${x.line}: ${x.url || '(no address)'}${x.username ? ` · ${x.username}` : ''} — ${x.why}` })))] : null,
+      h('div', { class: 'actions' }, h('button', { text: 'Cancel', onclick: () => close(null) }), saveBtn)));
+    upd();
+    document.body.append(back);
+  });
+}
+function pwDoneDialog(r) {
+  return new Promise((resolve) => {
+    const close = (v) => { back.remove(); resolve(v); };
+    const back = h('div', { class: 'dlg-back' }, h('div', { class: 'dlg pwdone', role: 'dialog', 'aria-label': 'Passwords imported' },
+      h('h3', { text: 'Passwords imported' }),
+      h('div', { text: `Saved ${r.added} new password${r.added === 1 ? '' : 's'}${r.replaced ? `, replaced ${r.replaced}` : ''}${r.kept ? `, kept ${r.kept} existing` : ''}${r.skipped ? `; ${r.skipped} row${r.skipped === 1 ? '' : 's'} skipped` : ''}.` }),
+      r.canDeleteFile ? h('div', { class: 'warnbox', text: `The file ${r.file || ''} still holds all these passwords in plain text. Anyone or any program that can open it can read them, and it may be backed up or synced. Delete the CSV file overwrites it with random data first and then deletes it, so it is not left in the Recycle Bin.` }) : null,
+      h('div', { class: 'actions' }, h('button', { text: r.canDeleteFile ? 'Keep the file' : 'Close', onclick: () => close(false) }), r.canDeleteFile ? h('button', { class: 'primary', id: 'pwimport-delete', text: 'Delete the CSV file', onclick: () => close(true) }) : null)));
+    document.body.append(back);
+  });
+}
+async function runPwImport() {
+  const rv = await safe(api('pwimport:pick'));
+  if (!rv) return;
+  const ans = await pwReviewDialog(rv);
+  if (!ans) { await safe(api('pwimport:cancel', { id: rv.id })); toast('Import cancelled. Nothing was saved.'); return; }
+  const r = await safe(api('pwimport:commit', { id: rv.id, choices: ans.choices }));
+  if (!r) return;
+  document.dispatchEvent(new Event('jiv:passwords-changed'));
+  if (await pwDoneDialog(r)) { const d = await safe(api('pwimport:deleteFile', { id: rv.id })); if (d) toast(`Deleted ${d.deleted}`); }
+}
+function pwImportCard() {
+  return h('div', {}, h('h2', { text: 'Import passwords', 'data-anchor': 'pwimport' }),
+    card(row('Import passwords from Chrome, Edge or Firefox', 'Export your passwords to a CSV file in that browser (steps below), then choose the file. You review everything before anything is saved.', h('button', { class: 'primary', id: 'pwimport-pick', text: 'Choose CSV file…', disabled: !!(B && B.incognito), onclick: runPwImport })),
+      h('div', { class: 'row' }, pwHowto())));
+}
+
 // ---------------- You and Jiv ----------------
 async function youSection() {
   const imp = h('div');
   const s = section('you', 'You and Jiv',
+    h('h2', { text: 'Google account', 'data-anchor': 'google' }), googleCard(),
+    h('h2', { text: 'Jiv' }),
     card(row('Jiv AI assistant', 'Your Jiv profile, AI keys (kept in the OS keychain), research and agent settings', h('button', { text: 'Open', onclick: () => api('jiv:openAiSettings') }))),
     h('h2', { text: 'Import bookmarks and settings', 'data-anchor': 'import' }), imp);
   const det = await safe(api('importer:detect')) || [];
@@ -21,12 +140,13 @@ async function youSection() {
   const sel = h('select', { 'aria-label': 'Browser to import from' }, list.map((d) => h('option', { value: d.id, text: d.name + (d.available ? '' : ' (not found on this PC)'), disabled: !d.available })));
   const cbB = h('input', { type: 'checkbox', checked: true }); const cbH = h('input', { type: 'checkbox', checked: true });
   imp.append(card(
-    row('Import from', 'Chrome, Edge and Firefox profiles on this PC are read from a copy; nothing is changed there. Passwords are not imported.', sel),
+    row('Import from', 'Chrome, Edge and Firefox profiles on this PC are read from a copy; nothing is changed there. Passwords are imported separately from a CSV file (below).', sel),
     h('div', { class: 'row' }, h('label', {}, cbB, ' Bookmarks'), h('label', {}, cbH, ' Browsing history'), h('div', { class: 'grow' }),
       h('button', { class: 'primary', text: 'Import', disabled: !list.some((d) => d.available), onclick: async () => {
         const r = await safe(api('importer:run', { source: sel.value, bookmarks: cbB.checked, history: cbH.checked }));
         if (r) toast(`Imported ${r.bookmarks} bookmarks and ${r.history} history entries from ${r.source}.`);
       } })),
+    row('Passwords', 'Import a CSV file exported from Chrome, Edge or Firefox. You review the list before anything is saved.', h('button', { id: 'import-passwords', text: 'Import passwords', disabled: !!B.incognito, onclick: () => { location.hash = '#pwimport'; runPwImport(); } })),
     row('Bookmarks HTML file', 'Import or export the standard Netscape bookmarks file (works with every browser).',
       h('button', { text: 'Import file', onclick: async () => { const r = await safe(api('bookmarks:import')); if (r) toast(`Imported ${r.count || 0} bookmarks.`); } }),
       h('button', { text: 'Export', onclick: async () => { const r = await safe(api('bookmarks:export')); if (r) toast('Saved to ' + r); } }))));
@@ -55,12 +175,14 @@ async function autofillSection() {
     if (r.never.length) never.append(h('h2', { text: 'Never saved' }), card(...r.never.map((o) => row(o, null, h('button', { class: 'icon', text: '✕', title: 'Remove', onclick: async () => { await safe(api('passwords:removeNever', o)); renderPw(); } })))));
   }
   await renderPw();
+  document.addEventListener('jiv:passwords-changed', () => renderPw());
   const s = section('autofill', 'Autofill and passwords',
     h('h2', { text: 'Password Manager', 'data-anchor': 'passwords' }),
     h('div', { class: 'warnbox', text: `Passwords are encrypted on this PC (${info.passwordsEncrypted === 'os' ? 'Windows DPAPI / OS keychain' : 'OS encryption unavailable - stored with a local key'}). The Jiv Agent can never read, fill or type a password; only you can, by clicking a saved login in the page dropdown.` }),
     card(toggleRow('Offer to save passwords', null, () => B.passwords.offer, (v) => save({ passwords: { ...B.passwords, offer: v } }, 'Saved')),
       toggleRow('Show saved logins when you click a sign-in field', 'You still pick the login yourself; nothing is filled automatically.', () => B.passwords.autofill, (v) => save({ passwords: { ...B.passwords, autofill: v } }, 'Saved'))),
     h('h2', { text: 'Saved passwords' }), pwList, never,
+    pwImportCard(),
     h('h2', { text: 'Addresses and more' }),
     card(toggleRow('Offer to fill addresses from my Jiv profile', 'Off by default. When on, address forms show a "Fill address" suggestion; fields are only filled after you click it.', () => B.addressAutofill, (v) => save({ addressAutofill: v }, v ? 'Address autofill is on' : 'Address autofill is off')),
       B.incognito ? toggleRow('Use my Jiv profile in this Incognito window', 'Off by default in Incognito (also for the Jiv Agent).', () => info.profileShared, async (v) => { await safe(api('incognito:shareProfile', v)); }) : null,
@@ -253,7 +375,7 @@ async function aboutSection() {
 }
 
 // ---------------- page plumbing ----------------
-const ALIAS = { passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
+const ALIAS = { google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
 function show(id) {
   const anchor = id; id = ALIAS[id] || id;
   if (!$('#s-' + id)) id = 'you';

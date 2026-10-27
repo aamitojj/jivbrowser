@@ -5,11 +5,15 @@
  *  - ONE central webRequest dispatcher (Electron allows a single listener per event per session):
  *    ad/tracker blocker (prebuilt EasyList+EasyPrivacy engine, OFF by default), HTTPS-first upgrades,
  *    cookie controls (block third-party / block all) and Do-Not-Track/GPC headers
- *  - user agent without "Electron", reporting the real Chromium version
+ *  - user agent without "Electron", reporting the real Chromium version, plus the Sec-CH-UA client-hint headers
+ *    Chromium sends (Electron does not), matching navigator.userAgentData exactly (brand "Chromium", never "Google Chrome")
+ *  - Google's sign-in host keeps its third-party cookies even when third-party cookies are blocked
  */
 const fs = require('fs');
 const path = require('path');
 const net = require('../shared/netutil');
+const uaHints = require('../shared/uaHints');
+const gacct = require('../shared/googleAccount');
 
 const ADBLOCK_FILE = path.join(__dirname, '..', '..', 'assets', 'adblock', 'engine.bin');
 let engine = null; let engineErr = null;
@@ -47,6 +51,9 @@ function applyPolicy(ses, o) {
   const allowedOnce = new Set();
 
   ses.setUserAgent(chromeUA(ses));
+  const acceptCH = new Map(); // origin -> Set of requested high-entropy hints (Accept-CH), like Chromium keeps per origin
+  let calibrated = null; // {brands, fullVersionList} read from navigator.userAgentData once a page has loaded
+  const hintOpts = (url) => { let origin = ''; try { origin = new URL(url).origin; } catch { origin = ''; } return { fullVersion: process.versions.chrome, platform: process.platform, arch: process.arch, requested: acceptCH.get(origin), brands: calibrated }; };
 
   // ---------- permissions ----------
   const ALWAYS = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
@@ -114,11 +121,12 @@ function applyPolicy(ses, o) {
 
   const cookieMode = () => { const m = o.getSettings().cookies; return m === 'block3pIncognito' ? (o.incognito ? 'block3p' : 'allow') : m; };
   const topUrl = (d) => (d.resourceType === 'mainFrame' ? d.url : (d.webContents && d.webContents.getURL()) || d.referrer || '');
-  const blockCookie = (d) => { const m = cookieMode(); if (m === 'blockAll') return true; if (m === 'block3p') return net.isThirdParty(d.url, topUrl(d)); return false; };
+  // Google's sign-in host (accounts.google.com) keeps third-party cookies: sign-in to Google sites (YouTube, Gmail…) needs them.
+  const blockCookie = (d) => { const m = cookieMode(); if (m === 'blockAll') return true; if (m === 'block3p') return !gacct.isAuthCookieHost(d.url) && net.isThirdParty(d.url, topUrl(d)); return false; };
 
   ses.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, (d, cb) => {
     try {
-      const h = { ...d.requestHeaders };
+      const h = uaHints.addHints({ ...d.requestHeaders }, d.url, hintOpts(d.url));
       if (blockCookie(d) && (h.Cookie || h.cookie)) { delete h.Cookie; delete h.cookie; bump(d.webContents, 'cookies'); }
       if (o.getSettings().doNotTrack) { h.DNT = '1'; h['Sec-GPC'] = '1'; }
       return cb({ requestHeaders: h });
@@ -126,6 +134,11 @@ function applyPolicy(ses, o) {
   });
   ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => {
     try {
+      if (d.resourceType === 'mainFrame' && d.responseHeaders && /^https:/.test(d.url)) {
+        let ch = null;
+        for (const [k, v] of Object.entries(d.responseHeaders)) if (k.toLowerCase() === 'accept-ch') ch = uaHints.parseAcceptCH(v);
+        if (ch) { try { const origin = new URL(d.url).origin; acceptCH.set(origin, ch); if (acceptCH.size > 500) acceptCH.delete(acceptCH.keys().next().value); } catch { /* ignore */ } }
+      }
       if (blockCookie(d) && d.responseHeaders) {
         const h = {}; let n = 0;
         for (const [k, v] of Object.entries(d.responseHeaders)) { if (k.toLowerCase() === 'set-cookie') { n++; continue; } h[k] = v; }
@@ -146,6 +159,11 @@ function applyPolicy(ses, o) {
     },
     clearUpgrade(wcId) { pendingUpgrades.delete(wcId); },
     allowHttpOnce(host) { allowedOnce.add(String(host).toLowerCase()); },
+    /** Use the brands the engine reports to pages (navigator.userAgentData) so headers and JS always agree. */
+    calibrate(v) { const major = String(process.versions.chrome).split('.')[0]; if (calibrated || !v || !Array.isArray(v.brands) || !Array.isArray(v.fullVersionList)) return !!calibrated; if (v.brands.length && v.brands.length < 6 && v.brands.some((b) => b && b.brand === 'Chromium' && String(b.version) === major) && !v.brands.some((b) => b && /google chrome/i.test(b.brand)) && v.fullVersionList.some((b) => b && b.brand === 'Chromium' && b.version === process.versions.chrome)) calibrated = { brands: v.brands.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })), fullVersionList: v.fullVersionList.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })) }; return !!calibrated; },
+    calibrated: () => calibrated,
+    /** Headers Jiv adds for a URL (for the smoke test and Settings → Google account checks). */
+    hintsFor: (url, requested) => uaHints.hintHeaders({ ...hintOpts(url), requested: requested || hintOpts(url).requested }),
   };
 }
 
