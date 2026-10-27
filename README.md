@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.4)
+# Jiv Browser (v0.7.5)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -9,11 +9,18 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
 
+## What's new in v0.7.5: "this site thinks you're a bot" on US visa sites
+- The US visa sites (ceac.state.gov, travel.state.gov, usvisascheduling.com) use Cloudflare bot protection. Regular Chrome gets the same "Just a moment… / Verify you are human" page on the same network, so the network (VPN, office or data-centre IP) is usually what triggers it.
+- Jiv now looks exactly like a standard Chromium browser on the wire. It sends the reduced user agent `… Chrome/<major>.0.0.0 Safari/537.36`, with no extra `JivBrowser` token and no full build number. The `Sec-CH-UA` hints come first, as in Chromium, and `Accept-Language` matches your language list. The brand is still "Chromium" and never "Google Chrome".
+- **Fixed: Cloudflare's "Verify you are human" check repeating in a loop.** The check box runs in a frame from challenges.cloudflare.com. In 0.7.4 that frame (and service workers) sent a different user agent (`… Electron/45.0.0`) than the page, so the clearance you earned by ticking the box did not stick. Now every frame and worker sends the same user agent. Jiv also no longer blocks the check frame's cookies (even with **Block third-party cookies** on), never lets the ad blocker touch it, and runs none of its own scripts inside it. If the box still appears once, tick it yourself; it should then stay ticked. Don't clear cookies for the site, and turn off any VPN.
+- On the US visa portals (`*.state.gov`, `usvisascheduling.com`, `ais.usvisa-info.com`, `ustraveldocs.com`), Jiv no longer reads the page by itself when it loads. The Agent, **Fill form** and the slot watcher run there only when you start them.
+- When a site shows a bot check or block page, a banner explains what to do: **Reload**, **Turn off ad blocker for this site**, turn off VPN/proxy or extensions, or **Open this page in Chrome/Edge**. If Cloudflare shows a "Verify you are human" box, tick it yourself. Jiv never solves captchas or tries to get around these checks.
+
 ## What's new in v0.7.4: Sign in with Google, and import passwords
 ### Sign in to Google websites
 - **Settings → You and Jiv → Google account** (at the top, like Chrome's "You and Google") and **⋮ → Sign in with Google…** open Google's own sign-in page in a normal tab. When you're signed in, the card says **Signed in to Google** with **Manage your Google Account** and **Sign out**.
 - This signs you in to **Google websites only** (Gmail, YouTube, Drive…). It does **not** sync Chrome bookmarks, passwords, history or extensions; use **Import** for those.
-- Jiv presents itself honestly as a Chromium-based browser: a Chrome-compatible user agent with a `JivBrowser/0.7.4` token and no "Electron" token, `Sec-CH-UA` client hints that match the bundled Chromium (brand "Chromium", never "Google Chrome"), JavaScript on, no automation flags, no remote debugging, and Google's sign-in cookies allowed even when you block third-party cookies.
+- Jiv presents itself honestly as a Chromium-based browser: a Chrome-compatible user agent with no "Electron" token (since 0.7.5 the standard reduced Chromium UA, without the `JivBrowser` token), `Sec-CH-UA` client hints that match the bundled Chromium (brand "Chromium", never "Google Chrome"), JavaScript on, no automation flags, no remote debugging, and Google's sign-in cookies allowed even when you block third-party cookies.
 - **Google may still block sign-in** ("This browser or app may not be secure"). Google blocks browsers built on embedded frameworks, and Jiv is built on Electron. That's Google's decision. Jiv does **not** try to get around it (no captcha or 2FA bypass, no fake sign-in pages). If Google blocks you, a banner offers **Try again** (Jiv first clears only the accounts.google.com cookies where Google stores the rejection), **Sign in with a passkey**, or using the **"Sign in with Google"** button on individual sites.
 - Jiv only checks **whether** Google's sign-in cookies (SAPISID / SID) exist. It never reads their values. **Sign out** (after you confirm) removes google.com and youtube.com cookies only.
 - The Jiv Agent is never allowed to open or act on accounts.google.com.

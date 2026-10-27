@@ -38,7 +38,7 @@ async function runBrowser(ctx, { step, shot }) {
   step('search: Bing, custom %s engine via keyword, back to DuckDuckGo; all 7 built-ins listed', /bing\.com\/search\?q=hello/.test(bg) && /search\.example\.com\/\?q=hello/.test(kw) && /duckduckgo\.com\/\?q=hello/.test(dd) && ['google', 'bing', 'duckduckgo', 'brave', 'yahoo', 'ecosia', 'startpage'].every((x) => engines.includes(x)), { bg, kw, dd, engines });
   step('HTTPS-first: a typed public host opens on https; localhost stays http', /^https:\/\/example\.com/.test(B.normalizeUrl('example.com')) && /^http:\/\/localhost/.test(B.normalizeUrl('localhost:8080')), [B.normalizeUrl('example.com'), B.normalizeUrl('localhost:8080')]);
   const info = H['browser:info']();
-  step('user agent reports the real Chromium version', info.userAgent.includes(`Chrome/${process.versions.chrome}`) && !/Electron/i.test(info.userAgent), info.userAgent);
+  step('user agent reports the real Chromium major version (reduced UA, like Chromium)', info.userAgent.includes(`Chrome/${process.versions.chrome.split('.')[0]}.0.0.0`) && !/Electron/i.test(info.userAgent), info.userAgent);
 
   // ---- history ----
   const tP = await openTab(ctx, pageUrl);

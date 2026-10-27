@@ -29,6 +29,10 @@ const srv = http.createServer((req, res) => {
   }
   if (u === '/dl/setup.exe') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="setup.exe"' }); return res.end(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(1022, 1)])); }
   if (u === '/dl/notes.txt') { res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="notes.txt"' }); return res.end('Jiv smoke download\n'); }
+  // v0.7.5: a bot-protection style block page (403 from an Akamai-like edge) and a header echo for the UA checks
+  if (u === '/botblock.html') { res.writeHead(403, { 'content-type': 'text/html', server: 'AkamaiGHost' }); return res.end('<!doctype html><title>Access Denied</title><h1>Access Denied</h1><p>You don\'t have permission to access this page. Reference #18.smoke</p>'); }
+  if (u === '/echo') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ headers: req.headers, order: req.rawHeaders.filter((_, i) => i % 2 === 0).map((h) => h.toLowerCase()) })); }
+  if (u === '/setcookie') { res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': 'jiv_xsite=1; Path=/; Max-Age=3600; SameSite=None; Secure' }); return res.end('ok'); }
   if (u === '/hooks') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(HOOKS)); }
   const base = u.startsWith('/feed/') ? FEED : FIX;
   const p = path.join(base, path.normalize(u.replace(/^\/feed\//, '/')).replace(/^([/\\])+/, ''));

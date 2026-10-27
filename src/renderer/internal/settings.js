@@ -44,7 +44,7 @@ function googleCard() {
     if (c) {
       const ok = (b) => (b ? '✓' : '✗');
       checksBox.append(h('div', { class: 'gcheck-title', text: 'What Jiv shows Google’s sign-in page' }), h('ul', { class: 'gchecks-list' },
-        h('li', { text: `${ok(c.uaOk)} Identifies as Jiv Browser on Chromium ${c.chromium} (Chrome-compatible user agent with a JivBrowser token, no “Electron” token)` }),
+        h('li', { text: `${ok(c.uaOk)} Standard Chromium ${String(c.chromium).split('.')[0]} user agent, the same one every Chromium browser sends (no “Electron” token, never “Google Chrome”)` }),
         h('li', { text: `${ok(c.clientHints && /Chromium/.test(c.clientHints['sec-ch-ua'] || ''))} Client hints match the built-in Chromium: ${c.clientHints ? c.clientHints['sec-ch-ua'] : '—'}` }),
         h('li', { text: `${ok(!c.automation && !c.remoteDebugging)} No automation flags, remote debugging off` }),
         h('li', { text: `${ok(c.javascript)} JavaScript on` }),

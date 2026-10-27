@@ -43,12 +43,20 @@ const netutil = require('../shared/netutil');
 const { BrowserData } = require('./browserData');
 const browserImport = require('./browserImport');
 const netPolicy = require('./netPolicy');
+// Cross-site iframes (e.g. Cloudflare's challenges.cloudflare.com Turnstile frame), service workers and shared
+// workers do NOT use the session's setUserAgent(); they fall back to app.userAgentFallback, which by default is the
+// Electron UA ("Chrome/x.y.z.w Electron/45.0.0"). A UA that differs between the page and the challenge frame makes a
+// human-completed check fail and loop, so make the fallback the same reduced Chromium UA every frame sends.
+app.userAgentFallback = netPolicy.chromeUA();
 const { createDownloads } = require('./downloads');
 const internal = require('./internal');
 const { createPasswords } = require('./passwords');
 const { createPwImport } = require('./pwImport');
 const { createGoogleAccount } = require('./googleAccount');
 const gacctLib = require('../shared/googleAccount');
+const botBlock = require('../shared/botBlock');
+const visaSites = require('../shared/visaSites');
+const openBrowser = require('./openBrowser');
 const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
@@ -297,9 +305,11 @@ function createTab(url, opts = {}) {
   wc.on('did-finish-load', () => {
     upd();
     if (google && gacctLib.hostOf(wc.getURL()) === 'accounts.google.com') google.inspectTab(t).catch(() => {});
-    if (policy && !policy.calibrated() && /^https?:/.test(wc.getURL())) wc.executeJavaScriptInIsolatedWorld(1010, [{ code: 'navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues(["fullVersionList"]).then((v) => ({ brands: v.brands, fullVersionList: v.fullVersionList })) : null' }]).then((v) => policy.calibrate(v)).catch(() => {});
+    if (policy && !policy.calibrated() && /^https?:/.test(wc.getURL())) wc.executeJavaScriptInIsolatedWorld(1010, [{ code: 'navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues(["fullVersionList"]).then((v) => ({ brands: v.brands, fullVersionList: v.fullVersionList, languages: [...navigator.languages] })) : null' }]).then((v) => policy.calibrate(v)).catch(() => {});
     onDs160Load(id, wc).catch(() => {});
-    if (id === activeTabId) { lastPage = null; send('page:loaded', { tabId: id, url: wc.getURL(), title: wc.getTitle(), domain: safety.domainVerdict(wc.getURL(), kb.data), guide: kb.guessGuide({ url: wc.getURL(), title: wc.getTitle() }) }); }
+    checkBotBlock(t);
+    // US visa portals (state.gov, usvisascheduling.com, ais.usvisa-info.com, ustraveldocs.com): nothing runs automatically
+    if (id === activeTabId) { lastPage = null; send('page:loaded', { tabId: id, url: wc.getURL(), title: wc.getTitle(), domain: safety.domainVerdict(wc.getURL(), kb.data), guide: kb.guessGuide({ url: wc.getURL(), title: wc.getTitle() }), noAutoScan: visaSites.isProtectedVisaHost(wc.getURL()) }); }
   });
   wc.on('did-fail-load', (_e, code, desc, u, isMain) => {
     if (!isMain || code === -3) return;
@@ -781,6 +791,7 @@ async function scan() {
   page.buttons = page.buttons.map((b) => ({ ...b, cls: safety.classifyButton(b) }));
   page.fields = page.fields.map((f) => ({ ...f, blocked: safety.fieldBlockedReason(f) || undefined }));
   lastPage = page;
+  if (usca.isDs160(page.url)) onDs160Load(t.id, t.view.webContents, { explicit: true }).catch(() => {}); // user-started: remember the App ID
   return page;
 }
 
@@ -1042,11 +1053,36 @@ async function runStartupResearch(manual = false) {
   return summary;
 }
 
+// ---------------- bot-protection / block pages: explain, never bypass ----------------
+/**
+ * After a main-frame load, look at the HTTP status, a few response headers and the title (no page script runs).
+ * Challenge pages ("Just a moment...") usually clear by themselves for real visitors, so the banner only appears if
+ * the challenge is still there a few seconds later; hard blocks (403 "Access denied" etc.) are explained at once.
+ */
+function checkBotBlock(t) {
+  const wc = t && t.view && t.view.webContents; if (!wc || wc.isDestroyed() || !policy) return;
+  const url = wc.getURL(); if (!/^https?:/.test(url)) return;
+  const resp = policy.mainResponse(wc.id);
+  const r = botBlock.detect({ status: resp && resp.url === url ? resp.status : 0, headers: resp && resp.url === url ? resp.headers : {}, title: wc.getTitle() });
+  clearTimeout(t.botTimer);
+  if (!r) { if (t.botBlockShown) { t.botBlockShown = null; send('infobar:close', { tabId: t.id, kind: 'botblock' }); } return; }
+  const show = () => {
+    if (wc.isDestroyed() || wc.getURL() !== url || t.botBlockShown === url) return;
+    const now = policy.mainResponse(wc.id); if (r.kind === 'challenge' && !botBlock.detect({ status: now && now.url === url ? now.status : 0, headers: now && now.url === url ? now.headers : {}, title: wc.getTitle() })) return; // cleared by itself
+    t.botBlockShown = url;
+    const b = botBlock.banner(r, { adblock: bset().adblock, extensions: !!(bset().extensions && bset().extensions.enabled), host: netutil.hostOf(url) });
+    send('infobar', { tabId: t.id, kind: 'botblock', title: b.title, text: b.text, adblock: bset().adblock, url, provider: r.provider, block: r.kind });
+  };
+  if (r.kind === 'challenge') t.botTimer = setTimeout(show, SMOKE ? Number(process.env.AIB_BOTBLOCK_WAIT_MS || 1500) : 8000); else show();
+}
+
 // ---------------- DS-160 helper: Application ID + timeout reminders ----------------
-async function onDs160Load(tabId, wc) {
+/** explicit = the user asked (scan / Fill form / agent). On CEAC itself the page is only read when the user asks. */
+async function onDs160Load(tabId, wc, { explicit = false } = {}) {
   if (!usca.isDs160(wc.getURL())) return;
-  ds160.lastNav = Date.now(); ds160.warned = false;
-  const p = await bridge.probe(wc);
+  if (!explicit) { ds160.lastNav = Date.now(); ds160.warned = false; }
+  const auto = !explicit && visaSites.isProtectedVisaHost(wc.getURL());
+  const p = auto ? null : await bridge.probe(wc);
   const appId = p && (p.appId || usca.findApplicationId(p.text || ''));
   if (appId) {
     const prev = store.readSecretJson('ds160.bin', {});
@@ -1164,6 +1200,14 @@ function registerIpc() {
     if (kind === 'permission') { const fn = pendingPerm.get(id); pendingPerm.delete(id); if (fn) fn(['allow', 'block'].includes(answer) ? answer : 'dismiss'); return true; }
     if (kind === 'popup') { const t = tabs.get(tabId); if (!t) return false; const origin = BrowserData.originOf(t.view.webContents.getURL()); if (answer === 'always' && origin && !INCOGNITO) data.setPerm(origin, 'popups', 'allow'); if (answer === 'open' || answer === 'always') for (const u of t.blockedPopups || []) createTab(u, { afterId: t.id, openerId: t.id }); t.blockedPopups = []; return true; }
     if (kind === 'password') return passwords.respond({ id, action: answer });
+    if (kind === 'botblock') {
+      const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
+      const url = wc.getURL();
+      if (answer === 'reload') { t.botBlockShown = null; wc.reload(); return true; }
+      if (answer === 'adblock') { const origin = BrowserData.originOf(url); if (origin && !INCOGNITO) data.setPerm(origin, 'ads', 'allow'); t.botBlockShown = null; wc.reload(); send('notice', { level: 'info', text: `Ad blocker turned off for ${netutil.hostOf(url)}. Turn it back on in Settings → Site settings.` }); return true; }
+      if (answer === 'external') { openBrowser.openInChromeOrEdge(url, { shell }).then((r) => send('notice', { level: r.ok ? 'info' : 'warn', text: r.ok ? `Opened in ${r.browser}. Finish this step there; your Jiv data stays in Jiv.` : 'Could not find Chrome or Edge. Copy the address and open it in another browser.' })).catch(() => {}); return true; }
+      return true;
+    }
     if (kind === 'googleblock') {
       if (answer === 'retry') { google.retry().catch(() => {}); return true; }
       if (answer === 'passkey') { createTab(gacctLib.PASSKEY_HELP_URL, { afterId: activeTabId }); google.retry().catch(() => {}); send('notice', { level: 'info', text: 'On Google’s page: type your email, then choose “Try another way” → “Use your passkey”.' }); return true; }
@@ -1287,7 +1331,10 @@ function registerIpc() {
   handle('kb:search', (q) => kb.search(q, 10));
   handle('kb:guides', () => [...kb.guides.values()].map((g) => ({ key: g.key, title: g.title, overview: g.overview, sources: kb.officialSources(g.key) })));
 
-  handle('agent:scan', async () => { const p = await scan(); return { url: p.url, title: p.title, guide: p.guide, domain: p.domain, hasCaptcha: p.hasCaptcha, fields: p.fields.length, buttons: p.buttons }; });
+  handle('agent:scan', async (o) => {
+    // the automatic "page with a form loaded" scan never runs on the US visa portals; the user can still press Scan / Fill form
+    if (o && o.auto) { const t = activeTab(); if (!t || visaSites.isProtectedVisaHost(t.view.webContents.getURL())) return { skipped: true, fields: 0, buttons: [] }; }
+    const p = await scan(); return { url: p.url, title: p.title, guide: p.guide, domain: p.domain, hasCaptcha: p.hasCaptcha, fields: p.fields.length, buttons: p.buttons }; });
   handle('agent:plan', (o) => plan(o));
   handle('agent:fill', async (items) => { const r = await fill(items); cap.afterFill(); return r; });
   handle('agent:clear', async () => { const t = activeTab(); if (t) await bridge.clearHighlights(t.view.webContents); });

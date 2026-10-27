@@ -240,12 +240,14 @@ test('uaHints: Accept-CH opt-in, https only, existing headers never overwritten;
   assert.deepStrictEqual(UA.addHints({ A: '1' }, 'http://x.example/', o), { A: '1' });
   const out = UA.addHints({ 'Sec-CH-UA': 'engine' }, 'https://x.example/', o);
   assert.strictEqual(out['Sec-CH-UA'], 'engine'); assert.ok(!('sec-ch-ua' in out)); assert.ok(out['sec-ch-ua-platform']);
-  const good = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.48 Safari/537.36';
+  // v0.7.5: Chromium's reduced UA (major version only), like every real Chromium browser
+  const good = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
   assert.deepStrictEqual(UA.uaProblems(good, '156.0.8078.48'), []);
+  assert.ok(UA.uaProblems(good.replace('156.0.0.0', '156.0.8078.48'), '156.0.8078.48').length, 'full build number is not what Chromium sends');
   assert.ok(UA.uaProblems(good + ' Electron/45.0.0', '156.0.8078.48').length);
   assert.ok(UA.uaProblems(good + ' jiv-browser/0.7.4', '156.0.8078.48').length);
-  assert.deepStrictEqual(UA.uaProblems(good.replace('Chrome/', 'JivBrowser/0.7.4 Chrome/'), '156.0.8078.48'), [], 'the honest JivBrowser product token is fine');
-  assert.ok(UA.uaProblems(good.replace('156.0.8078.48', '120.0.0.0'), '156.0.8078.48').length, 'version must match the engine');
+  assert.deepStrictEqual(UA.uaProblems(good.replace('Chrome/', 'JivBrowser/0.7.4 Chrome/'), '156.0.8078.48'), [], 'an old JivBrowser product token is tolerated');
+  assert.ok(UA.uaProblems(good.replace('156.0.0.0', '120.0.0.0'), '156.0.8078.48').length, 'version must match the engine');
 });
 
 // ---------------- Google account helpers ----------------

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.5 — 2026-10-27
+### Fixed
+- **Cloudflare "Verify you are human" repeated in a loop.** The check box (Cloudflare Turnstile) runs in a cross-site iframe from `challenges.cloudflare.com`. In Electron, cross-site iframes, service workers and shared workers ignore the browser's user agent setting and send Electron's default UA (`Chrome/156.0.8078.48 Electron/45.0.0`). So the page said one browser and the check frame another, and Cloudflare's clearance (bound to the UA) never stuck: tick, reload, tick again. Now every frame, worker and request sends the same reduced Chromium UA (`app.userAgentFallback`), with matching `navigator.userAgentData` and `Accept-Language`. Also:
+  - With **Block third-party cookies** on, Jiv no longer strips cookies, including `SameSite=None; Secure` and `Partitioned` ones, from human-verification frames (challenges.cloudflare.com, hCaptcha, reCAPTCHA). Without them the check cannot finish. Other third-party cookies are still blocked. The site's own `cf_clearance` cookie is first-party and was never blocked.
+  - The ad/tracker blocker never blocks or rewrites those frames or Cloudflare's `/cdn-cgi/challenge-platform/…` requests, including private-access-token requests. Cloudflare's analytics beacon `/cdn-cgi/rum` is still blocked.
+  - Jiv's page script no longer runs inside human-verification frames (no listeners, no autofill pop-up, no Agent commands), so the check runs exactly as in any other browser.
+  - Accept-Language: Jiv passed Chromium a header that already had q-values, so with more than one language it went out doubled (`en;q=0.9;q=0.9`). Jiv now passes the plain language list.
+- **US visa sites said "you are a bot".** The block was traced to the visa sites' bot protection (Cloudflare "Just a moment… / Verify you are human" on ceac.state.gov, travel.state.gov and usvisascheduling.com). Regular Chrome 156 on the same network gets exactly the same page, so the network (IP address, VPN) is the main trigger, not Jiv. Jiv still had a few details that made it look different from a normal Chromium browser, and these are now fixed:
+  - **User agent:** this is now the standard reduced Chromium UA, `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<major>.0.0.0 Safari/537.36`, which every Chromium browser sends. Before, Jiv sent the full build number (`Chrome/156.0.8078.48`, which no real Chromium sends) and an extra `JivBrowser/x.y.z` token. Neither matched the `Sec-CH-UA` brands. The brand is still "Chromium" plus GREASE and never "Google Chrome", like Brave and Vivaldi.
+  - **Client-hint header order:** `Sec-CH-UA`, `-Mobile` and `-Platform` are now sent first, as Chromium does, rather than appended after `Accept-Language`.
+  - **Accept-Language** is now built from `navigator.languages` with Chromium's q-values (for example `en-IN,en;q=0.9`), so the header and the JavaScript value agree.
+- **No automatic page reading on the US visa portals.** On `*.state.gov`, `usvisascheduling.com`, `ais.usvisa-info.com` and `ustraveldocs.com`, the "scan the page when it loads" option and the DS-160 auto-probe no longer run by themselves. The Jiv Agent, **Fill form**, **Scan** and the slot watcher run there only when you start them. The DS-160 timeout reminder still works because it is time-based.
+### Added
+- **"This site thinks you might be a bot" banner.** It appears when a page is a bot-protection challenge or block (Cloudflare, Akamai, Imperva, AWS CloudFront, F5, DataDome, PerimeterX). It explains in plain words what to try: **Reload**, **Turn off ad blocker for this site** (shown only when the ad blocker is on; it is remembered per site and can be reset in site settings), turn off VPN/proxy and extensions, and **Open this page in Chrome/Edge**, which hands only the https URL to your installed Chrome or Edge. A Cloudflare check that clears by itself within a few seconds shows no banner.
+- Jiv does **not** solve captchas, click the "Verify you are human" box, or try to get around these checks. The slot watcher policy is unchanged: it is passive by default, never books, and stops on a captcha or "Access limitation".
+### Tests
+- 303 unit tests (13 new): human-verification hosts and Cloudflare challenge paths (no look-alikes), cookie exemptions for the Turnstile frame with third-party cookie blocking (trackers still blocked), the ad blocker never blocking or rewriting the challenge, plain language lists, the page script skipping challenge frames; reduced UA per platform and its consistency with Sec-CH-UA, header order, Accept-Language q-values, the visa-portal host list, bot-page detection (with no false positives on normal 200/404 pages from the same CDNs), the banner text, open-in-Chrome/Edge (https only), and the per-site ad-blocker setting.
+- Smoke, Turnstile loop regressions: a page on 127.0.0.1 with a cross-site iframe on localhost, a web worker and a service worker. The UA is identical in the page, iframe, worker, service worker and every request header, `userAgentData` brands are identical, and Accept-Language is the same. A `SameSite=None; Secure` cookie set by the cross-site iframe is stored persistently and sent again after reload (`v075_ua_consistency.png`).
+- Smoke: UA = reduced Chromium UA; request UA = `navigator.userAgent`; Accept-Language = `navigator.languages`; no Jiv, Node or automation globals in the page main world; the banner on a local 403 "Access Denied" page and gone on a normal page (`v075_botblock_banner.png`).
+### Known limitations
+- If the site's protection flags your network (VPN, data-centre or shared IP), you may still have to tick Cloudflare's "Verify you are human" box yourself, or use another network. Jiv cannot and will not change that.
+- Electron has no `window.chrome.loadTimes/csi/app`, and the notification permission reads as "denied" rather than "default". These are not faked.
+
 ## 0.7.4 — 2026-10-27
 ### Added
 - **Sign in with Google.**
@@ -9,7 +32,7 @@
   - The copy is honest: Google websites only, no Chrome sync; it points to Import.
 - **Presenting as a regular Chromium browser, honestly:**
   - `Sec-CH-UA`, `-Mobile`, `-Platform` (plus the high-entropy hints Google asks for via `Accept-CH`) are added to https requests. Electron sends none, so they are built from the bundled Chromium version and calibrated against `navigator.userAgentData`. The brand is "Chromium" plus GREASE, never "Google Chrome".
-  - The UA keeps the Chromium version, has no Electron token, and keeps the `JivBrowser/x.y.z` product token.
+  - The UA keeps the Chromium version, has no Electron token, and keeps the `JivBrowser/x.y.z` product token (removed in 0.7.5).
   - accounts.google.com cookies are allowed even with "Block third-party cookies".
   - A checklist in Settings shows: user agent, client hints, no automation / remote debugging, JavaScript on, Google cookies allowed.
 - **Google block page detection.** When Google shows "This browser or app may not be secure" or `/signin/rejected`, a banner explains it in plain words and offers:

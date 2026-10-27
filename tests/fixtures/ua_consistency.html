@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>UA consistency</title>
+<h1>UA consistency (smoke)</h1>
+<p>Top frame on one site, an iframe on another site (like Cloudflare's challenge iframe), a dedicated worker and a service worker.</p>
+<iframe id="xf" style="width:600px;height:120px"></iframe>
+<script>
+  // the iframe is cross-site: 127.0.0.1 <-> localhost
+  const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  document.getElementById('xf').src = `${location.protocol}//${other}:${location.port}/ua_frame.html`;
+  window.__r = { top: navigator.userAgent, topBrands: navigator.userAgentData && navigator.userAgentData.brands };
+  window.addEventListener('message', (e) => { if (e.data && e.data.kind === 'frame') window.__r.frame = e.data; });
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob([`fetch('${location.origin}/echo',{cache:'no-store'}).then(r=>r.json()).then(j=>postMessage({ua:navigator.userAgent,brands:navigator.userAgentData&&navigator.userAgentData.brands,hdr:j.headers['user-agent'],ch:j.headers['sec-ch-ua']||null}))`], { type: 'text/javascript' })));
+    w.onmessage = (e) => { window.__r.worker = e.data; };
+  } catch (e) { window.__r.worker = { error: String(e) }; }
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', (e) => { window.__r.sw = e.data; });
+    navigator.serviceWorker.register('/ua_sw.js').then(() => navigator.serviceWorker.ready).then((reg) => reg.active.postMessage('ua')).catch((e) => { window.__r.sw = { error: String(e) }; });
+  }
+  fetch('/echo', { cache: 'no-store' }).then((r) => r.json()).then((j) => { window.__r.topHdr = j.headers['user-agent']; window.__r.topAl = j.headers['accept-language'] || ''; });
+</script>

@@ -6,6 +6,17 @@
  */
 const { ipcRenderer, contextBridge } = require('electron');
 
+// Human-verification frames (Cloudflare Turnstile "Verify you are human", hCaptcha, reCAPTCHA): Jiv adds NOTHING
+// here — no listeners, no autofill UI, no agent commands — so the check runs exactly as in any other browser and the
+// person completes it themselves. (Keep in sync with isChallengeUrl in src/shared/botBlock.js.)
+const IS_CHALLENGE_FRAME = (() => {
+  try {
+    const h = location.hostname.toLowerCase();
+    return window !== window.top && /^https?:$/.test(location.protocol) && (h === 'challenges.cloudflare.com' || h === 'hcaptcha.com' || h.endsWith('.hcaptcha.com') || h === 'recaptcha.net' || h.endsWith('.recaptcha.net') || ((h === 'www.google.com' || h === 'www.gstatic.com') && location.pathname.startsWith('/recaptcha/')));
+  } catch { return false; }
+})();
+if (IS_CHALLENGE_FRAME) return; // preload scripts run inside a function wrapper, so a top-level return ends this one
+
 // jiv:// browser pages (settings, history, …): a narrow bridge for the top frame only. The Jiv Agent
 // commands below are refused on these pages; web pages can never reach this bridge (they can't load jiv:).
 const IS_JIV = location.protocol === 'jiv:';

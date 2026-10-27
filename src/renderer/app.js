@@ -932,9 +932,11 @@ aib.on('page:loaded', async (p) => {
   $('#page-info').textContent = p.title || p.url;
   if (p.domain && p.domain.level === 'danger') sys('⛔ ' + p.domain.message, true);
   else if (p.domain && p.domain.level === 'warn') sys('⚠ ' + p.domain.message, true);
-  if (!state.settings || !state.settings.autoScanOnNavigate || !/^https?:|^file:/.test(p.url)) return;
+  // never automatic on the US visa portals (state.gov, usvisascheduling.com, ais.usvisa-info.com, ustraveldocs.com)
+  if (!state.settings || !state.settings.autoScanOnNavigate || p.noAutoScan || !/^https?:|^file:/.test(p.url)) return;
   try {
-    const s = await aib.invoke('agent:scan');
+    const s = await aib.invoke('agent:scan', { auto: true });
+    if (!s || s.skipped) return;
     if (s.fields >= 3) sys(`This page has a form with ${s.fields} fields${s.guide ? ` (${s.guide} guide available)` : ''}. Click ✨ Fill form or ask me about it.${s.hasCaptcha ? ' It has a CAPTCHA, which you must solve yourself.' : ''}`);
   } catch { /* ignore */ }
 });

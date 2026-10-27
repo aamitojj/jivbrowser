@@ -5,8 +5,10 @@
  *  - ONE central webRequest dispatcher (Electron allows a single listener per event per session):
  *    ad/tracker blocker (prebuilt EasyList+EasyPrivacy engine, OFF by default), HTTPS-first upgrades,
  *    cookie controls (block third-party / block all) and Do-Not-Track/GPC headers
- *  - user agent without "Electron", reporting the real Chromium version, plus the Sec-CH-UA client-hint headers
- *    Chromium sends (Electron does not), matching navigator.userAgentData exactly (brand "Chromium", never "Google Chrome")
+ *  - Chromium's reduced user agent (Chrome/<major>.0.0.0, no "Electron" token), plus the Sec-CH-UA client-hint headers
+ *    Chromium sends (Electron does not) in Chromium's header order, matching navigator.userAgentData exactly (brand
+ *    "Chromium", never "Google Chrome"), and an Accept-Language header built from navigator.languages like Chromium does
+ *  - the main-frame status + a few response headers per tab, so a bot-protection block page can be explained (botBlock.js)
  *  - Google's sign-in host keeps its third-party cookies even when third-party cookies are blocked
  */
 const fs = require('fs');
@@ -14,6 +16,9 @@ const path = require('path');
 const net = require('../shared/netutil');
 const uaHints = require('../shared/uaHints');
 const gacct = require('../shared/googleAccount');
+const botBlock = require('../shared/botBlock');
+
+const frameUrl = (d) => { try { return (d.frame && d.frame.url) || ''; } catch { return ''; } }; // a WebFrameMain can be gone
 
 const ADBLOCK_FILE = path.join(__dirname, '..', '..', 'assets', 'adblock', 'engine.bin');
 let engine = null; let engineErr = null;
@@ -29,11 +34,8 @@ function adblockInfo() {
 
 const TYPE_MAP = { mainFrame: 'main_frame', subFrame: 'sub_frame', stylesheet: 'stylesheet', script: 'script', image: 'image', font: 'font', object: 'object', xhr: 'xmlhttprequest', ping: 'ping', cspReport: 'csp_report', media: 'media', webSocket: 'websocket', other: 'other' };
 
-function chromeUA(ses) {
-  const v = process.versions.chrome;
-  const plat = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64';
-  return ses.getUserAgent().replace(/\s?Electron\/[\d.]+/, '').replace(/\s?(jiv-browser|visa-ai-browser|Jiv Browser)\/[\d.]+/i, '').replace(/Chrome\/[\d.]+/, `Chrome/${v}`) || `Mozilla/5.0 (${plat}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`;
-}
+/** Chromium's reduced User-Agent for the bundled engine (no Electron token, no product token, Chrome/<major>.0.0.0). */
+function chromeUA() { return uaHints.chromiumUA(process.versions.chrome, process.platform); }
 
 /**
  * @param ses       Electron session
@@ -50,7 +52,8 @@ function applyPolicy(ses, o) {
   const pendingUpgrades = new Map(); // wcId -> {http, https}
   const allowedOnce = new Set();
 
-  ses.setUserAgent(chromeUA(ses));
+  ses.setUserAgent(chromeUA());
+  const mainResp = new Map(); // wcId -> {url, status, headers} of the last main-frame response
   const acceptCH = new Map(); // origin -> Set of requested high-entropy hints (Accept-CH), like Chromium keeps per origin
   let calibrated = null; // {brands, fullVersionList} read from navigator.userAgentData once a page has loaded
   const hintOpts = (url) => { let origin = ''; try { origin = new URL(url).origin; } catch { origin = ''; } return { fullVersion: process.versions.chrome, platform: process.platform, arch: process.arch, requested: acceptCH.get(origin), brands: calibrated }; };
@@ -106,9 +109,13 @@ function applyPolicy(ses, o) {
       }
       if (st.adblock && /^https?:|^wss?:/.test(d.url)) {
         const eng = loadEngine();
-        if (eng) {
+        const src = d.referrer || frameUrl(d) || (d.webContents && d.webContents.getURL()) || '';
+        const top = (d.webContents && d.webContents.getURL()) || src;
+        // "Turn off the ad blocker for this site" (site setting ads=allow, set from the bot-check banner or site settings)
+        // Cloudflare/hCaptcha/reCAPTCHA check frames and /cdn-cgi/ endpoints are never filtered (a blocked challenge
+        // script makes the "Verify you are human" check loop forever).
+        if (eng && !botBlock.adblockExempt(d.url) && !(o.data.getPerm && o.data.getPerm(originOf(top), 'ads') === 'allow')) {
           const { Request } = require('@ghostery/adblocker');
-          const src = d.referrer || (d.frame && d.frame.url) || (d.webContents && d.webContents.getURL()) || '';
           const req = Request.fromRawDetails({ url: d.url, sourceUrl: src, type: TYPE_MAP[d.resourceType] || 'other' });
           const r = eng.match(req);
           if (r.match && !r.exception) { bump(d.webContents, 'ads'); return cb({ cancel: true }); }
@@ -122,7 +129,9 @@ function applyPolicy(ses, o) {
   const cookieMode = () => { const m = o.getSettings().cookies; return m === 'block3pIncognito' ? (o.incognito ? 'block3p' : 'allow') : m; };
   const topUrl = (d) => (d.resourceType === 'mainFrame' ? d.url : (d.webContents && d.webContents.getURL()) || d.referrer || '');
   // Google's sign-in host (accounts.google.com) keeps third-party cookies: sign-in to Google sites (YouTube, Gmail…) needs them.
-  const blockCookie = (d) => { const m = cookieMode(); if (m === 'blockAll') return true; if (m === 'block3p') return !gacct.isAuthCookieHost(d.url) && net.isThirdParty(d.url, topUrl(d)); return false; };
+  // So do human-verification frames (challenges.cloudflare.com, hCaptcha, reCAPTCHA): with "Block third-party cookies"
+  // on, stripping their cookies made Cloudflare's "Verify you are human" check repeat in a loop.
+  const blockCookie = (d) => { const m = cookieMode(); if (m === 'blockAll') return true; if (m === 'block3p') return !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url) && !botBlock.isChallengeUrl(frameUrl(d)) && net.isThirdParty(d.url, topUrl(d)); return false; };
 
   ses.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, (d, cb) => {
     try {
@@ -134,6 +143,12 @@ function applyPolicy(ses, o) {
   });
   ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (d, cb) => {
     try {
+      if (d.resourceType === 'mainFrame' && d.webContentsId && d.responseHeaders) {
+        const keep = {};
+        for (const [k, v] of Object.entries(d.responseHeaders)) if (/^(server|cf-mitigated|cf-ray|x-iinfo|x-cdn|akamai-grn|x-akamai-transformed|x-datadome|x-px-blocked|x-amz-cf-id|via)$/i.test(k)) keep[k.toLowerCase()] = [].concat(v).join(', ').slice(0, 200);
+        mainResp.set(d.webContentsId, { url: d.url, status: d.statusCode, headers: keep });
+        if (mainResp.size > 300) mainResp.delete(mainResp.keys().next().value);
+      }
       if (d.resourceType === 'mainFrame' && d.responseHeaders && /^https:/.test(d.url)) {
         let ch = null;
         for (const [k, v] of Object.entries(d.responseHeaders)) if (k.toLowerCase() === 'accept-ch') ch = uaHints.parseAcceptCH(v);
@@ -148,6 +163,9 @@ function applyPolicy(ses, o) {
     cb({});
   });
 
+  let languagesSet = ''; let languagesDone = false; // Accept-Language derived from navigator.languages (set once)
+  function calibrateBrands(v) { const major = String(process.versions.chrome).split('.')[0]; if (calibrated || !v || !Array.isArray(v.brands) || !Array.isArray(v.fullVersionList)) return !!calibrated; if (v.brands.length && v.brands.length < 6 && v.brands.some((b) => b && b.brand === 'Chromium' && String(b.version) === major) && !v.brands.some((b) => b && /google chrome/i.test(b.brand)) && v.fullVersionList.some((b) => b && b.brand === 'Chromium' && b.version === process.versions.chrome)) calibrated = { brands: v.brands.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })), fullVersionList: v.fullVersionList.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })) }; return !!calibrated; }
+
   return {
     stats: (wcId) => stats.get(wcId) || { ads: 0, cookies: 0 },
     resetStats: (wcId) => stats.delete(wcId),
@@ -159,9 +177,18 @@ function applyPolicy(ses, o) {
     },
     clearUpgrade(wcId) { pendingUpgrades.delete(wcId); },
     allowHttpOnce(host) { allowedOnce.add(String(host).toLowerCase()); },
+    /** Last main-frame response of a tab: {url, status, headers (bot-protection related only)} or null. */
+    mainResponse: (wcId) => mainResp.get(wcId) || null,
     /** Use the brands the engine reports to pages (navigator.userAgentData) so headers and JS always agree. */
-    calibrate(v) { const major = String(process.versions.chrome).split('.')[0]; if (calibrated || !v || !Array.isArray(v.brands) || !Array.isArray(v.fullVersionList)) return !!calibrated; if (v.brands.length && v.brands.length < 6 && v.brands.some((b) => b && b.brand === 'Chromium' && String(b.version) === major) && !v.brands.some((b) => b && /google chrome/i.test(b.brand)) && v.fullVersionList.some((b) => b && b.brand === 'Chromium' && b.version === process.versions.chrome)) calibrated = { brands: v.brands.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })), fullVersionList: v.fullVersionList.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })) }; return !!calibrated; },
-    calibrated: () => calibrated,
+    // Accept-Language: pass Chromium the plain language list; it adds the q-values itself (passing a q-valued
+    // header doubled them: "en;q=0.9;q=0.9").
+    calibrate(v) {
+      // Accept-Language = navigator.languages with Chromium's q-values, so the header and JavaScript agree.
+      if (v && Array.isArray(v.languages) && !languagesDone) { languagesDone = true; const list = uaHints.languageList(v.languages); if (list) { languagesSet = uaHints.acceptLanguage(v.languages); ses.setUserAgent(chromeUA(), list); } }
+      return calibrateBrands(v);
+    },
+    acceptLanguage: () => languagesSet,
+    calibrated: () => !!calibrated && languagesDone,
     /** Headers Jiv adds for a URL (for the smoke test and Settings → Google account checks). */
     hintsFor: (url, requested) => uaHints.hintHeaders({ ...hintOpts(url), requested: requested || hintOpts(url).requested }),
   };

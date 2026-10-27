@@ -69,21 +69,56 @@ function hintHeaders(o = {}) {
 function addHints(requestHeaders, url, o) {
   if (!/^(https|wss):/i.test(String(url || ''))) return requestHeaders;
   const have = new Set(Object.keys(requestHeaders).map((k) => k.toLowerCase()));
-  const out = { ...requestHeaders };
+  // Chromium sends the low-entropy hints FIRST (before Upgrade-Insecure-Requests / User-Agent). Appending them after
+  // Accept-Language gave Jiv a header order no real Chromium browser has, so build the hints first, then the rest.
+  const out = {};
   for (const [k, v] of Object.entries(hintHeaders(o))) if (!have.has(k)) out[k] = v;
+  for (const [k, v] of Object.entries(requestHeaders)) out[k] = v;
   return out;
 }
 
+/** The platform part of Chromium's reduced User-Agent (frozen values, see chromium.org/updates/ua-reduction). */
+function uaPlatform(p = process.platform) { return p === 'win32' ? 'Windows NT 10.0; Win64; x64' : p === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : p === 'android' ? 'Linux; Android 10; K' : 'X11; Linux x86_64'; }
+
 /**
- * The UA string must be the Chromium one (bundled version, no Electron token). The "JivBrowser/x.y.z" product token
- * stays: it is how Jiv honestly identifies itself (Google asks browsers to identify themselves clearly).
+ * The User-Agent every current Chromium browser sends (UA reduction): only the MAJOR version, as "Chrome/156.0.0.0".
+ * The full build number stays available through navigator.userAgentData / Sec-CH-UA-Full-Version-List, exactly like
+ * Chromium. Electron does not apply UA reduction, so its default UA ("Chrome/156.0.8078.48 Electron/45.0.0") matched no
+ * real browser. Since v0.7.5 Jiv also leaves out its own "JivBrowser/x" token (like Brave and Vivaldi): a product token
+ * with no matching Sec-CH-UA brand is itself an inconsistency. Jiv still never claims the "Google Chrome" brand.
+ */
+function chromiumUA(fullVersion, p = process.platform) {
+  const major = String(fullVersion || '0').split('.')[0];
+  return `Mozilla/5.0 (${uaPlatform(p)}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+/** Accept-Language exactly as Chromium builds it from navigator.languages ("en-US,en;q=0.9,hi;q=0.8"). */
+function languageList(langs) {
+  const ok = [];
+  for (const l of [].concat(langs || [])) { const s = String(l || '').trim(); if (/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(s) && !ok.includes(s)) ok.push(s); }
+  return ok.slice(0, 12).join(',');
+}
+
+/** The Accept-Language header Chromium derives from a language list (it adds the q-values itself). */
+function acceptLanguage(langs) {
+  const ok = [];
+  for (const l of [].concat(langs || [])) { const s = String(l || '').trim(); if (/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(s) && !ok.includes(s)) ok.push(s); }
+  if (!ok.length) return '';
+  let q = 1;
+  return ok.slice(0, 12).map((l, i) => { if (i === 0) return l; q = Math.max(0.1, q - 0.1); return `${l};q=${q.toFixed(1)}`; }).join(',');
+}
+
+/**
+ * The UA string must be Chromium's reduced one for the bundled engine: no Electron or npm-package token and
+ * "Chrome/<major>.0.0.0". (A "JivBrowser/x" product token is tolerated here for old profiles but is no longer sent.)
  */
 function uaProblems(ua, fullVersion) {
   const p = [];
+  const major = String(fullVersion || '').split('.')[0];
   if (/Electron\//.test(ua)) p.push('Electron token in User-Agent');
   if (/(jiv-browser|visa-ai-browser)\//i.test(ua)) p.push('npm package token in User-Agent');
-  if (!new RegExp(`Chrome/${String(fullVersion).replace(/\./g, '\\.')}\\b`).test(ua)) p.push('User-Agent Chrome version differs from the bundled Chromium');
+  if (!new RegExp(`Chrome/${major}\\.0\\.0\\.0\\b`).test(ua)) p.push(new RegExp(`Chrome/${major}\\.`).test(ua) ? 'User-Agent has the full Chrome build number (real Chromium sends only the major version)' : 'User-Agent Chrome version differs from the bundled Chromium');
   return p;
 }
 
-module.exports = { greaseBrand, brandLists, hintHeaders, addHints, parseAcceptCH, platformName, uaProblems };
+module.exports = { greaseBrand, brandLists, hintHeaders, addHints, parseAcceptCH, platformName, uaProblems, uaPlatform, chromiumUA, acceptLanguage, languageList };

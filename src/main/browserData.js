@@ -17,7 +17,7 @@ const BM = require('../shared/bookmarks');
 
 const MAX_VISITS = 20000;
 const MAX_CLOSED = 25;
-const PERMS = ['media', 'camera', 'microphone', 'geolocation', 'notifications', 'popups', 'clipboard', 'midi', 'sensors'];
+const PERMS = ['media', 'camera', 'microphone', 'geolocation', 'notifications', 'popups', 'clipboard', 'midi', 'sensors', 'ads'];
 
 class BrowserData {
   constructor(store, { ephemeral = false } = {}) {

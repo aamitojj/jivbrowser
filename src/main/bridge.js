@@ -1,6 +1,9 @@
 'use strict';
 /** Request/response bridge between the main process and the page content script in every frame. */
 const { ipcMain } = require('electron');
+const { isChallengeUrl } = require('../shared/botBlock');
+
+const frameUrl = (f) => { try { return f.url || ''; } catch { return ''; } };
 
 let nextId = 1;
 const pending = new Map(); // reqId -> {results:[], expected, resolve, timer}
@@ -19,7 +22,8 @@ function finish(reqId) {
 
 /** Send a command to every frame of a webContents and collect replies (frames that don't answer are skipped). */
 function broadcast(wc, cmd, args = {}, timeoutMs = 4000) {
-  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => !f.isDestroyed || !f.isDestroyed()) : [];
+  // Human-verification frames (Cloudflare Turnstile etc.) have no Jiv content script and are never sent commands.
+  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => (!f.isDestroyed || !f.isDestroyed()) && (f === wc.mainFrame || !isChallengeUrl(frameUrl(f)))) : [];
   const reqId = nextId++;
   return new Promise((resolve) => {
     pending.set(reqId, { results: [], expected: frames.length, resolve, timer: setTimeout(() => finish(reqId), timeoutMs) });
