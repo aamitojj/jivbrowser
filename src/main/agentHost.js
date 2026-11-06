@@ -51,6 +51,7 @@ function createAgentHost(ctx) {
 
   const exec = {
     async prepare(tool, args, c) {
+      if (!allowed()) throw new Error(OFF);
       if (tool === 'fill_from_profile') {
         if (!profile()) throw new Error('Your profile is locked. Unlock it first.');
         const r = await ctx.plan({ mode: 'quick' });
@@ -63,6 +64,7 @@ function createAgentHost(ctx) {
       return args;
     },
     async run(tool, args, c) {
+      if (!allowed()) return { ok: false, error: OFF };
       const t = ctx.activeTab();
       switch (tool) {
         case 'plan': publish({ plan: (args.steps || []).slice(0, 10) }); return { ok: true, note: (args.steps || []).join(' → ').slice(0, 300) };
@@ -107,7 +109,10 @@ function createAgentHost(ctx) {
     },
   };
 
+  const allowed = () => (typeof ctx.allowed === 'function' ? ctx.allowed() : true);
+  const OFF = 'Jiv AI is off (Normal mode) or this page is showing a verification check, so this step was not run.';
   async function llm(messages, { native, signal }) {
+    if (!allowed()) throw Object.assign(new Error(OFF), { code: 'AI_MODE_OFF' });
     const prov = ctx.activeProvider();
     if (!prov || prov.type === 'mock') return mockAgent.next(messages);
     const local = ctx.providers.isLocalProvider(prov);
@@ -126,6 +131,7 @@ function createAgentHost(ctx) {
   function respond(id, value) { const r = pending.get(id); if (r) { pending.delete(id); r(value); return true; } return false; }
 
   async function start({ goal }) {
+    if (!allowed()) throw new Error(OFF);
     if (agent && ['thinking', 'working', 'needs-you', 'paused'].includes(agent.state)) throw new Error('Jiv is already working. Stop it first.');
     const prov = ctx.activeProvider();
     const nativeOk = prov && prov.type !== 'mock' && !(ctx.store.getSettings().agent || {}).noNativeTools?.includes(prov.id);
@@ -147,7 +153,7 @@ function createAgentHost(ctx) {
 
   function stop() { if (agent) agent.stop(); for (const [id] of pending) respond(id, null); return true; }
   function pause() { if (agent) agent.pause(); return true; }
-  function resume() { if (agent) { agent.resume(); } return true; }
+  function resume() { if (!allowed()) throw new Error(OFF); if (agent) { agent.resume(); } return true; }
   const running = () => !!(agent && ['thinking', 'working', 'needs-you', 'paused'].includes(agent.state));
   return { start, stop, pause, resume, respond, running, status: () => lastInfo, audit };
 }

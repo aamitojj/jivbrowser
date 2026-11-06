@@ -32,6 +32,7 @@ function appShortcuts(A) {
       { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: A.reload }, { label: 'Reload ', accelerator: 'F5', click: A.reload, visible: false },
       { label: 'Hard reload', accelerator: 'CmdOrCtrl+Shift+R', click: A.hardReload }, { label: 'Hard reload ', accelerator: 'CmdOrCtrl+F5', click: A.hardReload, visible: false }, { label: 'Hard reload  ', accelerator: 'Shift+F5', click: A.hardReload, visible: false },
       { label: 'Stop', click: A.stop },
+      { label: 'Show / hide Jiv panel', accelerator: 'Alt+J', click: () => A.toggleDock && A.toggleDock() },
       { type: 'separator' },
       { label: 'Zoom in', accelerator: 'CmdOrCtrl+=', click: A.zoomIn }, { label: 'Zoom in ', accelerator: 'CmdOrCtrl+Plus', click: A.zoomIn, visible: false }, { label: 'Zoom in  ', accelerator: 'CmdOrCtrl+numadd', click: A.zoomIn, visible: false },
       { label: 'Zoom out', accelerator: 'CmdOrCtrl+-', click: A.zoomOut }, { label: 'Zoom out ', accelerator: 'CmdOrCtrl+numsub', click: A.zoomOut, visible: false },

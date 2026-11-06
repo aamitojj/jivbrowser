@@ -189,8 +189,8 @@ See [CHANGELOG.md](CHANGELOG.md) and `research/Browser_Guide.docx` for details.
 - **Bookmarks:** star button (Ctrl+D), bookmarks bar (Ctrl+Shift+B) with folders, a bookmark manager (`jiv://bookmarks`, Ctrl+Shift+O), and Netscape HTML import/export that works with every browser.
 - **History** (`jiv://history`, Ctrl+H): search, delete entries, recently closed tabs, and clear browsing data by time range.
 - **Downloads** (`jiv://downloads`, Ctrl+J) and a toolbar bubble: progress with speed/ETA, search and filters, pause/resume/cancel/retry, pause all / resume all, clear completed history, copy link, show in folder, and a simultaneous-download queue. Optional **Parallel downloads** (off by default) turns on Chromium’s native `ParallelDownloading` (HTTP Range multi-connection when the server allows it; restart required). Dangerous file types (.exe, .msi, .bat, …) stay `.unconfirmed` until Keep or Discard. Optional (off by default): keep awake while downloading (AC by default; battery is a separate opt-in), and keep downloading after closing the window via a tray icon (Quit always exits). Downloads already continue while Jiv is minimised. Nothing runs in real sleep/hibernate/off; lid-close may still sleep.
-- **Keyboard shortcuts** (`jiv://settings#shortcuts`): Chrome-like bindings including numpad zoom and mouse Back/Forward buttons. Searchable list; remapping not yet available.
-- **Mouse gestures** (`jiv://settings#gestures`): opt-in right-button drags (off by default) for Back/Forward/scroll/reload/close tab, with safe no-act zones (visa, Google sign-in, captchas, checkout, typing).
+- **Keyboard shortcuts** (`jiv://settings/#shortcuts`): Chrome-like bindings including numpad zoom and mouse Back/Forward buttons. Searchable list; remapping not yet available.
+- **Mouse gestures** (`jiv://settings/#gestures`): opt-in right-button drags (off by default) for Back/Forward/scroll/reload/close tab, with safe no-act zones (visa, Google sign-in, captchas, checkout, typing).
 - **Incognito window** (Ctrl+Shift+N): a separate process with an in-memory session; no history, cookies or cache are saved; your Jiv profile is hidden from the agent unless you turn it on for that window; bookmarks are read-only.
 - **Page tools:** find in page (Ctrl+F, F3), per-site zoom, print, full screen (F11), view source (Ctrl+U), developer tools (F12), reload and hard reload, save page, reader mode.
 - **Tabs:** pin, mute, duplicate, reopen closed (Ctrl+Shift+T), drag to reorder, tab groups with names and colours, tab search (Ctrl+Shift+A), session restore, startup pages and a home button.
@@ -354,3 +354,8 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - Using the slot monitor's auto-refresh may still breach the scheduling site's Terms of Use. That's your decision; passive mode is the safer choice.
 - Auto-lock uses a PIN only. Windows Hello isn't implemented.
 - The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.
+
+## Normal / AI-assisted mode and the Jiv panel
+- **◯ Normal / ✨ AI on** (toolbar): Normal is the default — Jiv is an ordinary browser and no AI request, page scan, form fill, auto capture or slot watcher runs (enforced in the main process). AI-assisted needs a one-time consent and only acts when you ask. Jiv Trade orders/risk settings are never changed by the switch.
+- **Jiv panel**: 🤖 toolbar button, the mascot, or **Alt+J** shows/hides the chat on the right; `⇩`/`⇨` switches to the classic bottom dock.
+- **Verification checks** (Cloudflare/hCaptcha/reCAPTCHA): Jiv pauses its AI on that tab and lets you complete the check yourself. It never solves or bypasses checks, and some sites may still refuse Jiv.

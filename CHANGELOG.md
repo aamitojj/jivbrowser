@@ -1,17 +1,40 @@
-## Unreleased — download manager, shortcuts, gestures, background downloads, parallel downloads
-### Improved
+## 0.8.0 — 2026-11-06
+**Upgrade notes:** Jiv now starts in **Normal mode** (AI off) — turn on AI with the `◯ Normal` toolbar pill (one-time consent). The automatic "page with a form" scan is reset to off. Parallel downloads, keep-awake, keep-downloading-in-tray and mouse gestures are opt-in. Nothing downloads while the computer is actually asleep. Jiv never solves or bypasses CAPTCHAs/verification checks, and download speed depends on the server and your connection (no speed guarantee). Installer is unsigned; auto-update from the private repository is not working — install manually.
+
+### Side bot panel, Normal / AI-assisted mode, verification pause
+#### Added
+- **Normal / AI-assisted switch** (toolbar pill `◯ Normal` / `✨ AI on`). Enforced in the main process at the IPC wrapper, the AI router (every failover hop re-checks) and the page-operation functions — not just hidden UI. **Normal** (default on fresh installs and after upgrading): no outbound AI request, no page reading/scan/plan/fill/click by Jiv, no auto capture, no slot watcher, no DS-160 helper probe, no startup research. Switching to Normal stops the agent, aborts in-flight AI requests (best effort — a provider may already have received a request; Jiv cannot erase it), drops late replies, stops the slot watcher, disarms auto capture and clears highlights. Keys, profile, chat history, logins, cookies, passwords, downloads, gestures stay as they are. **AI-assisted** needs a one-time consent dialog shown by the main process; it lets you *ask* — nothing runs on every page by itself (the "Tell me when a page with a form loads" auto-scan now defaults off and is reset to off on upgrade).
+- **Jiv Trade and the mode:** Trade's AI ideas/news summaries go through the same router, so in Normal they report "AI is off". Broker orders, GTTs, the executor, kill switch and risk limits are **not** touched by switching modes, and a mode switch or gesture never confirms anything.
+- **Side bot panel:** the bottom chat bar is now the same chat in a right-hand panel. Toggle with the 🤖 toolbar button, the floating Jiv mascot, or **Alt+J**; hiding it gives the page the full width and returns focus. `⇩`/`⇨` in the panel header switches between side and the old bottom dock (saved). The panel width is draggable (300–560 px) and the page always keeps ≥ 480 px — narrower windows fall back to the bottom dock automatically. Hidden in fullscreen; respects reduced motion. In Normal mode the panel shows "AI is off" with a **Turn on AI-assisted…** button.
+- **Verification pause:** when a tab shows a Cloudflare Turnstile, hCaptcha or reCAPTCHA checkbox (matched by their documented frame hosts/paths; invisible reCAPTCHA v3 / `size=invisible` is ignored) or a provider "Just a moment…" interstitial, Jiv pauses its agent, auto capture and slot watcher for that tab and shows "complete the check yourself". It resumes only when a fresh check finds the widget gone (navigation / frame load / **I've finished the check**). Jiv never solves, skips, reloads or reads the check.
+#### Fixed (review of the downloads PR)
+- Keep on a held `.unconfirmed` file no longer overwrites a file that appeared at the same name meanwhile.
+- Removing a held dangerous download from the list now discards its `.unconfirmed` file instead of orphaning it.
+- Retry only re-downloads `http(s)` URLs (not `file:`/`blob:`).
+- After OS resume, a resumable download respects the simultaneous-download limit (queued instead of exceeding it).
+- Auto capture's pending timer is cancelled when capture is disarmed.
+- **Clear completed** now removes only completed rows (it used to remove cancelled/failed/interrupted too, losing Retry history).
+- **Address bar:** the first click now selects the whole address (Chrome behaviour), so typing replaces leftover text instead of appending to it (the "hhttps://…" symptom). Omnibox suggestions hand keyboard focus straight back to the address bar if showing the popover moved it.
+- **Address bar focus (UI-unverified):** the suggestion popover and the mascot are created with `focusOnNavigation: false` (Electron 40+), because a WebContentsView takes keyboard focus when its first page load commits and the popover is created on the first keystroke (electron#42339, #42578, #49425). Ctrl+L, Ctrl+K and new tab now give the window's own webContents native focus before focusing the address bar, so typing no longer goes to the page. A click selects the whole address even when the page had keyboard focus.
+- Alt+J is now an app-menu shortcut, so it also works while the address bar or a page has focus. Normal-mode mascot is greyed; "AI is off" chat note is no longer shown as an error; quick-action chips wrap in the side panel.
+- Keep-awake text is platform-neutral.
+#### Not changed / limitations
+- No new networking change for Cloudflare: the v0.7.5 consistent-identity fix was re-audited and kept. Sites can still refuse Jiv; Jiv does not work around blocks.
+- Not tested against live AI providers or real CAPTCHAs in this change (unit tests + code review only).
+
+### Download manager, shortcuts, gestures, background downloads, parallel downloads
+#### Improved
 - **Download manager** (`jiv://downloads`, Ctrl+J, toolbar bubble): progress with transferred/total bytes, speed and time remaining (honest “Size unknown” / “Stalled”), search, status filters (All / Active / Completed / Failed), Pause all / Resume all, Clear completed (history only — files on disk stay), Copy link, and a configurable simultaneous-download limit (queued extras wait; pausing frees a slot). Dangerous types stay `.unconfirmed` until Keep/Discard; Open never works before Keep.
 - **After restart or OS sleep:** unfinished jobs are marked Interrupted. Retry starts a fresh download of the original URL (no claim of mid-file resume across restarts). On wake, Jiv tries Electron’s native `canResume()` only when the DownloadItem still exists and the server supports it; otherwise Interrupted + Retry.
 - **Keyboard / keypad:** Settings › Keyboard shortcuts is searchable and documents numpad zoom (`Ctrl`+numpad `+`/`−`/`0`), Ctrl+mouse wheel zoom, and mouse buttons 4/5 for Back/Forward. Remapping is not available yet.
 - **Mouse gestures (opt-in, off by default):** Settings › Mouse gestures. Right-button drag with a minimum distance; short clicks still open the normal context menu. Defaults: Left=Back, Right=Forward, Up=top, Down=bottom, Down→Right=close tab, Up→Down=reload. Blocked on visa portals, Google sign-in, captcha frames, checkout paths, `jiv://`, editable fields, text selection, and reduced-motion. Actions are allowlisted in main — never submit a form or confirm a trade.
-### Added
+#### Added
 - **Parallel downloads (opt-in, off by default):** uses Chromium’s built-in `ParallelDownloading` feature (`--enable-features=ParallelDownloading`, same as `chrome://flags/#enable-parallel-downloading`). Desktop Chromium 156 defaults this off; Jiv keeps that default. Needs a restart. Chromium sends a few HTTP Range requests only when it decides the response allows it (large enough, range-capable). Single-stream servers, DRM/protected streams and many tiny files stay one connection. Not a custom multipart engine: no UA spoofing, no cookie stripping, no connection-limit bypass. Sources: Chromium `download_features.cc` / `parallel_download_utils.cc` / `about_flags.cc` (tag 156.0.8078.80, Electron 45).
 - **Keep awake while downloading** (off by default): `powerSaveBlocker` `prevent-app-suspension` only while a file is actively transferring. Never overrides lid-close, hibernate, forced sleep or OS policy. AC by default; separate battery opt-in. Blocker released on pause/cancel/complete/error/quit/suspend.
 - **Keep downloading after closing the window** (off by default): tray icon with Show / Quit. Explicit Quit always exits. No auto-start with Windows. First enable shows an explanation.
 ### Honest limits
 - Nothing downloads while the PC is actually asleep, hibernating, or powered off. Lid-close may still sleep. Parallel mode does not invent speed on servers that refuse ranges. Speed depends on the network. Jiv does not disable renderer throttling for all tabs.
-### Deferred (same request thread, not in this PR)
-- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+- Settings: **Mouse gestures** has its own sidebar entry (`jiv://settings/#gestures`) and the shortcut list includes Alt+J.
 
 ### Tests
 - Unit coverage for download stats/queue/danger/reconcile, shortcut normalisation/conflicts, gesture recognition/allowlist/no-act zones, power-blocker AC/battery/suspend lifecycle, and Chromium feature-flag composition for ParallelDownloading.

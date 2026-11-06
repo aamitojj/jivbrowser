@@ -334,7 +334,7 @@ async function downloadsSection() {
       await safe(api('downloads:parallelRestartHint'));
     })),
     card(
-      toggleRow('Keep awake while downloading', 'Off by default. Uses Windows “prevent app suspension” only while a file is actively transferring, so the screen can turn off but the PC may stay awake. Lid-close, hibernate, forced sleep and OS policy still win. Nothing downloads while the laptop is actually asleep or powered off.', () => !!(B.downloadPower && B.downloadPower.keepAwakeWhileDownloading), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeWhileDownloading: v } }, 'Saved')),
+      toggleRow('Keep awake while downloading', 'Off by default. Asks the operating system to keep the computer from sleeping (no display wake lock) only while a file is actively transferring, so the screen can turn off but the PC may stay awake. Lid-close, hibernate, forced sleep and OS policy still win. Nothing downloads while the laptop is actually asleep or powered off.', () => !!(B.downloadPower && B.downloadPower.keepAwakeWhileDownloading), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeWhileDownloading: v } }, 'Saved')),
       toggleRow('Also keep awake on battery', 'Off by default. Only matters when “Keep awake while downloading” is on. Uses more battery; leave off unless you need it.', () => !!(B.downloadPower && B.downloadPower.keepAwakeOnBattery), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeOnBattery: v } }, 'Saved')),
       toggleRow('Keep downloading after closing the window', 'Off by default. Closing the window hides Jiv in the notification area (tray) so downloads can finish. Use Quit in the tray menu or ⋮ → Exit to leave fully. Jiv does not start itself with Windows.', () => !!(B.downloadPower && B.downloadPower.continueInTray), async (v) => {
         await save({ downloadPower: { ...(B.downloadPower || {}), continueInTray: v } }, 'Saved');
@@ -372,7 +372,7 @@ async function adblockSection() {
 }
 
 // ---------------- Keyboard shortcuts ----------------
-const KEYS = [['New tab', 'Ctrl+T'], ['New Incognito window', 'Ctrl+Shift+N'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Close tab', 'Ctrl+W / Ctrl+F4'], ['Next / previous tab', 'Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp'], ['Go to tab 1–8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9'],
+const KEYS = [['Show / hide Jiv panel', 'Alt+J'], ['New tab', 'Ctrl+T'], ['New Incognito window', 'Ctrl+Shift+N'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Close tab', 'Ctrl+W / Ctrl+F4'], ['Next / previous tab', 'Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp'], ['Go to tab 1–8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9'],
   ['Search tabs', 'Ctrl+Shift+A'], ['Focus address bar', 'Ctrl+L / Alt+D / F6'], ['Search with default engine', 'Ctrl+K / Ctrl+E'], ['Back / forward', 'Alt+Left / Alt+Right · mouse buttons 4 / 5'], ['Home page', 'Alt+Home'], ['Reload / hard reload', 'F5, Ctrl+R / Ctrl+Shift+R, Shift+F5'],
   ['Find in page / next / previous', 'Ctrl+F / F3, Ctrl+G / Shift+F3, Ctrl+Shift+G'], ['Zoom in / out / reset', 'Ctrl+= / Ctrl+- / Ctrl+0 · also Ctrl and numpad + / − / 0 · Ctrl+mouse wheel'], ['Full screen', 'F11'], ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['Open file', 'Ctrl+O'],
   ['View source', 'Ctrl+U'], ['Developer tools', 'F12 / Ctrl+Shift+I / Ctrl+Shift+J'], ['Bookmark this tab / all tabs', 'Ctrl+D / Ctrl+Shift+D'], ['Show bookmarks bar', 'Ctrl+Shift+B'], ['Bookmark manager', 'Ctrl+Shift+O'], ['History', 'Ctrl+H'], ['Downloads', 'Ctrl+J'],

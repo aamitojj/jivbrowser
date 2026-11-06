@@ -19,6 +19,7 @@ const CATALOG = [
   ['Go to tab 1–8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9', ['tab']],
   ['Search tabs', 'Ctrl+Shift+A', ['tab', 'search']],
   ['Focus address bar', 'Ctrl+L / Alt+D / F6', ['omnibox', 'url']],
+  ['Show / hide Jiv panel', 'Alt+J', ['jiv', 'chat', 'panel', 'bot', 'sidebar']],
   ['Search with default engine', 'Ctrl+K / Ctrl+E', ['search']],
   ['Back / forward', 'Alt+Left / Alt+Right · mouse buttons 4 / 5', ['navigate', 'mouse']],
   ['Home page', 'Alt+Home', ['home']],

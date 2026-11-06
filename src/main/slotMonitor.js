@@ -62,6 +62,7 @@ function createSlotMonitor(ctx) {
     st.nextReloadAt = Date.now() + delay; pub();
     timers.push(setTimeout(() => {
       if (!st.running) return;
+      if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: AI is off or the page shows a verification check. Jiv does not reload it.', 'paused');
       const c2 = cfg();
       if (slots.inQuietHours(c2)) { log('Quiet hours: skipped a reload.'); return scheduleReload(c2); }
       const s = ctx.store.getSettings(); const b = slots.budget(s.slotsBudget);
@@ -76,6 +77,7 @@ function createSlotMonitor(ctx) {
 
   async function check(why) {
     if (!st.running || st.busy) return;
+    if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: AI is off or the page shows a verification check.', 'paused');
     if (!st.wc || st.wc.isDestroyed()) return stop('The watched tab was closed.');
     if (st.wc.isLoading()) return;
     st.busy = true;

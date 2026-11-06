@@ -26,10 +26,10 @@ function createCapture(ctx) {
   }
   function summary() { return { name: record.name, pages: record.pages.map((p) => ({ title: p.headings[0] || p.title, url: p.url, fields: p.fields.length, filled: p.fields.filter((f) => f.value && f.value !== 'false').length, capturedAt: p.capturedAt })), armed, imported: imported ? { name: imported.name, pages: imported.pages.length } : null }; }
   function newRecord(name) { record = capture.newRecord(name); saveRecord(); return summary(); }
-  function arm(on) { armed = !!on; return summary(); }
+  function arm(on) { armed = !!on; if (!armed) { clearTimeout(autoTimer); autoTimer = null; } return summary(); }
   function onChanged(wc) {
     if (!armed) return; const t = ctx.activeTab(); if (!t || t.view.webContents !== wc) return;
-    clearTimeout(autoTimer); autoTimer = setTimeout(() => capturePage().then((r) => ctx.send('capture:auto', r.record)).catch(() => {}), 400);
+    clearTimeout(autoTimer); autoTimer = setTimeout(() => armed && capturePage().then((r) => ctx.send('capture:auto', r.record)).catch(() => {}), 400);
   }
   async function afterFill() { if (armed) { try { const r = await capturePage(); ctx.send('capture:auto', r.record); } catch { /* ignore */ } } }
 

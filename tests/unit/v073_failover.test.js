@@ -217,7 +217,7 @@ test('Gemini: 2026 auth-key change explained in plain words; keys cleaned and re
 test('wiring: every main-process AI call goes through the backup list; new channels are allow-listed; trading safety untouched', () => {
   const main = read('src/main/main.js'); const pre = read('src/preload/ui-preload.js');
   const direct = main.split('\n').filter((l) => /providers\.chat\(/.test(l));
-  for (const l of direct) assert.match(l, /chatImpl: \(p, key, msgs, opts\) => providers\.chat|Reply with the single word: OK/, l.trim().slice(0, 100)); // only the router itself and the one-AI Test
+  for (const l of direct) assert.match(l, /chatImpl: \(p, key, msgs, opts\) => (\{ aiMode\.assert\('AI request'\);.*)?providers\.chat|Reply with the single word: OK/, l.trim().slice(0, 100)); // only the router itself and the one-AI Test
   for (const ch of ['aiBackup:status', 'aiBackup:save', 'aiBackup:toggle', 'aiBackup:move', 'aiBackup:testAll']) { assert.ok(pre.includes(`'${ch}'`), ch); assert.ok(main.includes(`handle('${ch}'`), ch); }
   assert.ok(pre.slice(pre.indexOf('const EVENTS')).includes("'ai:switched'"));
   assert.match(read('src/preload/trading-preload.js'), /'trd:aiSwitch'/);
