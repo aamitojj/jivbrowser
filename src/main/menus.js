@@ -66,7 +66,7 @@ function appShortcuts(A) {
       { label: 'Jiv Trade (Zerodha)', accelerator: 'CmdOrCtrl+Shift+Y', click: () => A.jiv('trading') },
       { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => A.openPage('settings') },
     ] },
-    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }] },
+    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }, { label: 'Keyboard shortcuts', click: () => A.openPage('settings', '#shortcuts') }, { label: 'Mouse gestures', click: () => A.openPage('settings', '#gestures') }] },
   ]);
 }
 
@@ -102,7 +102,7 @@ function appMenu(A, st) {
       { label: 'My profile', click: () => A.jiv('profile') }, { label: 'Documents checklist', click: () => A.jiv('checklist') }, { label: 'US & Canada visas', click: () => A.jiv('usca') },
       { label: 'Capture & analyse page', click: () => A.jiv('capture') }, { label: 'Slot finder', click: () => A.jiv('slots') }, { label: 'AI providers & Jiv settings', click: () => A.jiv('settings') },
     ] },
-    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }, { label: 'Keyboard shortcuts', click: () => A.openPage('settings', '#shortcuts') }] },
+    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }, { label: 'Keyboard shortcuts', click: () => A.openPage('settings', '#shortcuts') }, { label: 'Mouse gestures', click: () => A.openPage('settings', '#gestures') }] },
     { label: 'Settings', click: () => A.openPage('settings') },
     { label: 'Exit', click: A.quit },
   ]);

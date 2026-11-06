@@ -799,3 +799,102 @@ window.addEventListener('focusin', async (e) => {
 window.addEventListener('focusout', () => setTimeout(() => { if (ddFor && document.activeElement !== ddFor) hideDropdown(); }, 150), true);
 window.addEventListener('scroll', () => { if (ddFor) hideDropdown(); }, true);
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hideDropdown(); }, true);
+
+// ---------- Optional mouse gestures + mouse buttons 4/5 (Back / Forward) ----------
+// Isolated world only; actions go through an allowlisted main-process handler.
+// Off by default; never runs on challenge frames (early return above), jiv://, visa,
+// Google sign-in, checkout paths, editable fields, or while text is selected.
+(() => {
+  if (IS_CHALLENGE_FRAME) return;
+  if (IS_JIV) return;
+  if (window !== window.top) return;
+
+  let G;
+  try { G = require('../shared/gestures'); } catch { return; }
+
+  let cfg = G.defaults();
+  let allowed = false;
+  let menuLatchUntil = 0;
+
+  const refresh = async () => {
+    try {
+      const c = await ipcRenderer.invoke('gesture:config');
+      if (c && typeof c === 'object') { cfg = c; allowed = !!c.allowed; }
+    } catch { allowed = false; }
+  };
+  refresh();
+  ipcRenderer.on('jiv:gestures', (_e, c) => { if (c && typeof c === 'object') { cfg = c; allowed = !!c.allowed; } });
+
+  const preferReduced = () => {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch { return false; }
+  };
+
+  // Mouse buttons 4 / 5 (Back / Forward) — independent of the gesture toggle
+  window.addEventListener('mouseup', (e) => {
+    if (!e.isTrusted) return;
+    if (e.button !== 3 && e.button !== 4) return;
+    if (G.isEditableTarget(e.target)) return;
+    e.preventDefault();
+    ipcRenderer.invoke('gesture:action', e.button === 3 ? 'back' : 'forward').catch(() => {});
+  }, true);
+
+  let tracking = null;
+  let tipEl = null;
+  const showTip = (label) => {
+    if (!label) { if (tipEl) { tipEl.remove(); tipEl = null; } return; }
+    if (preferReduced()) return;
+    if (!tipEl) {
+      tipEl = document.createElement('div');
+      tipEl.setAttribute('data-jiv-gesture', '1');
+      Object.assign(tipEl.style, {
+        position: 'fixed', zIndex: '2147483646', left: '50%', top: '18%', transform: 'translate(-50%, -50%)',
+        background: 'rgba(32,33,36,.92)', color: '#fff', padding: '10px 16px', borderRadius: '8px',
+        font: '600 14px/1.3 system-ui,Segoe UI,sans-serif', pointerEvents: 'none',
+        boxShadow: '0 4px 16px rgba(0,0,0,.25)',
+      });
+      document.documentElement.appendChild(tipEl);
+    }
+    tipEl.textContent = label;
+  };
+
+  window.addEventListener('pointerdown', (e) => {
+    if (!e.isTrusted || e.button !== 2) return;
+    if (!allowed || !cfg.enabled) return;
+    if (G.isEditableTarget(e.target)) return;
+    if (G.hasTextSelection()) return;
+    tracking = { points: [{ x: e.clientX, y: e.clientY }] };
+  }, true);
+
+  window.addEventListener('pointermove', (e) => {
+    if (!tracking || !e.isTrusted) return;
+    tracking.points.push({ x: e.clientX, y: e.clientY });
+    if (tracking.points.length > 64) tracking.points = tracking.points.slice(-48);
+    const hit = G.recognize(tracking.points, { thresholdPx: cfg.thresholdPx });
+    if (hit) showTip(hit.label);
+  }, true);
+
+  const endTrack = async (e) => {
+    if (!tracking) return;
+    const pts = tracking.points;
+    tracking = null;
+    const hit = G.recognize(pts, { thresholdPx: cfg.thresholdPx });
+    showTip(null);
+    if (!hit) return;
+    menuLatchUntil = Date.now() + 600;
+    if (e) { try { e.preventDefault(); e.stopPropagation(); } catch { /* ignore */ } }
+    try {
+      const r = await ipcRenderer.invoke('gesture:action', hit.action);
+      if (r && (r.local || r.ok) && (hit.action === 'scrollTop' || hit.action === 'scrollBottom')) {
+        const top = hit.action === 'scrollTop' ? 0 : Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+        window.scrollTo({ top, behavior: preferReduced() ? 'auto' : 'smooth' });
+      }
+    } catch { /* ignore */ }
+  };
+
+  window.addEventListener('pointerup', (e) => { if (e.button === 2) endTrack(e); }, true);
+  window.addEventListener('pointercancel', () => { tracking = null; showTip(null); }, true);
+  window.addEventListener('contextmenu', (e) => {
+    if (!e.isTrusted) return;
+    if (Date.now() < menuLatchUntil) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+})();

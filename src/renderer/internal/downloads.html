@@ -4,7 +4,18 @@
 <body>
 <header class="top"><h1><img class="logo" src="logo.png" alt="">Downloads</h1>
   <div class="search"><span aria-hidden="true">&#128269;</span><input id="q" type="search" placeholder="Search downloads" aria-label="Search downloads"></div>
-  <button id="clear">Clear all</button></header>
+  <div class="dl-toolbar" role="toolbar" aria-label="Download actions">
+    <button type="button" id="pauseAll" title="Pause every download that is in progress">Pause all</button>
+    <button type="button" id="resumeAll" title="Resume paused downloads (queued ones start when a slot is free)">Resume all</button>
+    <button type="button" id="clear" title="Remove finished entries from this list. Files on disk are kept.">Clear completed</button>
+  </div>
+</header>
+<nav class="dl-filters" aria-label="Filter downloads">
+  <button type="button" class="chip on" data-filter="all">All</button>
+  <button type="button" class="chip" data-filter="active">Active</button>
+  <button type="button" class="chip" data-filter="completed">Completed</button>
+  <button type="button" class="chip" data-filter="failed">Failed</button>
+</nav>
 <main class="wide" id="list"></main>
 <script src="common.js"></script><script src="downloads.js"></script>
 </body></html>

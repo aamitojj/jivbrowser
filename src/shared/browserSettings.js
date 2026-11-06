@@ -28,7 +28,9 @@ function defaults() {
     passwords: { offer: true, autofill: true },
     addressAutofill: false,
     spellcheck: true, spellLangs: ['en-US'],
-    downloads: { dir: '', ask: false },
+    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false },
+    mouseGestures: { enabled: false, thresholdPx: 40 },
+    downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
   };
 }
@@ -62,7 +64,38 @@ function merge(cur, partial = {}) {
     addressAutofill: bool(p.addressAutofill, bool(c.addressAutofill, false)),
     spellcheck: bool(p.spellcheck, bool(c.spellcheck, true)),
     spellLangs: Array.isArray(p.spellLangs || c.spellLangs) ? (p.spellLangs || c.spellLangs).map(String).filter((x) => /^[a-z]{2,3}(-[A-Z]{2})?$/.test(x)).slice(0, 8) : ['en-US'],
-    downloads: { dir: String((p.downloads && 'dir' in p.downloads ? p.downloads.dir : c.downloads && c.downloads.dir) || '').slice(0, 1000), ask: bool(p.downloads && p.downloads.ask, bool(c.downloads && c.downloads.ask, false)) },
+    downloads: {
+      dir: String((p.downloads && 'dir' in p.downloads ? p.downloads.dir : c.downloads && c.downloads.dir) || '').slice(0, 1000),
+      ask: bool(p.downloads && p.downloads.ask, bool(c.downloads && c.downloads.ask, false)),
+      maxConcurrent: (() => {
+        const raw = (p.downloads && 'maxConcurrent' in p.downloads) ? p.downloads.maxConcurrent : (c.downloads && c.downloads.maxConcurrent);
+        const n = Number(raw); return Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 3;
+      })(),
+      parallelAccelerated: bool(
+        p.downloads && 'parallelAccelerated' in p.downloads ? p.downloads.parallelAccelerated : undefined,
+        bool(c.downloads && c.downloads.parallelAccelerated, false)
+      ),
+    },
+    mouseGestures: (() => {
+      const base = { enabled: false, thresholdPx: 40 };
+      const cur = (c.mouseGestures && typeof c.mouseGestures === 'object') ? c.mouseGestures : {};
+      const partial = (p.mouseGestures && typeof p.mouseGestures === 'object') ? p.mouseGestures : {};
+      const enabled = bool(partial.enabled, bool(cur.enabled, base.enabled));
+      const thrRaw = 'thresholdPx' in partial ? partial.thresholdPx : cur.thresholdPx;
+      const thr = Number(thrRaw); const thresholdPx = Number.isFinite(thr) ? Math.max(16, Math.min(120, Math.round(thr))) : base.thresholdPx;
+      return { enabled, thresholdPx };
+    })(),
+    downloadPower: (() => {
+      const base = { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false };
+      const cur = (c.downloadPower && typeof c.downloadPower === 'object') ? c.downloadPower : {};
+      const partial = (p.downloadPower && typeof p.downloadPower === 'object') ? p.downloadPower : {};
+      const bool = (v, d) => (typeof v === 'boolean' ? v : d);
+      return {
+        keepAwakeWhileDownloading: bool(partial.keepAwakeWhileDownloading, bool(cur.keepAwakeWhileDownloading, base.keepAwakeWhileDownloading)),
+        keepAwakeOnBattery: bool(partial.keepAwakeOnBattery, bool(cur.keepAwakeOnBattery, base.keepAwakeOnBattery)),
+        continueInTray: bool(partial.continueInTray, bool(cur.continueInTray, base.continueInTray)),
+      };
+    })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
