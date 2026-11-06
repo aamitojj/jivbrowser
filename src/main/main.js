@@ -60,6 +60,10 @@ const { createPwImport } = require('./pwImport');
 const { createGoogleAccount } = require('./googleAccount');
 const gacctLib = require('../shared/googleAccount');
 const botBlock = require('../shared/botBlock');
+const aiModeLib = require('../shared/aiMode');
+const challengeGuard = require('../shared/challengeGuard');
+const dockLayout = require('../renderer/dockLayout');
+let aiMode = null; const challenges = challengeGuard.createTracker();
 const visaSites = require('../shared/visaSites');
 const openBrowser = require('./openBrowser');
 const { createPopup } = require('./popup');
@@ -305,6 +309,7 @@ function createTab(url, opts = {}) {
       setImmediate(() => { if (!wc.isDestroyed()) wc.loadURL(`jiv://warning/?type=danger&url=${encodeURIComponent(d.url)}`).catch(() => {}); });
     }
   });
+  wc.on('did-frame-finish-load', (_e, isMain) => { if (!isMain) refreshChallengeSoon(t); });
   wc.on('did-navigate', (_e, u, code) => {
     const typed = t.typedNav === u || t.typedNav === u.replace(/\/$/, '');
     t.typedNav = null;
@@ -334,8 +339,9 @@ function createTab(url, opts = {}) {
     try { wc.send('jiv:gestures', gestureConfigFor(wc)); } catch { /* ignore */ }
     if (google && gacctLib.hostOf(wc.getURL()) === 'accounts.google.com') google.inspectTab(t).catch(() => {});
     if (policy && !policy.calibrated() && /^https?:/.test(wc.getURL())) wc.executeJavaScriptInIsolatedWorld(1010, [{ code: 'navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues(["fullVersionList"]).then((v) => ({ brands: v.brands, fullVersionList: v.fullVersionList, languages: [...navigator.languages] })) : null' }]).then((v) => policy.calibrate(v)).catch(() => {});
-    onDs160Load(id, wc).catch(() => {});
+    if (aiMode.isAssisted()) onDs160Load(id, wc).catch(() => {});
     checkBotBlock(t);
+    refreshChallenge(t);
     // US visa portals (state.gov, usvisascheduling.com, ais.usvisa-info.com, ustraveldocs.com): nothing runs automatically
     if (id === activeTabId) { lastPage = null; send('page:loaded', { tabId: id, url: wc.getURL(), title: wc.getTitle(), domain: safety.domainVerdict(wc.getURL(), kb.data), guide: kb.guessGuide({ url: wc.getURL(), title: wc.getTitle() }), noAutoScan: visaSites.isProtectedVisaHost(wc.getURL()) }); }
   });
@@ -370,7 +376,7 @@ function closeTab(id, { noRestore = false } = {}) {
   const all = ordered(); const idx = all.indexOf(t);
   if (snap && data && !noRestore) data.pushClosed({ ...snap, index0: idx });
   if (findState.tabId === id) stopFind();
-  win.contentView.removeChildView(t.view); t.view.webContents.close(); tabs.delete(id);
+  win.contentView.removeChildView(t.view); t.view.webContents.close(); tabs.delete(id); challenges.forget(id);
   if (activeTabId === id) {
     // Chrome: go to the opener if it's adjacent, else the tab to the right, else the left one
     const rest = ordered(); const opener = t.openerId && tabs.get(t.openerId);
@@ -812,7 +818,7 @@ function router() {
   if (!aiRouter) {
     aiRouter = createFailover({
       getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id),
-      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => providers.chat(p, key, msgs, smokeFetch(opts)),
+      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return providers.chat(p, key, msgs, smokeFetch(opts)); },
       loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
       onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
     });
@@ -823,7 +829,7 @@ function router() {
 function smokeFetch(opts) { return SMOKE && global.__aiFetchFake ? { ...(opts || {}), fetch: global.__aiFetchFake } : opts; }
 if (SMOKE) global.__aibSmokeAi = { chat: (...a) => aiChat(...a), router: () => router() };
 /** Same signature as providers.chat (the key argument is ignored: each AI gets only its own key). */
-function aiChat(prov, _key, messages, opts) { return router().chat(prov, messages, opts); }
+function aiChat(prov, _key, messages, opts) { return aiMode.run('AI request', (signal) => router().chat(prov, messages, { ...(opts || {}), signal }), opts && opts.signal); }
 const aiProviders = Object.freeze({ ...providers, chat: aiChat, current: () => router().current(), backupStatus: () => router().status() });
 /** Direct test of ONE AI (no failover). A pass clears its cooldown / "Key problem" mark; a failure records it. */
 async function testProvider(p) {
@@ -840,8 +846,13 @@ function activeProvider() {
 }
 
 // ---------------- agent operations ----------------
+function assertPageAi(t, what) {
+  aiMode.assert(what);
+  if (t && challenges.paused(t.id)) throw Object.assign(new Error('This page is showing a human-verification check. Complete it yourself; Jiv will not read or act on this tab until it is gone.'), { code: 'CHALLENGE_PAUSE' });
+}
 async function scan() {
   const t = activeTab(); if (!t) throw new Error('No tab');
+  assertPageAi(t, 'page reading');
   if (internal.isJiv(t.view.webContents.getURL())) throw new Error('This is a Jiv Browser page (settings, history, …). The Jiv Agent does not read or act on browser pages.');
   if (gacctLib.isNoActHost(t.view.webContents.getURL())) throw new Error('This is Google\'s sign-in page. The Jiv Agent never reads or acts on it; sign in yourself.');
   const page = await bridge.extractPage(t.view.webContents);
@@ -857,6 +868,7 @@ async function scan() {
 }
 
 async function plan({ instruction, mode } = {}) {
+  assertPageAi(activeTab(), 'form planning');
   const page = lastPage || await scan();
   const prov = mode === 'quick' ? null : activeProvider();
   const s = store.getSettings();
@@ -902,6 +914,7 @@ async function plan({ instruction, mode } = {}) {
 
 async function fill(items) {
   const t = activeTab(); if (!t) throw new Error('No tab');
+  assertPageAi(t, 'form filling'); const tok = aiMode.token();
   const page = lastPage || await scan();
   // re-validate in main: the UI may have edited values
   const { ok, rejected } = safety.validatePlan(items, page.fields);
@@ -911,6 +924,7 @@ async function fill(items) {
     if (f && f.widget === 'datepicker') o.iso = widgets.parseDate(i.value, dateFormatFor(f)) || undefined; // lets the page pick it in the calendar
     return o;
   });
+  if (!aiMode.current(tok) || challenges.paused(t.id)) throw new aiModeLib.AiModeOffError('form filling');
   const results = await bridge.fillPage(t.view.webContents, withState);
   if (store.getSettings().useTemplates !== false) {
     const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
@@ -922,6 +936,7 @@ async function fill(items) {
 
 async function click(bid, userConfirmed) {
   const t = activeTab(); if (!t) throw new Error('No tab');
+  assertPageAi(t, 'clicking');
   const page = lastPage || await scan();
   const b = page.buttons.find((x) => x.bid === bid);
   if (!b) return { ok: false, error: 'Button not found. Scan the page again.' };
@@ -1137,6 +1152,37 @@ function checkBotBlock(t) {
   if (r.kind === 'challenge') t.botTimer = setTimeout(show, SMOKE ? Number(process.env.AIB_BOTBLOCK_WAIT_MS || 1500) : 8000); else show();
 }
 
+// ---------------- Normal mode: stop every AI automation (main process) ----------------
+function onAiOff() {
+  try { if (agentHost) agentHost.stop(); } catch { /* ignore */ }
+  try { if (slotMon && slotMon.status().running) slotMon.stop('Stopped: Jiv switched to Normal mode.'); } catch { /* ignore */ }
+  try { if (cap) cap.arm(false); } catch { /* ignore */ }
+  clearInterval(ds160.timer); ds160.timer = null;
+  lastPage = null; lastPlanKeys = new Map();
+  for (const t of tabs.values()) { try { if (!t.view.webContents.isDestroyed()) bridge.clearHighlights(t.view.webContents).catch(() => {}); } catch { /* ignore */ } }
+  // Jiv Trade: AI calls now fail with "AI is off"; broker orders, GTTs, risk limits and the executor are NOT touched.
+}
+
+// ---------------- human-verification pause (never bypass) ----------------
+function refreshChallengeSoon(t) { clearTimeout(t.chTimer); t.chTimer = setTimeout(() => refreshChallenge(t), 300); }
+function refreshChallenge(t, { explicit = false } = {}) {
+  const wc = t && t.view && t.view.webContents; if (!wc || wc.isDestroyed()) return;
+  const url = wc.getURL(); if (!/^https?:/.test(url)) { if (challenges.paused(t.id)) { challenges.forget(t.id); send('infobar:close', { tabId: t.id, kind: 'challenge' }); } return; }
+  let frameUrls = [];
+  try { frameUrls = wc.mainFrame.framesInSubtree.slice(0, challengeGuard.MAX_FRAMES).filter((f) => f !== wc.mainFrame).map((f) => f.url); } catch { frameUrls = []; }
+  const resp = policy && policy.mainResponse(wc.id);
+  const interstitial = botBlock.detect({ status: resp && resp.url === url ? resp.status : 0, headers: resp && resp.url === url ? resp.headers : {}, title: wc.getTitle() });
+  const ev = challengeGuard.evaluate({ frameUrls, interstitial });
+  const tr = challenges.update(t.id, ev);
+  if (tr === 'started') {
+    try { if (slotMon && slotMon.status().running && slotMon.status().tabId === t.id) slotMon.stop('Paused for a human-verification check on the page. Complete it yourself, then start the watcher again.'); } catch { /* ignore */ }
+    try { if (agentHost && agentHost.running() && t.id === activeTabId) { agentHost.pause(); send('notice', { level: 'info', text: 'Jiv Agent paused: this page is showing a human-verification check. Complete it yourself.' }); } } catch { /* ignore */ }
+    if (aiMode && aiMode.isAssisted()) send('infobar', { tabId: t.id, kind: 'challenge', title: 'Verification check', text: challengeGuard.GUIDANCE, url });
+  } else if (tr === 'cleared') {
+    send('infobar:close', { tabId: t.id, kind: 'challenge' });
+  } else if (explicit && ev.active) { send('notice', { level: 'info', text: 'The verification check is still on the page, so Jiv stays paused on this tab.' }); if (aiMode && aiMode.isAssisted()) send('infobar', { tabId: t.id, kind: 'challenge', title: 'Verification check', text: challengeGuard.GUIDANCE, url }); }
+}
+
 // ---------------- DS-160 helper: Application ID + timeout reminders ----------------
 /** explicit = the user asked (scan / Fill form / agent). On CEAC itself the page is only read when the user asks. */
 async function onDs160Load(tabId, wc, { explicit = false } = {}) {
@@ -1165,15 +1211,26 @@ function ds160Warn(text) {
 }
 
 // ---------------- IPC ----------------
-function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); if (lock && !ch.startsWith('lock:')) lock.touch(); return fn(...args); }); }
+function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); if (lock && !ch.startsWith('lock:')) lock.touch(); if (aiMode && aiModeLib.requiresAssisted(ch, args)) throw new aiModeLib.AiModeOffError(); return fn(...args); }); }
 
 function registerIpc() {
-  ipcMain.on('layout:viewport', (e, r) => { if (e.sender !== win.webContents) return; viewport = r; layout(); });
+  ipcMain.on('layout:viewport', (e, r) => { if (!win || e.sender !== win.webContents || !r || typeof r !== 'object') return; viewport = dockLayout.toBounds(r, win.webContents.getZoomFactor()); layout(); });
+  handle('aimode:get', () => aiMode.get());
+  handle('aimode:set', async (o) => {
+    const mode = o && o.mode;
+    if (mode === 'assisted' && !aiMode.get().consentAt) {
+      // first time: a native dialog owned by the main process is the consent, not a renderer flag
+      const r = SMOKE ? { response: 1 } : await dialog.showMessageBox(win, { type: 'question', buttons: ['Stay in Normal', 'Turn on AI-assisted'], defaultId: 0, cancelId: 0, title: 'Turn on AI-assisted mode?', message: 'Turn on AI-assisted mode?', detail: 'Jiv will be able to answer when you ask, read the current page when you ask it to, fill forms from your profile and run the slot watcher you start. Questions and page text go to the AI you connected (cloud AIs get your personal details only if you allowed that). Nothing runs on every page by itself. Passwords, card numbers and one-time codes are never sent. You can switch back to Normal at any time from the toolbar.' });
+      if (r.response !== 1) return aiMode.get();
+    }
+    return aiMode.set(mode === 'assisted' ? 'assisted' : 'normal', { consent: mode === 'assisted' });
+  });
+  handle('challenge:recheck', () => { const t = activeTab(); if (t) refreshChallenge(t, { explicit: true }); return { paused: !!(t && challenges.paused(t.id)) }; });
   handle('overlay:set', (v) => { overlay = !!v; layout(); });
   // mascot (its own view: only accepts messages from the mascot webContents)
   ipcMain.on('mascot:drag', (e, d) => { if (!mascot || e.sender !== mascot.webContents) return; mascotPos = { right: mascotPos.right - (Number(d.dx) || 0), bottom: mascotPos.bottom - (Number(d.dy) || 0) }; placeMascot(); });
   ipcMain.on('mascot:dragEnd', (e) => { if (!mascot || e.sender !== mascot.webContents) return; const s = store.getSettings(); s.mascotPos = mascotPos; store.saveSettings(s); });
-  ipcMain.on('mascot:click', (e) => { if (!mascot || e.sender !== mascot.webContents) return; send('agent:open', mascotState); win.webContents.focus(); });
+  ipcMain.on('mascot:click', (e) => { if (!mascot || e.sender !== mascot.webContents) return; send('dock:toggle', { from: 'mascot' }); win.webContents.focus(); });
   handle('mascot:set', ({ enabled }) => { const s = store.getSettings(); s.mascot = { enabled: !!enabled }; store.saveSettings(s); if (enabled) createMascot(); else if (mascot) { win.contentView.removeChildView(mascot); mascot.webContents.close(); mascot = null; } return true; });
   handle('mascot:reset', () => { mascotPos = { right: 22, bottom: 22 }; const s = store.getSettings(); s.mascotPos = mascotPos; store.saveSettings(s); placeMascot(); return true; });
   // US & Canada
@@ -1261,6 +1318,12 @@ function registerIpc() {
     if (kind === 'permission') { const fn = pendingPerm.get(id); pendingPerm.delete(id); if (fn) fn(['allow', 'block'].includes(answer) ? answer : 'dismiss'); return true; }
     if (kind === 'popup') { const t = tabs.get(tabId); if (!t) return false; const origin = BrowserData.originOf(t.view.webContents.getURL()); if (answer === 'always' && origin && !INCOGNITO) data.setPerm(origin, 'popups', 'allow'); if (answer === 'open' || answer === 'always') for (const u of t.blockedPopups || []) createTab(u, { afterId: t.id, openerId: t.id }); t.blockedPopups = []; return true; }
     if (kind === 'password') return passwords.respond({ id, action: answer });
+    if (kind === 'challenge') {
+      const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
+      if (answer === 'recheck') { refreshChallenge(t, { explicit: true }); return true; }
+      if (answer === 'external') { openBrowser.openInChromeOrEdge(wc.getURL(), { shell }).catch(() => {}); return true; }
+      return true;
+    }
     if (kind === 'botblock') {
       const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
       const url = wc.getURL();
@@ -1311,7 +1374,7 @@ function registerIpc() {
   handle('settings:save', (partial) => {
     const s = store.getSettings();
     if ('animatedTaskbarIcon' in partial) { s.animatedTaskbarIcon = !!partial.animatedTaskbarIcon; if (taskbarAnim) taskbarAnim.apply(s.animatedTaskbarIcon); }
-    const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'useTemplates', 'dockCollapsed', 'continueAfterNext'];
+    const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'useTemplates', 'dockCollapsed', 'continueAfterNext', 'dockLayout', 'dockSideW'];
     for (const k of allowed) if (k in partial) s[k] = partial[k];
     if ('ocrLangs' in partial) { s.ocrLangs = normLangs(partial.ocrLangs); files.configure({ langs: s.ocrLangs }); }
     if (partial.update && typeof partial.update === 'object') {
@@ -1545,7 +1608,7 @@ async function startup() {
   setInterval(() => checkAlerts(true), 3600 * 1000);
   if (s.update.checkOnLaunch && updater.feedOptions()) setTimeout(() => updater.check({ silent: true }).catch(() => {}), 8000);
   if (s.startupDetect) detectLocalAI().then((d) => send('detect:done', d)).catch(() => {});
-  runStartupResearch(false).catch((e) => send('notice', { level: 'warn', text: `Update check failed: ${e.message}` }));
+  if (aiMode.isAssisted()) runStartupResearch(false).catch((e) => send('notice', { level: 'warn', text: `Update check failed: ${e.message}` }));
 }
 
 /** Chrome "On startup": new tab page, continue where you left off, or specific pages; plus URLs passed on the command line. */
@@ -1617,6 +1680,11 @@ app.whenReady().then(async () => {
   if (!process.env.AIB_USERDATA) migrated = migrateLegacy(app.getPath('userData'), path.join(app.getPath('appData'), 'Visa AI Browser'));
   store = INCOGNITO ? new IncognitoStore(app.getPath('userData'), safeStorage) : new Store(app.getPath('userData'), safeStorage);
   data = new BrowserData(store, { ephemeral: INCOGNITO });
+  if (!SMOKE && !INCOGNITO) { const s0 = store.getSettings(); if (!s0.aiMode) { s0.autoScanOnNavigate = false; s0.aiMode = aiModeLib.migrate(null); store.saveSettings(s0); } } // upgrade: start in Normal, no automatic page scans
+  aiMode = aiModeLib.createAiMode({ load: () => (SMOKE ? { mode: 'assisted', consentAt: '2026-01-01T00:00:00.000Z' } : store.getSettings().aiMode), save: (m) => { if (SMOKE) return; const s = store.getSettings(); s.aiMode = m; store.saveSettings(s); } });
+  aiMode.onNormal(() => onAiOff());
+  mascotState.aiMode = aiMode.get().mode;
+  aiMode.onChange((m) => { send('aimode:changed', m); setMascot({ aiMode: m.mode }); if (trading && trading.aiModeChanged) { try { trading.aiModeChanged(m); } catch { /* ignore */ } } });
   A = makeActions();
   if (!INCOGNITO) { try { for (const d of fs.readdirSync(os.tmpdir())) if (/^jiv-incognito-/.test(d)) { const p = path.join(os.tmpdir(), d); if (Date.now() - fs.statSync(p).mtimeMs > 12 * 3600e3) fs.rmSync(p, { recursive: true, force: true }); } } catch { /* ignore */ } }
   updater = new Updater({ getSettings: () => store.getSettings(), send, win: () => win });
@@ -1626,13 +1694,13 @@ app.whenReady().then(async () => {
   files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
   lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });
   lock.startTimer();
-  slotMon = createSlotMonitor({ store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
+  slotMon = createSlotMonitor({ isPaused: (tabId) => challenges.paused(tabId) || !(aiMode && aiMode.isAssisted()), store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers: aiProviders, SMOKE, send });
   trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: aiProviders, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
-  agentHost = createAgentHost({ trading, store, kb, providers: aiProviders, files, send, activeTab, createTab, scan, plan, fill, click, capture: cap, slots: slotMon, checklistGet,
+  agentHost = createAgentHost({ trading, store, kb, providers: aiProviders, files, send, activeTab, createTab: (u) => { aiMode.assert('opening a tab for the agent'); return createTab(u); }, scan, plan, fill, click, allowed: () => aiMode.isAssisted() && !challenges.paused((activeTab() || {}).id), capture: cap, slots: slotMon, checklistGet,
     addReminder: (o) => { const r = reminders.newReminder(o); const all = store.getReminders(); all.push(r); store.saveReminders(all); checkAlerts(false); return r; },
     activeProvider, SMOKE, searchUrls: (q) => searchLib.agentSearchUrls(bset().search, q), onState: (st) => setMascot({ state: st.state, note: st.note }), autoApprove: SMOKE ? (kind, p) => (global.__smokeApprove ? global.__smokeApprove(kind, p) : true) : null });
   registerIpc();
@@ -1657,4 +1725,4 @@ app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());
 });
 // page-preload reports trusted user edits (debounced) → auto-record when capture is armed
-ipcMain.on('aib:changed', (e) => { const wc = e.sender; if (cap && isTabWc(wc) && !internal.isJiv(wc.getURL()) && !gacctLib.isNoActHost(wc.getURL())) cap.onChanged(wc); });
+ipcMain.on('aib:changed', (e) => { const wc = e.sender; const t = tabOfWc(wc); if (cap && t && aiMode && aiMode.isAssisted() && !challenges.paused(t.id) && !internal.isJiv(wc.getURL()) && !gacctLib.isNoActHost(wc.getURL())) cap.onChanged(wc); });

@@ -33,6 +33,8 @@
       <button id="star" class="omni-btn" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab">&#9734;</button>
     </div>
     <button id="btn-dl" class="icon" title="Downloads (Ctrl+J)" aria-label="Downloads" hidden>&#10515;<span id="dl-ring"></span></button>
+    <button id="btn-mode" class="pill mode-normal" aria-pressed="false" title="Normal browsing: Jiv AI is off. Click to turn on AI-assisted mode." aria-label="AI mode: Normal. Click to turn on AI-assisted mode.">&#9711; Normal</button>
+    <button id="btn-bot" class="icon" aria-expanded="false" aria-controls="dock" title="Show Jiv panel (Alt+J)" aria-label="Show Jiv panel">&#129302;</button>
     <button id="btn-fill" class="pill primary" title="Scan this page and propose values">&#10024; Fill form</button>
     <button id="btn-agent" class="pill" title="Jiv Agent: let Jiv do the steps (you approve sensitive actions)">&#129302; Agent</button>
     <button id="btn-trade" class="pill" title="Open Jiv Trade (Zerodha) – Ctrl+Shift+Y" aria-label="Jiv Trade">&#128200; Trade</button>
@@ -77,6 +79,7 @@
     <button id="find-x" class="icon" title="Close (Esc)" aria-label="Close find bar">&#10005;</button>
   </div>
 </header>
+<div id="work">
 <main id="viewport">
   <div id="blank">
     <div class="ntp-brand"><div id="ntp-logo"></div><div class="logo"><span>J</span>iv</div></div>
@@ -96,7 +99,8 @@
   </div>
 </main>
 <div id="resizer" title="Drag to resize"></div>
-<section id="dock">
+<section id="dock" role="complementary" aria-label="Jiv chat and agent">
+  <div id="ai-off" hidden><b>AI is off (Normal mode).</b> Jiv is working as an ordinary browser: nothing is read, scanned, filled or sent to an AI. Your chat history and keys are kept. <button id="ai-off-enable" class="primary sm">Turn on AI-assisted…</button></div>
   <div id="dock-head">
     <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">&#129302; Agent</button></div>
     <span id="ai-status" class="pill-s" role="button" tabindex="0" title="Connect or switch AI">AI: none</span>
@@ -104,6 +108,7 @@
     <select id="provider-select" title="Active AI"></select>
     <span id="page-info"></span>
     <span class="spacer"></span>
+    <button id="btn-dockpos" class="icon sm" title="Move panel to the bottom" aria-label="Move panel to the bottom">&#8615;</button>
     <button id="btn-collapse" class="icon sm" title="Collapse / expand chat" aria-label="Collapse chat">&#9662;</button>
   </div>
   <div id="lockbar" hidden></div>
@@ -138,8 +143,10 @@
   </div>
   <div id="dropzone" hidden><div>Drop files to analyse them<br><small>PDF · DOCX · images · TXT · CSV · JSON · YAML</small></div></div>
 </section>
+</div>
 
 <div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="icon" aria-label="Close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<script src="dockLayout.js"></script>
 <script src="logo/logo3d.js"></script>
 <script src="trading/chatcards.js"></script>
 <script src="app.js"></script>

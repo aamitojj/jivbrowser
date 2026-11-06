@@ -354,3 +354,8 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - Using the slot monitor's auto-refresh may still breach the scheduling site's Terms of Use. That's your decision; passive mode is the safer choice.
 - Auto-lock uses a PIN only. Windows Hello isn't implemented.
 - The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.
+
+## Normal / AI-assisted mode and the Jiv panel
+- **◯ Normal / ✨ AI on** (toolbar): Normal is the default — Jiv is an ordinary browser and no AI request, page scan, form fill, auto capture or slot watcher runs (enforced in the main process). AI-assisted needs a one-time consent and only acts when you ask. Jiv Trade orders/risk settings are never changed by the switch.
+- **Jiv panel**: 🤖 toolbar button, the mascot, or **Alt+J** shows/hides the chat on the right; `⇩`/`⇨` switches to the classic bottom dock.
+- **Verification checks** (Cloudflare/hCaptcha/reCAPTCHA): Jiv pauses its AI on that tab and lets you complete the check yourself. It never solves or bypasses checks, and some sites may still refuse Jiv.

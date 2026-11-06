@@ -1,3 +1,20 @@
+## Unreleased (stacked on the downloads PR) — side bot panel, Normal / AI-assisted mode, verification pause
+### Added
+- **Normal / AI-assisted switch** (toolbar pill `◯ Normal` / `✨ AI on`). Enforced in the main process at the IPC wrapper, the AI router (every failover hop re-checks) and the page-operation functions — not just hidden UI. **Normal** (default on fresh installs and after upgrading): no outbound AI request, no page reading/scan/plan/fill/click by Jiv, no auto capture, no slot watcher, no DS-160 helper probe, no startup research. Switching to Normal stops the agent, aborts in-flight AI requests (best effort — a provider may already have received a request; Jiv cannot erase it), drops late replies, stops the slot watcher, disarms auto capture and clears highlights. Keys, profile, chat history, logins, cookies, passwords, downloads, gestures stay as they are. **AI-assisted** needs a one-time consent dialog shown by the main process; it lets you *ask* — nothing runs on every page by itself (the "Tell me when a page with a form loads" auto-scan now defaults off and is reset to off on upgrade).
+- **Jiv Trade and the mode:** Trade's AI ideas/news summaries go through the same router, so in Normal they report "AI is off". Broker orders, GTTs, the executor, kill switch and risk limits are **not** touched by switching modes, and a mode switch or gesture never confirms anything.
+- **Side bot panel:** the bottom chat bar is now the same chat in a right-hand panel. Toggle with the 🤖 toolbar button, the floating Jiv mascot, or **Alt+J**; hiding it gives the page the full width and returns focus. `⇩`/`⇨` in the panel header switches between side and the old bottom dock (saved). The panel width is draggable (300–560 px) and the page always keeps ≥ 480 px — narrower windows fall back to the bottom dock automatically. Hidden in fullscreen; respects reduced motion. In Normal mode the panel shows "AI is off" with a **Turn on AI-assisted…** button.
+- **Verification pause:** when a tab shows a Cloudflare Turnstile, hCaptcha or reCAPTCHA checkbox (matched by their documented frame hosts/paths; invisible reCAPTCHA v3 / `size=invisible` is ignored) or a provider "Just a moment…" interstitial, Jiv pauses its agent, auto capture and slot watcher for that tab and shows "complete the check yourself". It resumes only when a fresh check finds the widget gone (navigation / frame load / **I've finished the check**). Jiv never solves, skips, reloads or reads the check.
+### Fixed (review of the downloads PR)
+- Keep on a held `.unconfirmed` file no longer overwrites a file that appeared at the same name meanwhile.
+- Removing a held dangerous download from the list now discards its `.unconfirmed` file instead of orphaning it.
+- Retry only re-downloads `http(s)` URLs (not `file:`/`blob:`).
+- After OS resume, a resumable download respects the simultaneous-download limit (queued instead of exceeding it).
+- Auto capture's pending timer is cancelled when capture is disarmed.
+- Keep-awake text is platform-neutral.
+### Not changed / limitations
+- No new networking change for Cloudflare: the v0.7.5 consistent-identity fix was re-audited and kept. Sites can still refuse Jiv; Jiv does not work around blocks.
+- Not tested against live AI providers or real CAPTCHAs in this change (unit tests + code review only).
+
 ## Unreleased — download manager, shortcuts, gestures, background downloads, parallel downloads
 ### Improved
 - **Download manager** (`jiv://downloads`, Ctrl+J, toolbar bubble): progress with transferred/total bytes, speed and time remaining (honest “Size unknown” / “Stalled”), search, status filters (All / Active / Completed / Failed), Pause all / Resume all, Clear completed (history only — files on disk stay), Copy link, and a configurable simultaneous-download limit (queued extras wait; pausing frees a slot). Dangerous types stay `.unconfirmed` until Keep/Discard; Open never works before Keep.

@@ -10,7 +10,8 @@ const COLORS = { idle: '#0c9aa6', thinking: '#a142f4', working: '#f29900', 'need
 const TIPS = { idle: 'Jiv is ready – click to give me a task', thinking: 'Jiv is thinking…', working: 'Jiv is working…', 'needs-you': 'Jiv needs you', done: 'Done!', paused: 'Paused', stopped: 'Stopped', error: 'Something went wrong' };
 
 function render(s) {
-  const st = COLORS[s.state] ? s.state : 'idle';
+  const off = s.aiMode === 'normal';
+  const st = off ? 'stopped' : (COLORS[s.state] ? s.state : 'idle');
   wrap.className = st;
   bulb.setAttribute('fill', COLORS[st]);
   badge.textContent = '';
@@ -21,10 +22,11 @@ function render(s) {
   else if (st === 'paused') badge.textContent = 'II';
   mouth.setAttribute('d', st === 'done' ? 'M30 43 Q38 51 46 43' : st === 'needs-you' ? 'M33 46 Q38 42 43 46' : st === 'thinking' ? 'M34 45 L42 45' : 'M32 44 Q38 48 44 44');
   if (s.locked) { shieldPath.setAttribute('fill', '#5f6368'); shieldIcon.setAttribute('d', 'M8 12 h8 v7 h-8 z M9.5 12 v-2.5 a2.5 2.5 0 0 1 5 0 V12'); } else { shieldPath.setAttribute('fill', '#1e8e3e'); shieldIcon.setAttribute('d', 'M7.5 13 L10.8 16.2 L16.8 9.6'); }
-  wrap.title = `${TIPS[st]}${s.note ? ' – ' + String(s.note).slice(0, 120) : ''}\nGuard on: never submits, pays or types passwords${s.locked ? '\nProfile locked' : ''}${s.slots ? '\nSlot watcher running' : ''}\n(drag to move)`;
+  wrap.setAttribute('aria-label', off ? 'Jiv panel (AI is off)' : 'Jiv panel');
+  wrap.title = off ? 'AI is off (Normal mode) – click to open or hide the Jiv panel\n(drag to move)' : `${TIPS[st]}${s.note ? ' – ' + String(s.note).slice(0, 120) : ''}\nGuard on: never submits, pays or types passwords${s.locked ? '\nProfile locked' : ''}${s.slots ? '\nSlot watcher running' : ''}\n(drag to move)`;
 }
 window.jiv.onState(render);
-render({ state: 'idle' });
+render({ state: 'idle', aiMode: 'normal' });
 
 let start = null; let last = null; let moved = false;
 wrap.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; wrap.setPointerCapture(e.pointerId); start = last = { x: e.screenX, y: e.screenY }; moved = false; });

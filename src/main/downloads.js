@@ -179,7 +179,11 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     },
     keep(id) {
       const r = rec(id); if (!r || r.state !== 'dangerous') return false;
-      try { fs.renameSync(r.path + '.unconfirmed', r.path); } catch (e) { return { error: e.message }; }
+      // never overwrite a file that appeared at the final name while this one waited for Keep/Discard
+      let dest = r.path;
+      if (fs.existsSync(dest)) { dest = uniquePath(path.dirname(r.path), path.basename(r.path)); }
+      try { fs.renameSync(r.path + '.unconfirmed', dest); } catch (e) { return { error: e.message }; }
+      r.path = dest; r.filename = path.basename(dest);
       r.state = 'completed'; r.kept = true; save(r); return true;
     },
     discard(id) {
@@ -201,6 +205,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     },
     remove(id) {
       if (live.has(id)) return false;
+      const d = rec(id); if (d && d.state === 'dangerous') act.discard(id); // do not leave an orphaned .unconfirmed file behind
       data.removeDownload(id); onChange(null); return true;
     },
     clear() {
@@ -236,7 +241,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     retry(id, wc) {
       const r = rec(id);
       if (!r || !r.url || !wc || (wc.isDestroyed && wc.isDestroyed())) return false;
-      if (!/^https?:/i.test(r.url) && !/^blob:/i.test(r.url) && !/^file:/i.test(r.url)) return false;
+      if (!/^https?:/i.test(r.url)) return false; // blob: URLs die with their page; file: retries are not needed
       try { wc.downloadURL(r.url); return true; } catch { return false; }
     },
     active: () => activeRunningCount(),
@@ -259,6 +264,9 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
         if (state === 'interrupted' || r.state === 'interrupted') {
           let ok = false;
           try { ok = !!(L.item.canResume && L.item.canResume()); } catch { ok = false; }
+          if (ok && !L.userPaused && activeRunningCount() >= maxConcurrent()) {
+            L.queued = true; r.state = 'queued'; r.paused = true; r.queued = true; delete r.suspendedAt; save(r); continue;
+          }
           if (ok && !L.userPaused) {
             try {
               L.queued = false;

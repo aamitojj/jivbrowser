@@ -68,7 +68,7 @@ class Store {
     return {
       providers: [], activeProviderId: null, shareProfileWithCloud: false,
       startupResearch: { asked: false, enabled: false, lastRun: null, guides: [] },
-      startupDetect: true, autoScanOnNavigate: true, animatedTaskbarIcon: false, homepage: 'about:blank', useTemplates: true, dockCollapsed: false,
+      startupDetect: true, autoScanOnNavigate: false, animatedTaskbarIcon: false, homepage: 'about:blank', useTemplates: true, dockCollapsed: false,
       ...this.readJson('settings.json', {}),
       update: { provider: 'none', owner: '', repo: '', url: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false, ...(this.readJson('settings.json', {}).update || {}) },
     };

@@ -33,34 +33,104 @@ function addMsg(role, text, opts = {}) {
   const m = el('div', { class: `msg ${role}${opts.warn ? ' warn' : ''}` }, richText(text));
   if (opts.actions && opts.actions.length) m.append(el('div', { class: 'actions' }, opts.actions));
   $('#messages').append(m); $('#messages').scrollTop = 1e9;
-  if (role !== 'system' && $('#dock').classList.contains('collapsed') && opts.expand !== false) setCollapsed(false);
+  if (role !== 'system' && $('#dock').classList.contains('collapsed') && opts.expand !== false) setCollapsed(false, { focus: false });
   return m;
 }
 const sys = (t, warn) => addMsg('system', t, { warn, expand: false });
 function typing() { const m = el('div', { class: 'msg assistant typing' }, el('span'), el('span'), el('span')); $('#messages').append(m); $('#messages').scrollTop = 1e9; return m; }
 
 // ---------- layout ----------
+// The chat lives in ONE panel (#dock): a right-hand side panel (default) or the classic bottom dock. The page is a
+// native view placed at #viewport's rectangle, so the panel never covers it; the main process scales by UI zoom.
+const DOCK = { pref: 'side', open: true, sideW: 380, fs: false, lastFocus: null };
 function reportViewport() {
   const r = $('#viewport').getBoundingClientRect();
   aib.viewport({ x: r.left, y: r.top, width: r.width, height: r.height });
 }
-new ResizeObserver(reportViewport).observe($('#viewport'));
-window.addEventListener('resize', reportViewport);
-$('#dock').addEventListener('transitionend', reportViewport);
-function setCollapsed(v) {
-  $('#dock').classList.toggle('collapsed', v);
-  $('#btn-collapse').title = v ? 'Expand chat' : 'Collapse chat';
+function applyDock() {
+  const L = window.JivDockLayout.compute({ pref: DOCK.pref, open: DOCK.open, fullscreen: DOCK.fs, winW: window.innerWidth, winH: window.innerHeight, sideW: DOCK.sideW, bottomH: $('#dock').offsetHeight, chromeH: $('#top').offsetHeight });
+  const side = L.layout === 'side';
+  document.body.classList.toggle('dock-side', side);
+  document.body.classList.toggle('dock-closed', !DOCK.open);
+  $('#dock').classList.toggle('collapsed', !DOCK.open);
+  if (side && L.sideW) document.body.style.setProperty('--side-w', L.sideW + 'px');
+  if (!side) $('#dock').style.width = '';
+  $('#btn-collapse').title = DOCK.open ? 'Hide Jiv panel (Alt+J)' : 'Show Jiv panel (Alt+J)';
+  $('#btn-bot').setAttribute('aria-expanded', String(DOCK.open));
+  $('#btn-bot').title = DOCK.open ? 'Hide Jiv panel (Alt+J)' : 'Show Jiv panel (Alt+J)';
+  $('#btn-bot').setAttribute('aria-label', DOCK.open ? 'Hide Jiv panel' : 'Show Jiv panel');
+  const pos = $('#btn-dockpos'); pos.textContent = DOCK.pref === 'side' ? '⇩' : '⇨';
+  pos.title = DOCK.pref === 'side' ? 'Move panel to the bottom' : 'Move panel to the right side'; pos.setAttribute('aria-label', pos.title);
+  $('#dock').dataset.layout = L.layout; $('#dock').dataset.reason = L.reason || '';
   setTimeout(reportViewport, 0); setTimeout(reportViewport, 300);
-  aib.invoke('settings:save', { dockCollapsed: v }).catch(() => {});
+}
+new ResizeObserver(reportViewport).observe($('#viewport'));
+window.addEventListener('resize', () => { applyDock(); reportViewport(); });
+$('#dock').addEventListener('transitionend', reportViewport);
+function setCollapsed(v, { save = true, focus = true } = {}) {
+  const was = DOCK.open; DOCK.open = !v;
+  if (DOCK.open && !was) DOCK.lastFocus = document.activeElement;
+  applyDock();
+  if (focus) {
+    if (DOCK.open && !was) setTimeout(() => { const i = $('#composer').hidden ? $('#ag-goal') : $('#input'); if (i) i.focus(); }, 30);
+    else if (!DOCK.open && was) { const f = DOCK.lastFocus; DOCK.lastFocus = null; if (f && document.contains(f) && f !== document.body) f.focus(); else $('#btn-bot').focus(); }
+  }
+  if (save) aib.invoke('settings:save', { dockCollapsed: !!v }).catch(() => {});
+}
+function toggleDock() { setCollapsed(DOCK.open); }
+function setDockPref(pref) { DOCK.pref = pref === 'bottom' ? 'bottom' : 'side'; applyDock(); aib.invoke('settings:save', { dockLayout: DOCK.pref }).catch(() => {}); }
+function initDock(s) {
+  DOCK.pref = s && s.dockLayout === 'bottom' ? 'bottom' : 'side';
+  DOCK.sideW = (s && Number(s.dockSideW)) || 380;
+  DOCK.open = !(s && s.dockCollapsed);
+  applyDock();
 }
 (() => {
-  const dock = $('#dock'); let startY = 0; let startH = 0;
-  const mv = (e) => { dock.style.transition = 'none'; dock.style.height = Math.max(140, Math.min(window.innerHeight - 180, startH + (startY - e.clientY))) + 'px'; reportViewport(); };
-  $('#resizer').addEventListener('mousedown', (e) => { if (dock.classList.contains('collapsed')) setCollapsed(false); startY = e.clientY; startH = dock.offsetHeight; document.addEventListener('mousemove', mv); document.addEventListener('mouseup', () => { dock.style.transition = ''; document.removeEventListener('mousemove', mv); }, { once: true }); });
-  $('#btn-collapse').onclick = () => setCollapsed(!dock.classList.contains('collapsed'));
-  $('#input').addEventListener('focus', () => { if (dock.classList.contains('collapsed') && $('#messages').children.length) setCollapsed(false); });
+  const dock = $('#dock'); let start = 0; let startS = 0;
+  const mv = (e) => {
+    dock.style.transition = 'none';
+    if (document.body.classList.contains('dock-side')) { DOCK.sideW = startS + (start - e.clientX); applyDock(); } else dock.style.height = Math.max(140, Math.min(window.innerHeight - 180, startS + (start - e.clientY))) + 'px';
+    reportViewport();
+  };
+  $('#resizer').addEventListener('mousedown', (e) => {
+    if (!DOCK.open) setCollapsed(false);
+    const side = document.body.classList.contains('dock-side');
+    start = side ? e.clientX : e.clientY; startS = side ? dock.offsetWidth : dock.offsetHeight;
+    document.addEventListener('mousemove', mv);
+    document.addEventListener('mouseup', () => { dock.style.transition = ''; document.removeEventListener('mousemove', mv); if (side) aib.invoke('settings:save', { dockSideW: Math.round(dock.offsetWidth) }).catch(() => {}); }, { once: true });
+  });
+  $('#btn-collapse').onclick = () => toggleDock();
+  $('#btn-bot').onclick = () => toggleDock();
+  $('#btn-dockpos').onclick = () => setDockPref(DOCK.pref === 'side' ? 'bottom' : 'side');
+  aib.on('dock:toggle', () => toggleDock());
+  window.addEventListener('keydown', (e) => { if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); toggleDock(); } });
+  aib.on('fullscreen', (p) => { DOCK.fsState = { ...(DOCK.fsState || {}), ...(p || {}) }; DOCK.fs = !!(DOCK.fsState.html || DOCK.fsState.window); applyDock(); });
+  $('#input').addEventListener('focus', () => { if (!DOCK.open && $('#messages').children.length) setCollapsed(false, { focus: false }); });
   $('#input').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px'; });
 })();
+
+// ---------- Normal / AI-assisted mode (enforced in the main process; this is only the switch and the explanation) ----------
+const MODE = { mode: 'normal' };
+function renderMode(m) {
+  MODE.mode = m && m.mode === 'assisted' ? 'assisted' : 'normal';
+  const on = MODE.mode === 'assisted'; const b = $('#btn-mode');
+  b.className = 'pill ' + (on ? 'mode-assisted' : 'mode-normal');
+  b.textContent = on ? '✨ AI on' : '◯ Normal';
+  b.setAttribute('aria-pressed', String(on));
+  b.title = on ? 'AI-assisted: Jiv answers when you ask. Click to switch to Normal (stops the agent, scans and the slot watcher).' : 'Normal browsing: Jiv AI is off. Click to turn on AI-assisted mode.';
+  b.setAttribute('aria-label', on ? 'AI mode: AI-assisted. Click to switch to Normal.' : 'AI mode: Normal. Click to turn on AI-assisted mode.');
+  document.body.classList.toggle('ai-normal', !on);
+  $('#ai-off').hidden = on;
+  for (const id of ['#btn-fill']) { const x = $(id); if (x) { x.disabled = !on; x.title = on ? x.dataset.t || x.title : 'AI is off (Normal mode)'; } }
+}
+async function setMode(mode) {
+  try { renderMode(await aib.invoke('aimode:set', { mode })); } catch (e) { sys(cleanErr(e), true); }
+}
+$('#btn-fill').dataset.t = $('#btn-fill').title; $('#btn-agent').dataset.t = $('#btn-agent').title;
+$('#btn-mode').onclick = () => setMode(MODE.mode === 'assisted' ? 'normal' : 'assisted');
+$('#ai-off-enable').onclick = () => setMode('assisted');
+aib.on('aimode:changed', (m) => { const was = MODE.mode; renderMode(m); if (was !== MODE.mode) sys(MODE.mode === 'assisted' ? 'AI-assisted mode is on. Jiv answers when you ask; nothing runs on every page by itself.' : 'Normal mode: Jiv AI is off. The agent, form scanning, auto capture and the slot watcher were stopped. Jiv Trade orders and risk settings were not changed.'); });
+aib.invoke('aimode:get').then(renderMode).catch(() => renderMode({ mode: 'normal' }));
 
 // ---------- tabs ----------
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } }
@@ -972,7 +1042,7 @@ aib.on('startup', (s) => {
   state.presets = await aib.invoke('providers:presets');
   await refreshProviders();
   loadSchema().catch(() => {});
-  if (state.settings.dockCollapsed) $('#dock').classList.add('collapsed');
+  initDock(state.settings);
   renderQuick();
   renderTabs(await aib.invoke('tabs:list'));
   state.update = await aib.invoke('update:status');
