@@ -34,8 +34,7 @@
 - **Keep downloading after closing the window** (off by default): tray icon with Show / Quit. Explicit Quit always exits. No auto-start with Windows. First enable shows an explanation.
 ### Honest limits
 - Nothing downloads while the PC is actually asleep, hibernating, or powered off. Lid-close may still sleep. Parallel mode does not invent speed on servers that refuse ranges. Speed depends on the network. Jiv does not disable renderer throttling for all tabs.
-### Deferred (same request thread, not in this PR)
-- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+- Settings: **Mouse gestures** has its own sidebar entry (`jiv://settings/#gestures`) and the shortcut list includes Alt+J.
 
 ### Tests
 - Unit coverage for download stats/queue/danger/reconcile, shortcut normalisation/conflicts, gesture recognition/allowlist/no-act zones, power-blocker AC/battery/suspend lifecycle, and Chromium feature-flag composition for ParallelDownloading.
