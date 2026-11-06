@@ -11,7 +11,10 @@ function createPopup({ win, send, onAction }) {
   let view = null; let kind = null; let ready = null; let shownAt = 0;
   function ensure() {
     if (view) return view;
-    view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'popup-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    // focusOnNavigation:false — a WebContentsView grabs keyboard focus when its first navigation commits (electron#42339,
+    // #42578; option added in electron#49425, Electron 40+). The popover is created on the first omnibox keystroke, so
+    // without this the next keystrokes went to the popover until focus came back.
+    view = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'popup-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false } });
     view.setBackgroundColor('#00000000');
     view.setVisible(false);
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

@@ -12,6 +12,7 @@
 - Auto capture's pending timer is cancelled when capture is disarmed.
 - **Clear completed** now removes only completed rows (it used to remove cancelled/failed/interrupted too, losing Retry history).
 - **Address bar:** the first click now selects the whole address (Chrome behaviour), so typing replaces leftover text instead of appending to it (the "hhttps://…" symptom). Omnibox suggestions hand keyboard focus straight back to the address bar if showing the popover moved it.
+- **Address bar focus (UI-unverified):** the suggestion popover and the mascot are created with `focusOnNavigation: false` (Electron 40+), because a WebContentsView takes keyboard focus when its first page load commits and the popover is created on the first keystroke (electron#42339, #42578, #49425). Ctrl+L, Ctrl+K and new tab now give the window's own webContents native focus before focusing the address bar, so typing no longer goes to the page. A click selects the whole address even when the page had keyboard focus.
 - Alt+J is now an app-menu shortcut, so it also works while the address bar or a page has focus. Normal-mode mascot is greyed; "AI is off" chat note is no longer shown as an error; quick-action chips wrap in the side panel.
 - Keep-awake text is platform-neutral.
 ### Not changed / limitations

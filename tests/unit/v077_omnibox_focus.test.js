@@ -90,3 +90,21 @@ test('polish: grey mascot in Normal, plain AI-off chat note, wrapping quick chip
   assert.match(read('src/renderer/app.js'), /\/\^AI is off \\\(Normal mode\\\)\/\.test\(m\)\) sys\(m\)/);
   assert.match(read('src/renderer/styles.css'), /body\.dock-side #quick \{ flex-wrap: wrap;/);
 });
+
+test('focus: overlay views never take focus on load; Ctrl+L / new tab focus the UI webContents natively first', () => {
+  const popup = read('src/main/popup.js'); const main = read('src/main/main.js');
+  assert.match(popup, /popup-preload\.js'\), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false/);
+  assert.match(main, /mascot-preload\.js'\), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false/);
+  assert.match(require('fs').readFileSync(require.resolve('electron/electron.d.ts'), 'utf8'), /focusOnNavigation\?: boolean/, 'installed Electron supports the option');
+  for (const a of ["focusOmnibox: () => { focusUi(); send('omnibox:focus'", "focusSearch: () => { focusUi(); send('omnibox:focus'", "newTab: () => { createTab('about:blank'); focusUi(); send('omnibox:focus'"]) assert.ok(main.includes(a), a);
+  assert.match(main, /function focusUi\(\) \{[^\n]*win\.webContents\.focus\(\)/);
+});
+
+test('omnibox: click after the page had keyboard focus (DOM focus still on the input) selects all', () => {
+  const L = {}; const doc = { activeElement: null, hasFocus: () => false };
+  const input = { value: 'https://old.example/', selectionStart: 5, selectionEnd: 5, addEventListener: (t, f) => { (L[t] = L[t] || []).push(f); }, select() { this.selectionStart = 0; this.selectionEnd = this.value.length; } };
+  OF.attach(input, doc); doc.activeElement = input; // DOM focus kept from before; the page view has native focus
+  let prevented = false; L.mousedown.forEach((f) => f({ clientX: 1, clientY: 1 })); doc.hasFocus = () => true;
+  L.mouseup.forEach((f) => f({ clientX: 1, clientY: 1, preventDefault: () => { prevented = true; } }));
+  assert.ok(prevented); assert.deepStrictEqual([input.selectionStart, input.selectionEnd], [0, input.value.length]);
+});

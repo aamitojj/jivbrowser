@@ -170,7 +170,7 @@ const MASCOT_W = 92; const MASCOT_H = 104;
 function mascotEnabled() { const m = store.getSettings().mascot; return !m || m.enabled !== false; }
 function createMascot() {
   if (mascot || !mascotEnabled()) return;
-  mascot = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'mascot-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  mascot = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'mascot-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false } }); // overlay: never take keyboard focus on load
   mascot.setBackgroundColor('#00000000');
   mascot.webContents.loadFile(path.join(__dirname, '..', 'renderer', 'mascot.html'));
   mascot.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -705,12 +705,13 @@ async function loadExtensions() {
 }
 
 /** Actions behind the native menus and keyboard shortcuts. */
+function focusUi() { try { if (win && !win.isDestroyed() && !win.webContents.isFocused()) win.webContents.focus(); } catch { /* ignore */ } }
 function makeActions() {
   const wcA = () => { const t = activeTab(); return t && t.view.webContents; };
   const go = (fn) => () => { const wc = wcA(); if (wc) fn(wc); };
   const step = (d) => { const all = ordered().filter((t) => { const g = t.groupId && groups.get(t.groupId); return !(g && g.collapsed) || t.id === activeTabId; }); if (!all.length) return; const i = all.findIndex((t) => t.id === activeTabId); activate(all[(i + d + all.length) % all.length].id); };
   const X = {
-    newTab: () => { createTab('about:blank'); send('omnibox:focus', {}); },
+    newTab: () => { createTab('about:blank'); focusUi(); send('omnibox:focus', {}); },
     toggleDock: () => send('dock:toggle', { from: 'shortcut' }),
     newWindow: () => X.newTab(),
     newIncognito: (url) => openIncognito(typeof url === 'string' ? url : null),
@@ -732,7 +733,9 @@ function makeActions() {
     back: go((wc) => { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); }),
     forward: go((wc) => { if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); }),
     home: () => { const u = bset().homeUrl; const t = activeTab() || createTab(); t.view.webContents.loadURL(u ? normalizeUrl(u) : 'about:blank').catch(() => {}); },
-    focusOmnibox: () => send('omnibox:focus', {}), focusSearch: () => send('omnibox:focus', { search: true }),
+    // DOM focus inside the UI is not keyboard focus: the window's own webContents must be focused natively first,
+    // otherwise Ctrl+L highlights the address bar while keys keep going to the focused page view.
+    focusOmnibox: () => { focusUi(); send('omnibox:focus', {}); }, focusSearch: () => { focusUi(); send('omnibox:focus', { search: true }); },
     nextTab: () => step(1), prevTab: () => step(-1),
     selectTab: (n) => { const t = ordered()[n]; if (t) activate(t.id); }, lastTab: () => { const all = ordered(); if (all.length) activate(all[all.length - 1].id); },
     tabSearch: () => send('tabsearch:open', {}),

@@ -11,7 +11,8 @@
 }(typeof self !== 'undefined' ? self : this, () => {
   function attach(input, doc) {
     let down = null;
-    input.addEventListener('mousedown', (e) => { down = doc.activeElement !== input ? { x: e.clientX || 0, y: e.clientY || 0 } : null; });
+    // DOM focus can stay on the input while another view (the page) has keyboard focus, so check hasFocus() too
+    input.addEventListener('mousedown', (e) => { down = (doc.activeElement !== input || (typeof doc.hasFocus === 'function' && !doc.hasFocus())) ? { x: e.clientX || 0, y: e.clientY || 0 } : null; });
     input.addEventListener('mouseup', (e) => {
       if (!down) return;
       const moved = Math.abs((e.clientX || 0) - down.x) + Math.abs((e.clientY || 0) - down.y);
