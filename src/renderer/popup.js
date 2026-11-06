@@ -21,7 +21,8 @@ function renderSuggest(d) {
 function dlRow(x) {
   const pct = x.total ? Math.round((x.received / x.total) * 100) : 0;
   let st = '';
-  if (x.state === 'progressing') st = `${size(x.received)}${x.total ? ' of ' + size(x.total) : ''}`;
+  if (x.state === 'queued') st = `Waiting in queue${x.total ? ', ' + size(x.total) : ''}`;
+  else if (x.state === 'progressing') st = `${size(x.received)}${x.total ? ' of ' + size(x.total) : ''}${x.speedLabel ? ' · ' + x.speedLabel : ''}${x.etaLabel ? ' · ' + x.etaLabel : ''}`;
   else if (x.state === 'paused') st = `Paused, ${size(x.received)}${x.total ? ' of ' + size(x.total) : ''}`;
   else if (x.state === 'completed') st = size(x.total || x.received) + ' • Done';
   else if (x.state === 'dangerous') st = x.danger;
@@ -30,6 +31,7 @@ function dlRow(x) {
   const btns = [];
   if (x.state === 'dangerous') btns.push(A('Keep', 'keep', 'danger'), A('Discard', 'discard', 'primary'));
   if (x.state === 'progressing') btns.push(A('Pause', 'pause'), A('Cancel', 'cancel'));
+  if (x.state === 'queued') btns.push(A('Cancel', 'cancel'));
   if (x.state === 'paused') btns.push(A('Resume', 'resume'), A('Cancel', 'cancel'));
   if (x.state === 'completed') btns.push(A('Open', 'open'), A('Show in folder', 'show'));
   if (x.state === 'interrupted' || x.state === 'cancelled') btns.push(A('Retry', 'retry'));

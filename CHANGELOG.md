@@ -1,3 +1,21 @@
+## Unreleased — download manager, shortcuts, gestures, background downloads, parallel downloads
+### Improved
+- **Download manager** (`jiv://downloads`, Ctrl+J, toolbar bubble): progress with transferred/total bytes, speed and time remaining (honest “Size unknown” / “Stalled”), search, status filters (All / Active / Completed / Failed), Pause all / Resume all, Clear completed (history only — files on disk stay), Copy link, and a configurable simultaneous-download limit (queued extras wait; pausing frees a slot). Dangerous types stay `.unconfirmed` until Keep/Discard; Open never works before Keep.
+- **After restart or OS sleep:** unfinished jobs are marked Interrupted. Retry starts a fresh download of the original URL (no claim of mid-file resume across restarts). On wake, Jiv tries Electron’s native `canResume()` only when the DownloadItem still exists and the server supports it; otherwise Interrupted + Retry.
+- **Keyboard / keypad:** Settings › Keyboard shortcuts is searchable and documents numpad zoom (`Ctrl`+numpad `+`/`−`/`0`), Ctrl+mouse wheel zoom, and mouse buttons 4/5 for Back/Forward. Remapping is not available yet.
+- **Mouse gestures (opt-in, off by default):** Settings › Mouse gestures. Right-button drag with a minimum distance; short clicks still open the normal context menu. Defaults: Left=Back, Right=Forward, Up=top, Down=bottom, Down→Right=close tab, Up→Down=reload. Blocked on visa portals, Google sign-in, captcha frames, checkout paths, `jiv://`, editable fields, text selection, and reduced-motion. Actions are allowlisted in main — never submit a form or confirm a trade.
+### Added
+- **Parallel downloads (opt-in, off by default):** uses Chromium’s built-in `ParallelDownloading` feature (`--enable-features=ParallelDownloading`, same as `chrome://flags/#enable-parallel-downloading`). Desktop Chromium 156 defaults this off; Jiv keeps that default. Needs a restart. Chromium sends a few HTTP Range requests only when it decides the response allows it (large enough, range-capable). Single-stream servers, DRM/protected streams and many tiny files stay one connection. Not a custom multipart engine: no UA spoofing, no cookie stripping, no connection-limit bypass. Sources: Chromium `download_features.cc` / `parallel_download_utils.cc` / `about_flags.cc` (tag 156.0.8078.80, Electron 45).
+- **Keep awake while downloading** (off by default): `powerSaveBlocker` `prevent-app-suspension` only while a file is actively transferring. Never overrides lid-close, hibernate, forced sleep or OS policy. AC by default; separate battery opt-in. Blocker released on pause/cancel/complete/error/quit/suspend.
+- **Keep downloading after closing the window** (off by default): tray icon with Show / Quit. Explicit Quit always exits. No auto-start with Windows. First enable shows an explanation.
+### Honest limits
+- Nothing downloads while the PC is actually asleep, hibernating, or powered off. Lid-close may still sleep. Parallel mode does not invent speed on servers that refuse ranges. Speed depends on the network. Jiv does not disable renderer throttling for all tabs.
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+
+### Tests
+- Unit coverage for download stats/queue/danger/reconcile, shortcut normalisation/conflicts, gesture recognition/allowlist/no-act zones, power-blocker AC/battery/suspend lifecycle, and Chromium feature-flag composition for ParallelDownloading.
+
 # Changelog
 
 ## 0.7.5 — 2026-10-27
@@ -15,6 +33,9 @@
 ### Added
 - **"This site thinks you might be a bot" banner.** It appears when a page is a bot-protection challenge or block (Cloudflare, Akamai, Imperva, AWS CloudFront, F5, DataDome, PerimeterX). It explains in plain words what to try: **Reload**, **Turn off ad blocker for this site** (shown only when the ad blocker is on; it is remembered per site and can be reset in site settings), turn off VPN/proxy and extensions, and **Open this page in Chrome/Edge**, which hands only the https URL to your installed Chrome or Edge. A Cloudflare check that clears by itself within a few seconds shows no banner.
 - Jiv does **not** solve captchas, click the "Verify you are human" box, or try to get around these checks. The slot watcher policy is unchanged: it is passive by default, never books, and stops on a captcha or "Access limitation".
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+
 ### Tests
 - 303 unit tests (13 new): human-verification hosts and Cloudflare challenge paths (no look-alikes), cookie exemptions for the Turnstile frame with third-party cookie blocking (trackers still blocked), the ad blocker never blocking or rewriting the challenge, plain language lists, the page script skipping challenge frames; reduced UA per platform and its consistency with Sec-CH-UA, header order, Accept-Language q-values, the visa-portal host list, bot-page detection (with no false positives on normal 200/404 pages from the same CDNs), the banner text, open-in-Chrome/Edge (https only), and the per-site ad-blocker setting.
 - Smoke, Turnstile loop regressions: a page on 127.0.0.1 with a cross-site iframe on localhost, a web worker and a service worker. The UA is identical in the page, iframe, worker, service worker and every request header, `userAgentData` brands are identical, and Accept-Language is the same. A `SameSite=None; Secure` cookie set by the cross-site iframe is stored persistently and sent again after reload (`v075_ua_consistency.png`).
@@ -51,6 +72,9 @@
 - CSV plaintext stays in the main process. The renderer only gets masked rows, keyed by an opaque, single-use import id with a 15-minute TTL. Nothing is logged, and nothing is sent to the AI or the network. Import is disabled in incognito.
 - The file path comes only from the system file dialog.
 - The Jiv Agent has no route to read passwords. Trading safety behaviour is unchanged.
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+
 ### Tests
 - 290 unit tests (20 new): parser and format detection, masked review, keep/replace, origin binding, cancel/TTL/incognito, overwrite-then-delete, no logging or network, guard no-act, client hints and Accept-CH, cookie-presence status, sign-out scope, and the netPolicy hints/cookie exception.
 - New xvfb smoke pass (`AIB_SMOKE_ONLY=pwimport`, also part of the full and trading passes): 23 checks, and screenshots `42-google-signin.png`, `43-password-import.png`, `44-password-import-review.png`.
@@ -138,6 +162,9 @@
 - Jiv Trade's `aiStatus` returns only the name, model and local/cloud flag.
 - Nothing changed in paper mode, live mode, order confirmation, the audit log or rate limits. The AI can still only propose trades.
 
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+
 ### Tests
 - 255 unit tests, up from 247. New ones cover the recommendation tiers, GPU parsing, the Ollama pull stream, key-page links, plain-language errors, the IPC allowlist and key encryption.
 - Smoke: the Connect AI card order, tiles and key links, local recommend + install, and the Jiv Trade AI pill. Screenshots 38–39.
@@ -167,6 +194,9 @@
 - The public IP is looked up from the main process.
 - Saving keys is recorded in the audit log, without the keys.
 - Nothing changed in paper mode, live mode, order confirmation or rate limits.
+
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
 
 ### Tests
 - 247 unit tests, up from 239:
@@ -215,6 +245,9 @@
 - Planner: a fill that arrives before `place()` returns (instant paper fills, fast Kite postbacks) is buffered and replayed, so it is no longer lost.
 - Planner: a rate-limited entry is re-armed, and a rate-limited SL/target is retried first on the next tick, never dropped.
 - Header: on screens < 1600 px, Rules and Tomorrow move into **More ▾** so every tab fits.
+
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
 
 ### Tests
 - `tests/unit/v07_goal.test.js` (25 tests) covers:
@@ -274,6 +307,9 @@ Trader "Pro" features, chosen from research across Zerodha, Upstox, Angel One, G
 - `riskGuard` has a `pre` hook, used by the Discipline Lock to block entries but never exits.
 - `paperBroker` and the executor support `modify` (trailing and SL→MARKET), with Kite modify in live mode.
 - The header folds Scanner, Journal and Tools into More on windows narrower than 1600 px, so Pro, More, EXIT ALL and the kill switch always stay visible.
+
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
 
 ### Tests
 - `tests/unit/v06_pro.test.js` and `v06_wiring.test.js` add 26 tests (214 total). They cover:
@@ -417,6 +453,9 @@ Jiv Browser is now a full everyday browser with the standard Chrome/Chromium fea
 - The downloads bubble could open cropped to its title when it auto-opened while hidden; it now re-measures on a timer as well as on the next frame.
 - Dark/Incognito chat dock text was low-contrast.
 
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
+
 ### Tests
 - Unit: 112 (20 new for search, bookmarks, history, incognito data, passwords, site permissions, import, settings and network helpers).
 - Smoke: a normal pass (164 steps; 35 new for v0.4) and a separate Incognito process pass (6 steps) on the same profile.
@@ -482,6 +521,9 @@ Jiv Browser is now a full everyday browser with the standard Chrome/Chromium fea
   - Windows exe and shortcut icons can't be animated, so those stay static. Pinned taskbar buttons may keep showing the shortcut's icon.
 - **New tab shows the new-tab page.** The about:blank tab view used to cover it with a white page; it's now hidden for empty tabs.
 - `dist/smoke/` has a short MP4 and GIF of the animated logo (`npm run logo:render`).
+
+### Deferred (same request thread, not in this PR)
+- **Merge bottom chat bar into the side Jiv bot** (user t89u): click-mascot side panel, resize WebContentsView bounds, collapse to free bottom space. Kept out of this PR so download/controls land safely under the one-push rule; follow-up branch planned.
 
 ### Tests
 - New unit tests: `tests/unit/v031_ocr.test.js`, `tests/unit/v031_widgets.test.js` and `tests/unit/v031_brand.test.js` (icon sizes, frames, reduced motion, default off).

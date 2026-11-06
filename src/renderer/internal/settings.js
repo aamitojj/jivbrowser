@@ -322,9 +322,25 @@ function languagesSection() {
 async function downloadsSection() {
   const info = await safe(api('browser:info')) || {};
   const loc = h('div', { class: 'sub mono', text: B.downloads.dir || info.downloadsDir || '' });
-  return section('downloads', 'Downloads', card(row('Location', null, loc, h('button', { text: 'Change', onclick: async () => { const r = await safe(api('downloads:pickDir')); if (r) { loc.textContent = r; B.downloads.dir = r; toast('Saved'); } } })),
-    toggleRow('Ask where to save each file before downloading', null, () => B.downloads.ask, (v) => save({ downloads: { ...B.downloads, ask: v } }, 'Saved'))),
-    h('div', { class: 'note', text: 'Executables, scripts and files from look-alike sites are held with a warning until you choose Keep.' }));
+  const conc = h('select', { 'aria-label': 'Maximum simultaneous downloads' },
+    ...[1, 2, 3, 4, 5, 6, 8, 10].map((n) => h('option', { value: String(n), selected: (B.downloads.maxConcurrent || 3) === n, text: String(n) })));
+  conc.addEventListener('change', () => save({ downloads: { ...B.downloads, maxConcurrent: Number(conc.value) || 3 } }, 'Saved'));
+  return section('downloads', 'Downloads', card(
+    row('Location', null, loc, h('button', { text: 'Change', onclick: async () => { const r = await safe(api('downloads:pickDir')); if (r) { loc.textContent = r; B.downloads.dir = r; toast('Saved'); } } })),
+    toggleRow('Ask where to save each file before downloading', null, () => B.downloads.ask, (v) => save({ downloads: { ...B.downloads, ask: v } }, 'Saved')),
+    row('Maximum simultaneous downloads', 'Extra downloads wait in a queue. Pausing one frees a slot for the next.', conc),
+    toggleRow('Parallel downloads (faster when the server allows it)', 'Off by default — Chromium’s own ParallelDownloading (same as chrome://flags/#enable-parallel-downloading). Splits large files into a few HTTP Range requests. Needs a restart to apply. Helps only when the server supports ranges; single-stream, DRM and many protected files stay one connection. Not a custom downloader: Jiv does not spoof the browser or bypass server limits.', () => !!(B.downloads && B.downloads.parallelAccelerated), async (v) => {
+      await save({ downloads: { ...B.downloads, parallelAccelerated: v } }, 'Saved — restart Jiv Browser to apply');
+      await safe(api('downloads:parallelRestartHint'));
+    })),
+    card(
+      toggleRow('Keep awake while downloading', 'Off by default. Uses Windows “prevent app suspension” only while a file is actively transferring, so the screen can turn off but the PC may stay awake. Lid-close, hibernate, forced sleep and OS policy still win. Nothing downloads while the laptop is actually asleep or powered off.', () => !!(B.downloadPower && B.downloadPower.keepAwakeWhileDownloading), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeWhileDownloading: v } }, 'Saved')),
+      toggleRow('Also keep awake on battery', 'Off by default. Only matters when “Keep awake while downloading” is on. Uses more battery; leave off unless you need it.', () => !!(B.downloadPower && B.downloadPower.keepAwakeOnBattery), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeOnBattery: v } }, 'Saved')),
+      toggleRow('Keep downloading after closing the window', 'Off by default. Closing the window hides Jiv in the notification area (tray) so downloads can finish. Use Quit in the tray menu or ⋮ → Exit to leave fully. Jiv does not start itself with Windows.', () => !!(B.downloadPower && B.downloadPower.continueInTray), async (v) => {
+        await save({ downloadPower: { ...(B.downloadPower || {}), continueInTray: v } }, 'Saved');
+        if (v) await safe(api('downloads:trayExplain'));
+      })),
+    h('div', { class: 'note', text: 'Executables, scripts and files from look-alike sites are held with a warning until you choose Keep. Clearing the list never deletes files on disk. After a restart, unfinished downloads show as Failed — use Retry (a fresh download; Jiv does not resume mid-file across restarts). Speed depends on your network. Native downloads already continue while Jiv is minimised or in the background.' }));
 }
 
 // ---------------- Extensions ----------------
@@ -356,12 +372,48 @@ async function adblockSection() {
 }
 
 // ---------------- Keyboard shortcuts ----------------
-const KEYS = [['New tab', 'Ctrl+T'], ['New Incognito window', 'Ctrl+Shift+N'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Close tab', 'Ctrl+W / Ctrl+F4'], ['Next / previous tab', 'Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp'], ['Go to tab 1-8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9'],
-  ['Search tabs', 'Ctrl+Shift+A'], ['Focus address bar', 'Ctrl+L / Alt+D / F6'], ['Search with default engine', 'Ctrl+K / Ctrl+E'], ['Back / forward', 'Alt+Left / Alt+Right'], ['Home page', 'Alt+Home'], ['Reload / hard reload', 'F5, Ctrl+R / Ctrl+Shift+R, Shift+F5'],
-  ['Find in page / next / previous', 'Ctrl+F / F3, Ctrl+G / Shift+F3, Ctrl+Shift+G'], ['Zoom in / out / reset', 'Ctrl+Plus / Ctrl+Minus / Ctrl+0'], ['Full screen', 'F11'], ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['Open file', 'Ctrl+O'],
+const KEYS = [['New tab', 'Ctrl+T'], ['New Incognito window', 'Ctrl+Shift+N'], ['Reopen closed tab', 'Ctrl+Shift+T'], ['Close tab', 'Ctrl+W / Ctrl+F4'], ['Next / previous tab', 'Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp'], ['Go to tab 1–8 / last tab', 'Ctrl+1 … Ctrl+8 / Ctrl+9'],
+  ['Search tabs', 'Ctrl+Shift+A'], ['Focus address bar', 'Ctrl+L / Alt+D / F6'], ['Search with default engine', 'Ctrl+K / Ctrl+E'], ['Back / forward', 'Alt+Left / Alt+Right · mouse buttons 4 / 5'], ['Home page', 'Alt+Home'], ['Reload / hard reload', 'F5, Ctrl+R / Ctrl+Shift+R, Shift+F5'],
+  ['Find in page / next / previous', 'Ctrl+F / F3, Ctrl+G / Shift+F3, Ctrl+Shift+G'], ['Zoom in / out / reset', 'Ctrl+= / Ctrl+- / Ctrl+0 · also Ctrl and numpad + / − / 0 · Ctrl+mouse wheel'], ['Full screen', 'F11'], ['Print', 'Ctrl+P'], ['Save page', 'Ctrl+S'], ['Open file', 'Ctrl+O'],
   ['View source', 'Ctrl+U'], ['Developer tools', 'F12 / Ctrl+Shift+I / Ctrl+Shift+J'], ['Bookmark this tab / all tabs', 'Ctrl+D / Ctrl+Shift+D'], ['Show bookmarks bar', 'Ctrl+Shift+B'], ['Bookmark manager', 'Ctrl+Shift+O'], ['History', 'Ctrl+H'], ['Downloads', 'Ctrl+J'],
-  ['Clear browsing data', 'Ctrl+Shift+Delete'], ['Settings', 'Ctrl+,'], ['New window', 'Ctrl+N (opens a new tab - Jiv Browser uses one window)']];
-function shortcutsSection() { return section('shortcuts', 'Keyboard shortcuts', card(...KEYS.map(([a, k]) => row(a, null, h('span', { class: 'mono sub', text: k }))))); }
+  ['Clear browsing data', 'Ctrl+Shift+Delete'], ['Settings', 'Ctrl+,'], ['Jiv Trade', 'Ctrl+Shift+Y'], ['New window', 'Ctrl+N (opens a new tab — Jiv Browser uses one window)']];
+function shortcutsSection() {
+  const q = h('input', { type: 'search', placeholder: 'Search shortcuts', 'aria-label': 'Search shortcuts', style: 'max-width:280px' });
+  const box = h('div');
+  const draw = () => {
+    const s = q.value.trim().toLowerCase();
+    const rows = KEYS.filter(([a, k]) => !s || (a + ' ' + k).toLowerCase().includes(s))
+      .map(([a, k]) => row(a, null, h('span', { class: 'mono sub', text: k })));
+    box.textContent = '';
+    box.append(card(...(rows.length ? rows : [h('div', { class: 'empty', text: 'No matching shortcuts' })])));
+  };
+  q.addEventListener('input', draw); draw();
+  return section('shortcuts', 'Keyboard shortcuts',
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, q),
+    box,
+    h('div', { class: 'note', text: 'Shortcuts use the standard Chrome bindings. Plain keys and typing in text fields are never stolen. Custom remapping is not available yet. Jiv Trade has its own hotkeys inside the trading window.' }));
+}
+
+// ---------------- Mouse gestures ----------------
+function gesturesSection() {
+  const G = B.mouseGestures || { enabled: false, thresholdPx: 40 };
+  const thr = h('input', { type: 'number', min: '16', max: '120', step: '1', value: String(G.thresholdPx || 40), 'aria-label': 'Gesture distance in pixels', style: 'width:5em' });
+  thr.addEventListener('change', () => {
+    const n = Math.max(16, Math.min(120, Math.round(Number(thr.value) || 40)));
+    thr.value = String(n);
+    save({ mouseGestures: { ...(B.mouseGestures || {}), thresholdPx: n } }, 'Saved');
+  });
+  return section('gestures', 'Mouse gestures', card(
+    toggleRow('Enable mouse gestures', 'Off by default. Hold the right mouse button and drag. A short drag still opens the normal right-click menu.', () => !!(B.mouseGestures && B.mouseGestures.enabled), (v) => save({ mouseGestures: { ...(B.mouseGestures || { thresholdPx: 40 }), enabled: v } }, 'Saved')),
+    row('Minimum drag distance', 'Pixels before a gesture counts (16–120). Smaller = more sensitive.', thr),
+    row('Left', null, h('span', { class: 'mono sub', text: 'Back' })),
+    row('Right', null, h('span', { class: 'mono sub', text: 'Forward' })),
+    row('Up', null, h('span', { class: 'mono sub', text: 'Scroll to top' })),
+    row('Down', null, h('span', { class: 'mono sub', text: 'Scroll to bottom' })),
+    row('Down then Right', null, h('span', { class: 'mono sub', text: 'Close tab' })),
+    row('Up then Down', null, h('span', { class: 'mono sub', text: 'Reload' }))),
+    h('div', { class: 'note', text: 'Gestures never run on Google sign-in, US visa portals, payment/checkout pages, captcha frames, jiv:// pages, or while you are typing or selecting text. They never submit a form or confirm a trade. Mouse buttons 4 and 5 still go Back / Forward.' }));
+}
 
 // ---------------- Reset / About ----------------
 function resetSection() {
@@ -375,7 +427,7 @@ async function aboutSection() {
 }
 
 // ---------------- page plumbing ----------------
-const ALIAS = { google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
+const ALIAS = { gestures: 'gestures', google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
 function show(id) {
   const anchor = id; id = ALIAS[id] || id;
   if (!$('#s-' + id)) id = 'you';
@@ -386,7 +438,7 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), resetSection(), aboutSection()]);
   main.textContent = '';
   if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
   main.append(...parts);

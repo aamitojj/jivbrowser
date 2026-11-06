@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification, nativeTheme, protocol, clipboard, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification, nativeTheme, protocol, clipboard, screen, globalShortcut, powerSaveBlocker, powerMonitor, Tray, nativeImage } = require('electron');
 const os = require('os');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
@@ -49,6 +49,11 @@ const netPolicy = require('./netPolicy');
 // human-completed check fail and loop, so make the fallback the same reduced Chromium UA every frame sends.
 app.userAgentFallback = netPolicy.chromeUA();
 const { createDownloads } = require('./downloads');
+const { createDownloadPower } = require('./downloadPower');
+const { createDownloadTray } = require('./downloadTray');
+const gesturesLib = require('../shared/gestures');
+const downloadPowerPolicy = require('../shared/downloadPowerPolicy');
+const chromiumFeatures = require('../shared/chromiumFeatures');
 const internal = require('./internal');
 const { createPasswords } = require('./passwords');
 const { createPwImport } = require('./pwImport');
@@ -82,6 +87,28 @@ if (SMOKE) {
   app.commandLine.appendSwitch('host-resolver-rules', 'MAP ircc-canada-visa.test 127.0.0.1, MAP evil-collector.test 127.0.0.1, MAP upgrade-test.example 127.0.0.1, MAP tracker-test.example 127.0.0.1, MAP thirdparty-test.example 127.0.0.1');
 }
 
+// Chromium feature flags must be set before ready. ParallelDownloading is opt-in (desktop Chromium default is off).
+(function applyEarlyChromiumFeatures() {
+  let parallel = false;
+  try {
+    const settingsPath = path.join(app.getPath('userData'), 'settings.json');
+    if (fs.existsSync(settingsPath)) {
+      const json = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      parallel = chromiumFeatures.parallelFromSettingsJson(json);
+      // Also accept already-merged browserSettings shape written by saveBset
+      if (!parallel && json.browser && json.browser.downloads) parallel = !!json.browser.downloads.parallelAccelerated;
+    }
+  } catch { parallel = false; }
+  const existing = app.commandLine.getSwitchValue('enable-features');
+  const plan = chromiumFeatures.planEarlyFlags({ existingEnable: existing, parallelAccelerated: parallel });
+  if (plan.enableFeatures) {
+    // Re-append merged list so we never drop unrelated features already on the command line
+    app.commandLine.appendSwitch('enable-features', plan.enableFeatures);
+  }
+  global.__jivChromiumFeatures = plan;
+})();
+
+
 let win; let store; let kb; let updater; let splash = null; let taskbarAnim = null;
 let lastPlanKeys = new Map(); // fid -> profile key from the last reviewed plan (for per-portal templates)
 let migrated = [];
@@ -91,7 +118,7 @@ let overlay = false;
 let lastPage = null; // last extracted page for the active tab
 let slotMon; let cap; let agentHost; let trading = null; let lock; let uploader; let mascot = null; let mascotPos = null; let mascotState = { state: 'idle' };
 const ds160 = { timer: null, lastNav: 0, warned: false };
-let data = null; let bsCache = null; let policy = null; let downloads = null; let passwords = null; let pwImport = null; let google = null; let popup = null; let reader = null; let A = null;
+let data = null; let bsCache = null; let policy = null; let downloads = null; let downloadPower = null; let downloadTray = null; let isQuiting = false; let passwords = null; let pwImport = null; let google = null; let popup = null; let reader = null; let A = null;
 const groups = new Map(); let nextGroupId = 1;
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -304,6 +331,7 @@ function createTab(url, opts = {}) {
   });
   wc.on('did-finish-load', () => {
     upd();
+    try { wc.send('jiv:gestures', gestureConfigFor(wc)); } catch { /* ignore */ }
     if (google && gacctLib.hostOf(wc.getURL()) === 'accounts.google.com') google.inspectTab(t).catch(() => {});
     if (policy && !policy.calibrated() && /^https?:/.test(wc.getURL())) wc.executeJavaScriptInIsolatedWorld(1010, [{ code: 'navigator.userAgentData ? navigator.userAgentData.getHighEntropyValues(["fullVersionList"]).then((v) => ({ brands: v.brands, fullVersionList: v.fullVersionList, languages: [...navigator.languages] })) : null' }]).then((v) => policy.calibrate(v)).catch(() => {});
     onDs160Load(id, wc).catch(() => {});
@@ -432,6 +460,15 @@ function applyLiveSettings() {
     if (process.platform !== 'darwin') { const avail = ses.availableSpellCheckerLanguages || []; const langs = b.spellLangs.filter((l) => !avail.length || avail.includes(l)); if (langs.length) ses.setSpellCheckerLanguages(langs); }
   } catch { /* spell check is best-effort */ }
   send('theme', themeName());
+  try { if (downloadPower) downloadPower.sync(); } catch { /* ignore */ }
+  try { syncDownloadTray(); } catch { /* ignore */ }
+  // Push gesture config to open tabs (preload listens on jiv:gestures)
+  try {
+    for (const tab of tabs.values()) {
+      const wc = tab.view.webContents; if (wc.isDestroyed()) continue;
+      wc.send('jiv:gestures', gestureConfigFor(wc));
+    }
+  } catch { /* ignore */ }
 }
 function bmChanged() { pushTabs(); send('bookmarks:changed', null); sendInternal('bookmarks', 'bookmarks:changed', null); }
 function sendInternal(page, ch, payload) { for (const t of tabs.values()) { const wc = t.view.webContents; if (!wc.isDestroyed() && internal.pageOf(wc.getURL()) === page) wc.send('jiv:event', { ch, data: payload }); } }
@@ -534,8 +571,32 @@ function browserHandlers() {
     'downloads:keep': (id) => downloads.keep(id), 'downloads:discard': (id) => downloads.discard(id),
     'downloads:open': (id) => downloads.open(id), 'downloads:show': (id) => downloads.show(id),
     'downloads:remove': (id) => downloads.remove(id), 'downloads:clear': () => downloads.clear(),
+    'downloads:pauseAll': () => downloads.pauseAll(), 'downloads:resumeAll': () => downloads.resumeAll(),
+    'downloads:copyLink': (id) => downloads.copyLink(id),
     'downloads:retry': (id) => { const t = activeTab(); return downloads.retry(id, t && t.view.webContents); },
     'downloads:pickDir': async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return null; saveBset({ downloads: { ...b().downloads, dir: r.filePaths[0] } }); return r.filePaths[0]; },
+    'downloads:powerStatus': () => (downloadPower ? downloadPower.status() : null),
+    'downloads:trayExplain': async () => {
+      if (SMOKE) return true;
+      await dialog.showMessageBox(win, { type: 'info', buttons: ['OK'], title: 'Keep downloading after closing', message: 'Closing the window will hide Jiv in the notification area so downloads can finish.', detail: 'Use Quit in the tray icon menu, or ⋮ → Exit, to leave fully. Jiv does not start with Windows. Downloads still stop if the PC sleeps, hibernates, or shuts down.' });
+      return true;
+    },
+    'downloads:parallelRestartHint': async () => {
+      if (SMOKE) return { needsRestart: true };
+      const plan = global.__jivChromiumFeatures || {};
+      const r = await dialog.showMessageBox(win, {
+        type: 'info', buttons: ['Later', 'Restart now'], defaultId: 1, cancelId: 0,
+        title: 'Restart to apply parallel downloads',
+        message: 'Parallel downloads use Chromium’s built-in ParallelDownloading feature.',
+        detail: 'It only speeds up downloads when the server supports HTTP Range requests (many CDNs do; some sites, DRM streams and tiny files do not). This is not a separate downloader and does not bypass server connection limits. Restart Jiv Browser for the change to take effect.\n\nSources: Chromium download_features.cc / parallel_download_utils.cc (Chrome 156).',
+      });
+      if (r.response === 1) { isQuiting = true; app.relaunch(); app.exit(0); }
+      return { needsRestart: true, activeThisSession: !!(plan.parallelApplied) };
+    },
+    'downloads:parallelStatus': () => {
+      const plan = global.__jivChromiumFeatures || chromiumFeatures.planEarlyFlags({ parallelAccelerated: !!(b().downloads && b().downloads.parallelAccelerated) });
+      return { setting: !!(b().downloads && b().downloads.parallelAccelerated), activeThisSession: !!plan.parallelApplied, feature: chromiumFeatures.PARALLEL_FEATURE, sources: chromiumFeatures.PARALLEL_SOURCES };
+    },
     // passwords (UI + settings page; never the agent)
     'passwords:list': () => ({ items: data.listPasswords(), never: data.neverSaveList(), incognito: INCOGNITO }),
     'passwords:delete': (id) => { data.deletePassword(String(id)); return true; },
@@ -1223,6 +1284,25 @@ function registerIpc() {
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }
   ipcMain.on('aib:gesture', (e) => { const t = tabOfWc(e.sender); if (t) t.lastGesture = Date.now(); });
+  ipcMain.handle('gesture:config', (e) => {
+    if (!isTabWc(e.sender)) throw new Error('forbidden');
+    return gestureConfigFor(e.sender);
+  });
+  ipcMain.handle('gesture:action', (e, action) => {
+    if (!isTabWc(e.sender)) throw new Error('forbidden');
+    if (!e.senderFrame || e.senderFrame !== e.sender.mainFrame) throw new Error('forbidden (frame)');
+    const a = gesturesLib.validateAction(action);
+    if (!a) return { ok: false, reason: 'denied' };
+    // Mouse buttons 4/5 (back/forward) work even when gestures are off; other actions need gestures enabled
+    const cfg = gestureConfigFor(e.sender);
+    if (a !== 'back' && a !== 'forward' && !cfg.allowed) return { ok: false, reason: 'disabled' };
+    // Still refuse back/forward on protected / no-act hosts
+    const url = e.sender.getURL();
+    if (visaSites.isProtectedVisaHost(url) || gacctLib.isNoActHost(url) || internal.isJiv(url)) return { ok: false, reason: 'protected' };
+    if (a === 'scrollTop' || a === 'scrollBottom') return { ok: true, action: a, local: true };
+    return { ok: runGestureAction(a, e.sender), action: a };
+  });
+
 
   handle('settings:get', () => {
     const s = store.getSettings();
@@ -1384,6 +1464,47 @@ function registerIpc() {
   handle('app:info', () => ({ name: 'Jiv Browser', version: app.getVersion(), migrated, userData: app.getPath('userData'), platform: process.platform }));
 }
 
+// ---------------- download tray / keep-awake helpers ----------------
+function syncDownloadTray() {
+  const cfg = downloadPowerPolicy.sanitize((bset().downloadPower) || {}, downloadPowerPolicy.defaults());
+  if (!downloadTray) {
+    downloadTray = createDownloadTray({
+      Tray, nativeImage,
+      getIconPath: () => branding.iconPath && branding.iconPath(),
+      getActiveCount: () => (downloads ? downloads.active() : 0),
+      onShow: () => { if (!win) return; win.show(); if (win.isMinimized()) win.restore(); win.focus(); },
+      onQuit: () => { isQuiting = true; app.quit(); },
+    });
+  }
+  // Incognito never stays in the tray
+  downloadTray.setEnabled(!!cfg.continueInTray && !INCOGNITO);
+}
+
+function gestureConfigFor(wc) {
+  const g = gesturesLib.sanitizeConfig(bset().mouseGestures, gesturesLib.defaults());
+  const url = wc && !wc.isDestroyed() ? wc.getURL() : '';
+  const allowed = gesturesLib.pageAllowsGestures(url, {
+    enabled: g.enabled && !INCOGNITO,
+    isProtectedVisaHost: (u) => visaSites.isProtectedVisaHost(u),
+    isNoActHost: (u) => gacctLib.isNoActHost(u),
+    isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
+  });
+  return { ...g, allowed };
+}
+
+function runGestureAction(action, wc) {
+  const a = gesturesLib.validateAction(action);
+  if (!a) return false;
+  const t = tabOfWc(wc);
+  if (!t) return false;
+  if (a === 'back') { if (wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack()) wc.goBack(); return true; }
+  if (a === 'forward') { if (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) wc.goForward(); return true; }
+  if (a === 'reload') { wc.reload(); return true; }
+  if (a === 'closeTab') { closeTab(t.id); return true; }
+  // scrollTop / scrollBottom are executed in the page preload (no main privilege needed)
+  return false;
+}
+
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
@@ -1397,7 +1518,16 @@ function createWindow() {
   win.on('resize', layout);
   win.on('enter-full-screen', () => send('fullscreen', { window: true }));
   win.on('leave-full-screen', () => send('fullscreen', { window: false, html: htmlFullscreen }));
-  win.on('close', () => saveSessionNow());
+  win.on('close', (e) => {
+    saveSessionNow();
+    const cfg = downloadPowerPolicy.sanitize((bset().downloadPower) || {}, downloadPowerPolicy.defaults());
+    const act = downloadPowerPolicy.closeAction({ continueInTray: cfg.continueInTray && !INCOGNITO, isQuiting, hasTray: !!(downloadTray && downloadTray.get()) });
+    if (act === 'hide') {
+      e.preventDefault();
+      win.hide();
+      if (downloadTray) downloadTray.rebuild();
+    }
+  });
   win.webContents.once('did-finish-load', () => {
     if (splash) setTimeout(() => splash && splash.close(), SMOKE ? 1500 : 250);
     createMascot();
@@ -1442,13 +1572,37 @@ function setupSession() {
   internal.registerProtocol(ses);
   policy = netPolicy.applyPolicy(ses, { getSettings: bset, data, incognito: INCOGNITO, smoke: SMOKE, onPermissionPrompt: permissionPrompt });
   downloads = createDownloads({
-    data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win,
+    data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard,
     getDir: () => (SMOKE ? path.join(app.getPath('userData'), 'Downloads') : (bset().downloads.dir || app.getPath('downloads'))),
     verdict: (u) => safety.domainVerdict(u, kb.data),
-    onChange: () => { const list = downloads.list(); send('downloads:changed', { active: downloads.active(), items: list.slice(0, 6) }); if (popup && popup.kind() === 'downloads') popup.update({ items: list }); sendInternal('downloads', 'downloads:changed', list); },
+    onChange: () => {
+      const list = downloads.list();
+      send('downloads:changed', { active: downloads.active(), items: list.slice(0, 6) });
+      if (popup && popup.kind() === 'downloads') popup.update({ items: list });
+      sendInternal('downloads', 'downloads:changed', list);
+      if (downloadPower) downloadPower.sync();
+      if (downloadTray) downloadTray.rebuild();
+    },
     onStarted: (r) => send('downloads:started', r),
   });
   downloads.attach(ses);
+  downloads.reconcile();
+  if (!downloadPower) {
+    downloadPower = createDownloadPower({
+      powerSaveBlocker, powerMonitor,
+      getSettings: () => bset(),
+      getDownloads: () => downloads.list(),
+      log: (m) => { if (SMOKE) try { console.log(m); } catch { /* ignore */ } },
+    });
+    downloadPower.attachMonitor();
+    // Bridge suspend/resume into the download manager for honest status + native resume attempts
+    if (powerMonitor && typeof powerMonitor.on === 'function') {
+      powerMonitor.on('suspend', () => { try { downloads.onSuspend(); } catch { /* ignore */ } });
+      powerMonitor.on('resume', () => { try { downloads.onResume(); if (downloadPower) downloadPower.sync(); } catch { /* ignore */ } });
+    }
+  }
+  downloadPower.sync();
+  syncDownloadTray();
   passwords = createPasswords({ data, isTab: isTabWc, tabIdOf: (wc) => { const t = tabOfWc(wc); return t ? t.id : null; }, getSettings: bset, getProfile: () => { try { return store.getProfile(); } catch { return {}; } }, incognito: INCOGNITO, onPrompt: (tabId, p) => send('infobar', { tabId, kind: 'password', ...p }) });
   pwImport = createPwImport({ data });
   google = createGoogleAccount({ getSession: () => session.fromPartition(PARTITION), createTab: (u) => createTab(u, { afterId: activeTabId }), send, app, incognito: INCOGNITO });
@@ -1494,9 +1648,9 @@ app.whenReady().then(async () => {
     browser: { data: () => data, H: browserHandlers(), A: () => A, tabs, groups, ordered, tabInfo, closeTab, reopenClosed, moveTab, startFind, stopFind, findState, zoom, saveSessionNow, startupTabs, policy: () => policy, downloads: () => downloads, popup: () => popup, sbAllow: (h) => sbAllowed.add(h), bset, saveBset, omniboxSuggest, openInternal, pendingPerm, permissionPrompt, normalizeUrl, newGroupFor, INCOGNITO, PARTITION, google: () => google } });
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (isQuiting || !(downloadTray && downloadTray.get())) app.quit(); });
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
-app.on('before-quit', () => { try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
+app.on('before-quit', () => { isQuiting = true; try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
 app.on('will-quit', () => { files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
 process.on('exit', () => { if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {

@@ -1,18 +1,26 @@
 'use strict';
 /**
- * Downloads (Chrome-style): progress, pause/resume/cancel, open / show in folder, and
- * dangerous-file handling: risky types (exe, msi, js, …) or files from look-alike sites are
- * saved under a ".unconfirmed" name and stay unusable until the user picks Keep or Discard.
- * Only user actions in the UI / jiv://downloads can open files; the AI agent has no access.
+ * Downloads (Chrome-style): progress, pause/resume/cancel, open / show in folder, queue limit,
+ * speed / ETA, and dangerous-file handling. Risky types (exe, msi, js, …) or files from
+ * look-alike sites are saved under a ".unconfirmed" name and stay unusable until the user
+ * picks Keep or Discard. Only user actions in the UI / jiv://downloads can open files; the
+ * AI agent has no access.
+ *
+ * Concurrent downloads: new items above maxConcurrent are paused immediately and marked
+ * "queued"; finishing / cancelling / user-pausing frees a slot. Electron does not expose
+ * cross-restart byte-range resume for arbitrary URLs, so orphans after a restart become
+ * "interrupted" and Retry starts a fresh download of the original URL.
  */
 const fs = require('fs');
 const path = require('path');
-const { shell } = require('electron');
+const { shell, clipboard: electronClipboard } = require('electron');
 const net = require('../shared/netutil');
+const stats = require('../shared/downloadStats');
 
-function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win }) {
-  const live = new Map(); // id -> DownloadItem
+function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard }) {
+  const live = new Map(); // id -> { item, samples, queued, userPaused }
   let seq = Date.now();
+  const clip = clipboard || electronClipboard;
 
   const uniquePath = (dir, name) => {
     const ext = path.extname(name); const base = name.slice(0, name.length - ext.length);
@@ -21,7 +29,40 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     return p;
   };
   const rec = (id) => data.listDownloads().find((d) => d.id === id);
-  const save = (r) => { data.upsertDownload(r); onChange(r); };
+  const maxConcurrent = () => stats.clampConcurrent(getSettings().downloads && getSettings().downloads.maxConcurrent, 3);
+
+  const enrich = (r) => {
+    if (!r) return r;
+    const L = live.get(r.id);
+    return stats.withStats(r, L && L.samples, Date.now());
+  };
+  const save = (r) => { data.upsertDownload(r); onChange(enrich(r)); };
+
+  function activeRunningCount() {
+    let n = 0;
+    for (const [id, L] of live) {
+      if (L.queued || L.userPaused) continue;
+      const r = rec(id);
+      if (r && r.state === 'progressing') n++;
+    }
+    return n;
+  }
+
+  function pump() {
+    const max = maxConcurrent();
+    for (const [id, L] of live) {
+      if (activeRunningCount() >= max) break;
+      if (!L.queued || !L.item) continue;
+      try {
+        if (typeof L.item.isDestroyed === 'function' && L.item.isDestroyed()) { live.delete(id); continue; }
+      } catch { live.delete(id); continue; }
+      L.queued = false;
+      L.userPaused = false;
+      const r = rec(id);
+      if (r) { r.state = 'progressing'; r.queued = false; r.paused = false; save(r); }
+      try { if (L.item.isPaused()) L.item.resume(); } catch { /* ignore */ }
+    }
+  }
 
   function attach(ses) {
     ses.on('will-download', (_e, item, wc) => {
@@ -39,33 +80,103 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
         finalPath = picked; dir = path.dirname(picked);
       }
       item.setSavePath(danger ? finalPath + '.unconfirmed' : finalPath);
-      live.set(id, item);
-      const r = { id, url: src, pageUrl, filename: path.basename(finalPath), path: finalPath, mime: item.getMimeType(), state: 'progressing', received: 0, total: item.getTotalBytes(), start: Date.now(), danger: danger || '', paused: false };
+
+      const overLimit = activeRunningCount() >= maxConcurrent();
+      const L = { item, samples: [], queued: overLimit, userPaused: false };
+      live.set(id, L);
+      const r = {
+        id, url: src, pageUrl, filename: path.basename(finalPath), path: finalPath,
+        mime: item.getMimeType(), state: overLimit ? 'queued' : 'progressing',
+        received: 0, total: item.getTotalBytes(), start: Date.now(),
+        danger: danger || '', paused: false, queued: overLimit,
+      };
       save(r);
-      onStarted && onStarted(r);
+      onStarted && onStarted(enrich(r));
+      if (overLimit) {
+        try { item.pause(); } catch { /* ignore */ }
+      }
+
       let last = 0;
       item.on('updated', (_ev, state) => {
-        r.received = item.getReceivedBytes(); r.total = item.getTotalBytes(); r.paused = item.isPaused();
-        r.state = state === 'interrupted' ? 'interrupted' : (r.paused ? 'paused' : 'progressing');
-        const now = Date.now(); if (now - last > 250 || r.state !== 'progressing') { last = now; save(r); }
+        const cur = rec(id) || r;
+        cur.received = item.getReceivedBytes();
+        cur.total = item.getTotalBytes();
+        const paused = item.isPaused();
+        L.samples = stats.pushSample(L.samples, Date.now(), cur.received);
+        if (L.queued) {
+          cur.state = 'queued'; cur.paused = true; cur.queued = true;
+        } else if (state === 'interrupted') {
+          cur.state = 'interrupted'; cur.paused = false; cur.queued = false;
+        } else if (paused || L.userPaused) {
+          cur.state = 'paused'; cur.paused = true; cur.queued = false;
+        } else {
+          cur.state = 'progressing'; cur.paused = false; cur.queued = false;
+        }
+        const now = Date.now();
+        if (now - last > 250 || cur.state !== 'progressing') { last = now; save(cur); }
       });
       item.once('done', (_ev, state) => {
         live.delete(id);
-        r.received = item.getReceivedBytes(); r.end = Date.now(); r.paused = false;
-        if (state === 'completed') r.state = r.danger ? 'dangerous' : 'completed';
-        else r.state = state === 'cancelled' ? 'cancelled' : 'interrupted';
-        if (r.state !== 'completed' && r.state !== 'dangerous') { try { fs.unlinkSync(item.getSavePath()); } catch { /* none */ } }
-        save(r);
+        const cur = rec(id) || r;
+        cur.received = item.getReceivedBytes(); cur.end = Date.now();
+        cur.paused = false; cur.queued = false;
+        if (state === 'completed') cur.state = cur.danger ? 'dangerous' : 'completed';
+        else cur.state = state === 'cancelled' ? 'cancelled' : 'interrupted';
+        if (cur.state !== 'completed' && cur.state !== 'dangerous') {
+          try { fs.unlinkSync(item.getSavePath()); } catch { /* none */ }
+        }
+        save(cur);
+        pump();
       });
     });
   }
 
+  /** After restart: anything still "progressing/paused/queued" in history is no longer live. */
+  function reconcile() {
+    for (const d of data.listDownloads()) {
+      if (!['progressing', 'paused', 'queued'].includes(d.state)) continue;
+      if (live.has(d.id)) continue;
+      d.state = 'interrupted';
+      d.paused = false;
+      d.queued = false;
+      d.end = Date.now();
+      data.upsertDownload(d);
+    }
+    onChange(null);
+  }
+
   const act = {
-    list: () => data.listDownloads(),
-    pause(id) { const it = live.get(id); if (it) it.pause(); return true; },
-    resume(id) { const it = live.get(id); if (it && it.canResume()) it.resume(); return true; },
-    cancel(id) { const it = live.get(id); if (it) it.cancel(); else { const r = rec(id); if (r && r.state === 'dangerous') act.discard(id); } return true; },
-    /** User chose "Keep" for a flagged file: rename it to the real name. */
+    list: () => data.listDownloads().map(enrich),
+    pause(id) {
+      const L = live.get(id); if (!L || !L.item) return false;
+      L.userPaused = true; L.queued = false;
+      try { L.item.pause(); } catch { /* ignore */ }
+      const r = rec(id); if (r) { r.state = 'paused'; r.paused = true; r.queued = false; save(r); }
+      pump();
+      return true;
+    },
+    resume(id) {
+      const L = live.get(id); if (!L || !L.item) return false;
+      L.userPaused = false;
+      if (activeRunningCount() >= maxConcurrent()) {
+        L.queued = true;
+        const r = rec(id); if (r) { r.state = 'queued'; r.paused = true; r.queued = true; save(r); }
+        return true;
+      }
+      L.queued = false;
+      try { if (L.item.canResume()) L.item.resume(); else if (L.item.isPaused()) L.item.resume(); } catch { /* ignore */ }
+      const r = rec(id); if (r) { r.state = 'progressing'; r.paused = false; r.queued = false; save(r); }
+      return true;
+    },
+    cancel(id) {
+      const L = live.get(id);
+      if (L && L.item) {
+        try { L.item.cancel(); } catch { /* ignore */ }
+        return true;
+      }
+      const r = rec(id); if (r && r.state === 'dangerous') return act.discard(id);
+      return true;
+    },
     keep(id) {
       const r = rec(id); if (!r || r.state !== 'dangerous') return false;
       try { fs.renameSync(r.path + '.unconfirmed', r.path); } catch (e) { return { error: e.message }; }
@@ -76,12 +187,99 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       try { fs.unlinkSync(r.path + '.unconfirmed'); } catch { /* none */ }
       r.state = 'cancelled'; r.discarded = true; save(r); return true;
     },
-    open(id) { const r = rec(id); if (!r || r.state !== 'completed' || !fs.existsSync(r.path)) return false; shell.openPath(r.path); return true; },
-    show(id) { const r = rec(id); if (!r) return false; if (fs.existsSync(r.path)) shell.showItemInFolder(r.path); else shell.openPath(path.dirname(r.path)); return true; },
-    remove(id) { if (live.has(id)) return false; data.removeDownload(id); onChange(null); return true; },
-    clear() { data.clearDownloads(); onChange(null); return true; },
-    retry(id, wc) { const r = rec(id); if (r && wc) wc.downloadURL(r.url); return true; },
-    active: () => live.size,
+    open(id) {
+      const r = rec(id);
+      if (!r || r.state !== 'completed' || !fs.existsSync(r.path)) return false;
+      shell.openPath(r.path); return true;
+    },
+    show(id) {
+      const r = rec(id); if (!r) return false;
+      if (fs.existsSync(r.path)) shell.showItemInFolder(r.path);
+      else if (fs.existsSync(r.path + '.unconfirmed')) shell.showItemInFolder(r.path + '.unconfirmed');
+      else shell.openPath(path.dirname(r.path));
+      return true;
+    },
+    remove(id) {
+      if (live.has(id)) return false;
+      data.removeDownload(id); onChange(null); return true;
+    },
+    clear() {
+      const keepStates = new Set(['progressing', 'paused', 'queued', 'dangerous']);
+      for (const d of data.listDownloads()) {
+        if (keepStates.has(d.state) || live.has(d.id)) continue;
+        data.removeDownload(d.id);
+      }
+      onChange(null); return true;
+    },
+    clearCompleted() { return act.clear(); },
+    pauseAll() {
+      for (const [id, L] of live) {
+        if (L.userPaused || L.queued) continue;
+        const r = rec(id); if (!r || r.state !== 'progressing') continue;
+        act.pause(id);
+      }
+      return true;
+    },
+    resumeAll() {
+      for (const [id] of live) {
+        const r = rec(id);
+        if (!r) continue;
+        if (r.state === 'paused') act.resume(id);
+      }
+      pump();
+      return true;
+    },
+    copyLink(id) {
+      const r = rec(id); if (!r || !r.url) return false;
+      try { clip.writeText(String(r.url)); return true; } catch { return false; }
+    },
+    retry(id, wc) {
+      const r = rec(id);
+      if (!r || !r.url || !wc || (wc.isDestroyed && wc.isDestroyed())) return false;
+      if (!/^https?:/i.test(r.url) && !/^blob:/i.test(r.url) && !/^file:/i.test(r.url)) return false;
+      try { wc.downloadURL(r.url); return true; } catch { return false; }
+    },
+    active: () => activeRunningCount(),
+    liveCount: () => live.size,
+    reconcile,
+    pump,
+    onSuspend() {
+      for (const [id] of live) {
+        const r = rec(id);
+        if (!r || r.state !== 'progressing') continue;
+        r.suspendedAt = Date.now();
+        save(r);
+      }
+    },
+    onResume() {
+      for (const [id, L] of [...live.entries()]) {
+        const r = rec(id); if (!r || !L.item) continue;
+        let state = null;
+        try { state = typeof L.item.getState === 'function' ? L.item.getState() : null; } catch { state = null; }
+        if (state === 'interrupted' || r.state === 'interrupted') {
+          let ok = false;
+          try { ok = !!(L.item.canResume && L.item.canResume()); } catch { ok = false; }
+          if (ok && !L.userPaused) {
+            try {
+              L.queued = false;
+              L.item.resume();
+              r.state = 'progressing'; r.paused = false; r.queued = false;
+              delete r.suspendedAt;
+              save(r);
+              continue;
+            } catch { /* fall through */ }
+          }
+          live.delete(id);
+          r.state = 'interrupted'; r.paused = false; r.queued = false;
+          r.end = Date.now();
+          delete r.suspendedAt;
+          save(r);
+        } else if (r.suspendedAt) {
+          delete r.suspendedAt; save(r);
+        }
+      }
+      pump();
+    },
   };
   return { attach, ...act };
 }
