@@ -103,7 +103,7 @@ function initDock(s) {
   $('#btn-bot').onclick = () => toggleDock();
   $('#btn-dockpos').onclick = () => setDockPref(DOCK.pref === 'side' ? 'bottom' : 'side');
   aib.on('dock:toggle', () => toggleDock());
-  window.addEventListener('keydown', (e) => { if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'j' || e.key === 'J')) { e.preventDefault(); toggleDock(); } });
+  // Alt+J is an application-menu accelerator (menus.js), so it works from the address bar and from web pages too.
   aib.on('fullscreen', (p) => { DOCK.fsState = { ...(DOCK.fsState || {}), ...(p || {}) }; DOCK.fs = !!(DOCK.fsState.html || DOCK.fsState.window); applyDock(); });
   $('#input').addEventListener('focus', () => { if (!DOCK.open && $('#messages').children.length) setCollapsed(false, { focus: false }); });
   $('#input').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px'; });
@@ -157,7 +157,6 @@ function renderTabs(list) {
 }
 function navigate(url) { aib.invoke('tabs:navigate', url); }
 $('#address').addEventListener('keydown', (e) => { if (window.jivChrome) return; if (e.key === 'Enter') { navigate(e.target.value); e.target.blur(); } });
-$('#address').addEventListener('focus', (e) => e.target.select());
 $('#ntp-search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim()) { navigate(e.target.value); e.target.value = ''; } });
 $('#back').onclick = () => aib.invoke('tabs:back');
 $('#fwd').onclick = () => aib.invoke('tabs:forward');
@@ -947,7 +946,7 @@ async function sendChat(text, opts = {}) {
     addMsg('assistant', r.text || '(empty reply)', { actions: actionButtons(r.actions, text) });
     if (r.warning) sys(r.warning, true);
     state.history.push({ role: 'assistant', content: r.text || '' });
-  } catch (e) { wait.remove(); sys('AI error: ' + cleanErr(e), true); }
+  } catch (e) { wait.remove(); const m = cleanErr(e); if (/^AI is off \(Normal mode\)/.test(m)) sys(m); else sys('AI error: ' + m, true); }
 }
 $('#send').onclick = () => sendChat($('#input').value);
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(e.target.value); } });

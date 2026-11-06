@@ -28,6 +28,7 @@ function createPopup({ win, send, onAction }) {
     const b = view.getBounds(); view.setBounds({ ...b, height: Math.max(20, Math.min(600, Math.round(Number(h) || b.height))) });
   });
   async function show({ kind: k, rect, data, focus = true, theme = 'light' }) {
+    const w0 = win(); const uiHadFocus = !focus && !!(w0 && w0.webContents && w0.webContents.isFocused());
     ensure(); await ready;
     kind = k; shownAt = Date.now();
     const w = win(); w.contentView.removeChildView(view); w.contentView.addChildView(view); // on top of tabs + mascot
@@ -37,7 +38,13 @@ function createPopup({ win, send, onAction }) {
     view.webContents.send('popup:data', { kind, data, theme });
     view.setVisible(true);
     if (focus) view.webContents.focus();
+    // Non-focus popovers (omnibox suggestions) must never take keyboard focus from the UI: re-adding a child view /
+    // the first load of a fresh WebContents can move focus to it, which drops the address-bar keystrokes typed next.
+    else if (uiHadFocus) restoreUiFocus(w);
     return true;
+  }
+  function restoreUiFocus(w) {
+    try { if (w && !w.isDestroyed() && !w.webContents.isFocused()) { w.webContents.focus(); if (process.env.JIV_DEBUG_FOCUS) console.log('[popup] restored UI focus after non-focus popover'); } } catch { /* ignore */ }
   }
   function update(data) { if (view && kind) view.webContents.send('popup:data', { kind, data, update: true }); }
   function hide(notify = false) {

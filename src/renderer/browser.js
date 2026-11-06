@@ -201,7 +201,7 @@
     addr.focus();
     if (o && o.search) { addr.value = ''; addr.placeholder = `Search ${(B.settings && B.settings.engine && B.settings.engine.name) || 'the web'}`; } else addr.select();
   });
-  addr.addEventListener('focus', () => addr.select());
+  window.JivOmniboxFocus.attach(addr, document);
 
   // ---------------- bookmarks bar ----------------
   async function loadTree() { B.tree = await inv('bookmarks:tree'); renderBar(); }

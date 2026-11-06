@@ -264,4 +264,5 @@ body.dock-side #page-info { display: none; }
 #ai-off { padding: 8px 12px; background: #fff7e0; border-bottom: 1px solid var(--line); font-size: 12px; }
 body.dark #ai-off { background: #3a3220; }
 body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-normal #ag-examples { opacity: .55; }
+body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 @media (prefers-reduced-motion: reduce) { #dock, #btn-collapse { transition: none !important; } }

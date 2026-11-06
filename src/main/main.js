@@ -711,6 +711,7 @@ function makeActions() {
   const step = (d) => { const all = ordered().filter((t) => { const g = t.groupId && groups.get(t.groupId); return !(g && g.collapsed) || t.id === activeTabId; }); if (!all.length) return; const i = all.findIndex((t) => t.id === activeTabId); activate(all[(i + d + all.length) % all.length].id); };
   const X = {
     newTab: () => { createTab('about:blank'); send('omnibox:focus', {}); },
+    toggleDock: () => send('dock:toggle', { from: 'shortcut' }),
     newWindow: () => X.newTab(),
     newIncognito: (url) => openIncognito(typeof url === 'string' ? url : null),
     reopenClosed: (i) => reopenClosed(typeof i === 'number' ? i : undefined),

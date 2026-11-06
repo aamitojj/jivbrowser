@@ -12,7 +12,7 @@ const TIPS = { idle: 'Jiv is ready – click to give me a task', thinking: 'Jiv 
 function render(s) {
   const off = s.aiMode === 'normal';
   const st = off ? 'stopped' : (COLORS[s.state] ? s.state : 'idle');
-  wrap.className = st;
+  wrap.className = st + (off ? ' ai-off' : '');
   bulb.setAttribute('fill', COLORS[st]);
   badge.textContent = '';
   if (st === 'thinking') badge.textContent = '…';

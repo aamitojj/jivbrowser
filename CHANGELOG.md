@@ -11,6 +11,8 @@
 - After OS resume, a resumable download respects the simultaneous-download limit (queued instead of exceeding it).
 - Auto capture's pending timer is cancelled when capture is disarmed.
 - **Clear completed** now removes only completed rows (it used to remove cancelled/failed/interrupted too, losing Retry history).
+- **Address bar:** the first click now selects the whole address (Chrome behaviour), so typing replaces leftover text instead of appending to it (the "hhttps://…" symptom). Omnibox suggestions hand keyboard focus straight back to the address bar if showing the popover moved it.
+- Alt+J is now an app-menu shortcut, so it also works while the address bar or a page has focus. Normal-mode mascot is greyed; "AI is off" chat note is no longer shown as an error; quick-action chips wrap in the side panel.
 - Keep-awake text is platform-neutral.
 ### Not changed / limitations
 - No new networking change for Cloudflare: the v0.7.5 consistent-identity fix was re-audited and kept. Sites can still refuse Jiv; Jiv does not work around blocks.
