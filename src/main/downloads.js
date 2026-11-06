@@ -209,9 +209,9 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       data.removeDownload(id); onChange(null); return true;
     },
     clear() {
-      const keepStates = new Set(['progressing', 'paused', 'queued', 'dangerous']);
-      for (const d of data.listDownloads()) {
-        if (keepStates.has(d.state) || live.has(d.id)) continue;
+      // "Clear completed" removes only completed rows; failed/cancelled/interrupted stay so Retry history is kept
+      for (const d of [...data.listDownloads()]) {
+        if (d.state !== 'completed' || live.has(d.id)) continue;
         data.removeDownload(d.id);
       }
       onChange(null); return true;

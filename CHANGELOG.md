@@ -10,6 +10,7 @@
 - Retry only re-downloads `http(s)` URLs (not `file:`/`blob:`).
 - After OS resume, a resumable download respects the simultaneous-download limit (queued instead of exceeding it).
 - Auto capture's pending timer is cancelled when capture is disarmed.
+- **Clear completed** now removes only completed rows (it used to remove cancelled/failed/interrupted too, losing Retry history).
 - Keep-awake text is platform-neutral.
 ### Not changed / limitations
 - No new networking change for Cloudflare: the v0.7.5 consistent-identity fix was re-audited and kept. Sites can still refuse Jiv; Jiv does not work around blocks.

@@ -159,4 +159,9 @@ test('PR1 review fixes: Keep never overwrites, removing a held file discards it,
   assert.strictEqual(dl.retry('f', wc), false); assert.strictEqual(asked, null);
   assert.strictEqual(dl.retry('h', wc), true); assert.strictEqual(asked, 'https://e/a.zip');
   assert.doesNotMatch(read('src/renderer/internal/settings.js'), /Windows “prevent app suspension”/, 'platform-neutral keep-awake text');
+  rows.push({ id: 'c1', url: 'https://e/c', state: 'completed' }, { id: 'c2', url: 'https://e/d', state: 'cancelled' });
+  dl.clearCompleted();
+  const left = rows.map((r) => r.id);
+  assert.ok(!left.includes('c1'), 'completed cleared');
+  for (const id of ['c2', 'f', 'h']) assert.ok(left.includes(id), `${id} (failed/cancelled/interrupted) kept for Retry`);
 });

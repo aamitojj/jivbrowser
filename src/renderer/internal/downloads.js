@@ -79,7 +79,7 @@ function render() {
 async function load() { items = await safe(api('downloads:list')) || []; render(); }
 
 $('#q').addEventListener('input', render);
-$('#clear').addEventListener('click', async () => { await safe(api('downloads:clear'), 'Finished downloads cleared from the list (files stay on disk)'); load(); });
+$('#clear').addEventListener('click', async () => { await safe(api('downloads:clear'), 'Completed downloads cleared from the list (files stay on disk)'); load(); });
 $('#pauseAll').addEventListener('click', async () => { await safe(api('downloads:pauseAll')); load(); });
 $('#resumeAll').addEventListener('click', async () => { await safe(api('downloads:resumeAll')); load(); });
 document.querySelectorAll('.dl-filters .chip').forEach((btn) => {
