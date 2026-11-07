@@ -41,6 +41,11 @@
 
 # Changelog
 
+## 0.8.1
+
+- Page load failures now show a clear bar naming the real error (address not found, offline, timeout, connection refused/reset, untrusted certificate, secure-connection failure, blocked, invalid response), with the Chromium error name and **Reload / Back / Open in Chrome/Edge** buttons. Nothing happens until you click. Reload does a fresh GET and never resends a form. No bar appears for cancelled or replaced navigations, for frames inside a page, or when a link turned into a download. This replaces the old generic “Could not load …” notice.
+- Downloads: when parallel downloads are on, you can now choose 3 (Chromium's default), 4, 6 or 8 connections per download. This uses Chromium's own `ParallelDownloading` `request_count` parameter. Settings now shows whether parallel downloads are active in this session and whether a restart is needed. Chromium only splits a download when the server supports it: a large file, byte ranges, ETag or Last-Modified, and a plain GET. Jiv cannot see whether a particular download was split. More connections cannot exceed your line speed, and some servers throttle or refuse them.
+
 ## 0.7.5 — 2026-10-27
 ### Fixed
 - **Cloudflare "Verify you are human" repeated in a loop.** The check box (Cloudflare Turnstile) runs in a cross-site iframe from `challenges.cloudflare.com`. In Electron, cross-site iframes, service workers and shared workers ignore the browser's user agent setting and send Electron's default UA (`Chrome/156.0.8078.48 Electron/45.0.0`). So the page said one browser and the check frame another, and Cloudflare's clearance (bound to the UA) never stuck: tick, reload, tick again. Now every frame, worker and request sends the same reduced Chromium UA (`app.userAgentFallback`), with matching `navigator.userAgentData` and `Accept-Language`. Also:

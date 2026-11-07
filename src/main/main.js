@@ -61,6 +61,7 @@ const { createGoogleAccount } = require('./googleAccount');
 const gacctLib = require('../shared/googleAccount');
 const botBlock = require('../shared/botBlock');
 const aiModeLib = require('../shared/aiMode');
+const netErrors = require('../shared/netErrors');
 const challengeGuard = require('../shared/challengeGuard');
 const dockLayout = require('../renderer/dockLayout');
 let aiMode = null; const challenges = challengeGuard.createTracker();
@@ -93,18 +94,19 @@ if (SMOKE) {
 
 // Chromium feature flags must be set before ready. ParallelDownloading is opt-in (desktop Chromium default is off).
 (function applyEarlyChromiumFeatures() {
-  let parallel = false;
+  let parallel = false; let connections = chromiumFeatures.DEFAULT_CONNECTIONS;
   try {
     const settingsPath = path.join(app.getPath('userData'), 'settings.json');
     if (fs.existsSync(settingsPath)) {
       const json = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       parallel = chromiumFeatures.parallelFromSettingsJson(json);
+      connections = chromiumFeatures.connectionsFromSettingsJson(json);
       // Also accept already-merged browserSettings shape written by saveBset
       if (!parallel && json.browser && json.browser.downloads) parallel = !!json.browser.downloads.parallelAccelerated;
     }
   } catch { parallel = false; }
   const existing = app.commandLine.getSwitchValue('enable-features');
-  const plan = chromiumFeatures.planEarlyFlags({ existingEnable: existing, parallelAccelerated: parallel });
+  const plan = chromiumFeatures.planEarlyFlags({ existingEnable: existing, parallelAccelerated: parallel, connections });
   if (plan.enableFeatures) {
     // Re-append merged list so we never drop unrelated features already on the command line
     app.commandLine.appendSwitch('enable-features', plan.enableFeatures);
@@ -349,8 +351,12 @@ function createTab(url, opts = {}) {
     if (!isMain || code === -3) return;
     const http = policy && policy.failedUpgrade(wc.id, u);
     if (http) { wc.loadURL(`jiv://warning/?type=https&url=${encodeURIComponent(http)}`).catch(() => {}); return; }
-    send('notice', { level: 'warn', text: `Could not load ${u}: ${desc}` });
+    if (!netErrors.shouldShow({ isMain, code, downloadAt: t.downloadAt })) return;
+    const e = netErrors.describe(code, desc);
+    t.loadError = { url: u, code };
+    send('infobar', { tabId: t.id, kind: 'loaderror', title: e.title, text: `${e.help} (${e.name}, ${netutil.hostOf(u) || 'this page'})`, errKind: e.kind, url: u });
   });
+  wc.on('did-navigate', () => { if (t.loadError) { t.loadError = null; send('infobar:close', { tabId: t.id, kind: 'loaderror' }); } });
   if (!opts.background) activate(id); else pushTabs();
   if (opts.restore && opts.restore.entries && opts.restore.entries.length) {
     const r = opts.restore; const fallback = () => wc.loadURL(normalizeUrl((r.entries[r.index || 0] || r.entries[0]).url)).catch(() => {});
@@ -600,8 +606,8 @@ function browserHandlers() {
       return { needsRestart: true, activeThisSession: !!(plan.parallelApplied) };
     },
     'downloads:parallelStatus': () => {
-      const plan = global.__jivChromiumFeatures || chromiumFeatures.planEarlyFlags({ parallelAccelerated: !!(b().downloads && b().downloads.parallelAccelerated) });
-      return { setting: !!(b().downloads && b().downloads.parallelAccelerated), activeThisSession: !!plan.parallelApplied, feature: chromiumFeatures.PARALLEL_FEATURE, sources: chromiumFeatures.PARALLEL_SOURCES };
+      const d = b().downloads || {};
+      return { ...chromiumFeatures.parallelStatus({ setting: !!d.parallelAccelerated, connections: d.parallelConnections, plan: global.__jivChromiumFeatures || null }), feature: chromiumFeatures.PARALLEL_FEATURE, sources: chromiumFeatures.PARALLEL_SOURCES };
     },
     // passwords (UI + settings page; never the agent)
     'passwords:list': () => ({ items: data.listPasswords(), never: data.neverSaveList(), incognito: INCOGNITO }),
@@ -1322,6 +1328,16 @@ function registerIpc() {
     if (kind === 'permission') { const fn = pendingPerm.get(id); pendingPerm.delete(id); if (fn) fn(['allow', 'block'].includes(answer) ? answer : 'dismiss'); return true; }
     if (kind === 'popup') { const t = tabs.get(tabId); if (!t) return false; const origin = BrowserData.originOf(t.view.webContents.getURL()); if (answer === 'always' && origin && !INCOGNITO) data.setPerm(origin, 'popups', 'allow'); if (answer === 'open' || answer === 'always') for (const u of t.blockedPopups || []) createTab(u, { afterId: t.id, openerId: t.id }); t.blockedPopups = []; return true; }
     if (kind === 'password') return passwords.respond({ id, action: answer });
+    if (kind === 'loaderror') {
+      const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
+      const url = (t.loadError && t.loadError.url) || wc.getURL();
+      t.loadError = null;
+      // user click only; reloads the failed GET address once (never resubmits a form: loadURL is a fresh GET)
+      if (answer === 'reload') { if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {}); return true; }
+      if (answer === 'back') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); return true; }
+      if (answer === 'external') { if (/^https?:/i.test(url)) openBrowser.openInChromeOrEdge(url, { shell }).catch(() => {}); return true; }
+      return true;
+    }
     if (kind === 'challenge') {
       const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
       if (answer === 'recheck') { refreshChallenge(t, { explicit: true }); return true; }
@@ -1652,6 +1668,7 @@ function setupSession() {
     },
     onStarted: (r) => send('downloads:started', r),
   });
+  ses.on('will-download', (_e, _item, wc) => { const t = wc && tabOfWc(wc); if (t) t.downloadAt = Date.now(); });
   downloads.attach(ses);
   downloads.reconcile();
   if (!downloadPower) {

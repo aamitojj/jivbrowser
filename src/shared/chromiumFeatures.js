@@ -40,21 +40,25 @@ function splitFeatures(raw) {
 }
 
 /** Merge feature names into an --enable-features value without duplicates; stable order. */
+const baseName = (f) => String(f).split(/[<:]/)[0].trim();
+/** Merge feature entries into an --enable-features value without duplicates (by feature name); stable order.
+ * Entries keep their parameters (Feature:param/value — Chromium's documented field-trial-param syntax). An entry
+ * already on the command line wins over one Jiv adds. */
 function mergeEnableFeatures(existing, add = []) {
   const out = [];
   const seen = new Set();
   for (const f of [...splitFeatures(existing), ...add]) {
-    const name = String(f).split('<')[0].trim(); // strip Finch params if any
+    const name = baseName(f);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
-    out.push(name);
+    out.push(String(f).trim());
   }
   return out.join(',');
 }
 
 function removeFeatures(existing, remove = []) {
   const ban = new Set(remove.map((x) => String(x).toLowerCase()));
-  return splitFeatures(existing).filter((f) => !ban.has(f.split('<')[0].toLowerCase())).join(',');
+  return splitFeatures(existing).filter((f) => !ban.has(baseName(f).toLowerCase())).join(',');
 }
 
 /**
@@ -62,25 +66,62 @@ function removeFeatures(existing, remove = []) {
  * `existingEnable` is whatever was already on the command line (may be '').
  * Returns { enableFeatures, parallelRequested, parallelApplied, needsRestartNote }.
  */
-function planEarlyFlags({ existingEnable = '', parallelAccelerated = false } = {}) {
+// Chromium default parallel request count is 3 (parallel_download_utils.cc kParallelRequestCount); the documented
+// feature param is "request_count" (parallel_download_configs.h kParallelRequestCountFinchKey).
+const DEFAULT_CONNECTIONS = 3; const CONNECTION_CHOICES = Object.freeze([3, 4, 6, 8]);
+function clampConnections(n) { const v = Math.round(Number(n)); return CONNECTION_CHOICES.includes(v) ? v : DEFAULT_CONNECTIONS; }
+function parallelEntry(connections) { const c = clampConnections(connections); return c === DEFAULT_CONNECTIONS ? PARALLEL_FEATURE : `${PARALLEL_FEATURE}:request_count/${c}`; }
+/** Connections actually requested by an --enable-features value (null when the feature is not enabled). */
+function connectionsIn(enable) {
+  const e = splitFeatures(enable).find((f) => baseName(f) === PARALLEL_FEATURE);
+  if (!e) return null;
+  const m = /(?:^|[:/])request_count\/(\d+)/.exec(e.slice(PARALLEL_FEATURE.length));
+  return m ? Number(m[1]) : DEFAULT_CONNECTIONS;
+}
+
+function planEarlyFlags({ existingEnable = '', parallelAccelerated = false, connections = DEFAULT_CONNECTIONS } = {}) {
   let enable = existingEnable;
   const parallelRequested = !!parallelAccelerated;
   if (parallelRequested) {
-    enable = mergeEnableFeatures(enable, [PARALLEL_FEATURE]);
+    enable = mergeEnableFeatures(enable, [parallelEntry(connections)]);
   } else {
     // Ensure we do not leave a stale ParallelDownloading if the user turned it off
     // and something else had added it only via our previous launch — we don't strip
     // user-supplied CLI ParallelDownloading from outside; only avoid adding it.
     enable = removeFeatures(enable, []); // no-op strip; turning off = simply don't add
   }
-  const applied = splitFeatures(enable).some((f) => f.split('<')[0] === PARALLEL_FEATURE);
+  const applied = splitFeatures(enable).some((f) => baseName(f) === PARALLEL_FEATURE);
   return {
     enableFeatures: enable,
     parallelRequested,
     parallelApplied: parallelRequested && applied,
+    connectionsRequested: clampConnections(connections),
+    connectionsApplied: parallelRequested && applied ? connectionsIn(enable) : null,
     featureName: PARALLEL_FEATURE,
     sources: PARALLEL_SOURCES,
   };
+}
+
+/** Read parallelConnections from a raw settings.json object (pre-Store). */
+function connectionsFromSettingsJson(json) {
+  try { const d = json && json.browser && json.browser.downloads; return clampConnections(d && d.parallelConnections); } catch { return DEFAULT_CONNECTIONS; }
+}
+
+/**
+ * What the settings page shows: what you asked for vs what this running session actually uses. Chromium decides per
+ * download whether a server qualifies (HTTP/1.1 or HTTP/2, GET, Content-Length >= ~1.3 MB, Accept-Ranges, ETag or
+ * Last-Modified); Jiv cannot see that decision, so it never claims a given server was accelerated.
+ */
+function parallelStatus({ setting = false, connections = DEFAULT_CONNECTIONS, plan = null } = {}) {
+  const active = !!(plan && plan.parallelApplied);
+  const activeConnections = active ? (plan.connectionsApplied || DEFAULT_CONNECTIONS) : 0;
+  const want = !!setting; const wantConn = clampConnections(connections);
+  const restartNeeded = want !== active || (want && active && wantConn !== activeConnections);
+  const text = !want && !active ? 'Off.'
+    : want && active && !restartNeeded ? `On in this session: up to ${activeConnections} connections per large download when the server supports ranges.`
+      : want ? `Restart Jiv Browser to apply${active ? ` (this session uses ${activeConnections} connections)` : ' (not active in this session yet)'}.`
+        : 'Turned off — restart Jiv Browser to stop using parallel downloads (still on in this session).';
+  return { setting: want, connections: wantConn, activeThisSession: active, activeConnections, restartNeeded, text };
 }
 
 /** Read parallelAccelerated from a raw settings.json object (pre-Store). */
@@ -95,5 +136,6 @@ function parallelFromSettingsJson(json) {
 module.exports = {
   PARALLEL_FEATURE, PARALLEL_SOURCES,
   splitFeatures, mergeEnableFeatures, removeFeatures,
-  planEarlyFlags, parallelFromSettingsJson,
+  planEarlyFlags, parallelFromSettingsJson, connectionsFromSettingsJson, parallelStatus, connectionsIn, clampConnections,
+  DEFAULT_CONNECTIONS, CONNECTION_CHOICES,
 };
