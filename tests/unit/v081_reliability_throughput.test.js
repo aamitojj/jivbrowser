@@ -55,3 +55,13 @@ test('net errors: subframes and navigations that became downloads are suppressed
   assert.strictEqual(NE.shouldShow({ isMain: true, code: -105, downloadAt: 1000, now: 7000 }), true);
   assert.strictEqual(NE.shouldShow({ isMain: true, code: -105 }), true);
 });
+test('open-in-another-browser only accepts plain https and reports the browser actually used', async () => {
+  const OB = require('../../src/main/openBrowser');
+  for (const u of ['http://127.0.0.1:18732/', 'file:///etc/passwd', 'javascript:alert(1)', 'https://u:p@x.test/']) {
+    const r = await OB.openInChromeOrEdge(u, { platform: 'linux', exists: () => true, run: () => { throw new Error('must not run'); } });
+    assert.strictEqual(r.ok, false);
+  }
+  let opened = null;
+  const r = await OB.openInChromeOrEdge('https://x.test/a', { platform: 'linux', exists: () => false, shell: { openExternal: async (u) => { opened = u; } } });
+  assert.deepStrictEqual([r.ok, r.browser, opened], [true, 'your default browser', 'https://x.test/a']);
+});

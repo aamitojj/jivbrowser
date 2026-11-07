@@ -1335,7 +1335,13 @@ function registerIpc() {
       // user click only; reloads the failed GET address once (never resubmits a form: loadURL is a fresh GET)
       if (answer === 'reload') { if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {}); return true; }
       if (answer === 'back') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); return true; }
-      if (answer === 'external') { if (/^https?:/i.test(url)) openBrowser.openInChromeOrEdge(url, { shell }).catch(() => {}); return true; }
+      if (answer === 'external') {
+        // openInChromeOrEdge only hands over https pages; say what actually happened instead of failing silently
+        openBrowser.openInChromeOrEdge(url, { shell }).then((r) => send('notice', r && r.ok
+          ? { level: 'info', text: `Opened in ${r.browser}.` }
+          : { level: 'warn', text: (r && r.error) || 'Could not find Chrome or Edge to open this page.' })).catch(() => {});
+        return true;
+      }
       return true;
     }
     if (kind === 'challenge') {

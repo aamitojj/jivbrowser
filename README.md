@@ -9,6 +9,24 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
 
+## What's new in v0.8.1: faster downloads (opt-in) and clearer page errors
+
+**To turn on faster downloads:**
+1. Open **Settings → Downloads**.
+2. Turn on **Parallel downloads**.
+3. Set **Connections per download** to **6**.
+4. Click **Restart now**.
+
+Settings then shows "On in this session: up to 6 connections…".
+
+**What to expect:**
+- Local test (Linux, 127.0.0.1 server limited to about 2 MiB/s per connection, 64 MiB file, hash verified): 32.2 s with it off, 5.3 s with 6 connections.
+- A server that doesn't support byte ranges gave no gain (32.1 s).
+- Real-world speed is **not guaranteed**. There is no gain on servers without ranges, and none when your internet line is the bottleneck. Some servers throttle many connections.
+- The setting stays off unless you turn it on.
+
+**Page errors:** a failed page now shows the real error (for example "Site address not found – ERR_NAME_NOT_RESOLVED") with Reload, Back and, for https pages, Open in another browser. Nothing runs until you click. Certificate checks are unchanged. Install 0.8.1 manually: auto-update from the private repository is unconfirmed and the installer is unsigned, so SmartScreen may warn.
+
 ## What's new in v0.7.5: "this site thinks you're a bot" on US visa sites
 - The US visa sites (ceac.state.gov, travel.state.gov, usvisascheduling.com) use Cloudflare bot protection. Regular Chrome gets the same "Just a moment… / Verify you are human" page on the same network, so the network (VPN, office or data-centre IP) is usually what triggers it.
 - Jiv now looks exactly like a standard Chromium browser on the wire. It sends the reduced user agent `… Chrome/<major>.0.0.0 Safari/537.36`, with no extra `JivBrowser` token and no full build number. The `Sec-CH-UA` hints come first, as in Chromium, and `Accept-Language` matches your language list. The brand is still "Chromium" and never "Google Chrome".

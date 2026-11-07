@@ -43,8 +43,26 @@
 
 ## 0.8.1
 
-- Page load failures now show a clear bar naming the real error (address not found, offline, timeout, connection refused/reset, untrusted certificate, secure-connection failure, blocked, invalid response), with the Chromium error name and **Reload / Back / Open in Chrome/Edge** buttons. Nothing happens until you click. Reload does a fresh GET and never resends a form. No bar appears for cancelled or replaced navigations, for frames inside a page, or when a link turned into a download. This replaces the old generic “Could not load …” notice.
-- Downloads: when parallel downloads are on, you can now choose 3 (Chromium's default), 4, 6 or 8 connections per download. This uses Chromium's own `ParallelDownloading` `request_count` parameter. Settings now shows whether parallel downloads are active in this session and whether a restart is needed. Chromium only splits a download when the server supports it: a large file, byte ranges, ETag or Last-Modified, and a plain GET. Jiv cannot see whether a particular download was split. More connections cannot exceed your line speed, and some servers throttle or refuse them.
+### Page load errors
+- When a page fails to load, a bar now names the real error and its Chromium code (for example `ERR_CONNECTION_REFUSED`). It covers: address not found, offline, timeout, connection refused or reset, untrusted certificate, secure-connection failure, blocked, and invalid response.
+- The bar offers **Reload** and **Back**. For https pages it also offers **Open in another browser**, which uses Chrome or Edge if installed, otherwise your default browser. After you click it, Jiv says which browser it used.
+- Nothing happens until you click. Reload does a fresh GET and never resends a form.
+- No bar appears for cancelled or replaced navigations, for frames inside a page, or when a link turned into a download. This replaces the old generic "Could not load …" notice.
+- Certificate and security checks are unchanged. This gives a clearer diagnosis and fewer spurious notices; it does **not** make any particular site work. The exact message reported against 0.8.0 was not identified.
+
+### Faster downloads (opt-in)
+- With parallel downloads on, you can choose 3 (Chromium's default), 4, 6 or 8 connections per download. This uses Chromium's own `ParallelDownloading` `request_count` parameter.
+- Settings shows whether parallel downloads are active in this session and whether a restart is needed. Parallel downloads stay **off** by default.
+- Measured locally (Linux build, 127.0.0.1 test server limited to about 2 MiB/s per connection, 64 MiB file, SHA-256 verified):
+  - off: 32.16 s
+  - on with 6 connections: 5.33 s, with 6 simultaneous range requests (about 6x)
+  - server without byte ranges, with 6 connections set: 32.12 s, no gain
+- These numbers are not an internet or IDM-equivalence guarantee. Chromium only splits large files from servers that support byte ranges and send ETag or Last-Modified. Your line speed is the ceiling, and some servers limit or refuse many connections.
+
+### Install
+- Install manually: auto-update from the private repository is not confirmed to work.
+- The installer is unsigned, so Windows SmartScreen may warn.
+- Installing over 0.8.0 is intended to keep your settings, but this was not tested on Windows.
 
 ## 0.7.5 — 2026-10-27
 ### Fixed
