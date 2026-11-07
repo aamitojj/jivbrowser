@@ -255,11 +255,12 @@
       if (ib.kind === 'permission') { text = `${hostOf(ib.origin) || ib.origin} wants to ${PERM[ib.perm] || 'use ' + ib.perm}`; btns = [['Allow', 'allow', 'primary'], ['Block', 'block', '']]; }
       else if (ib.kind === 'popup') { text = `Pop-ups blocked on this page (${ib.count || 1})`; btns = [['Open them', 'open', ''], ['Always allow pop-ups from this site', 'always', ''], ['Done', 'dismiss', 'primary']]; }
       else if (ib.kind === 'password') { text = `Save password${ib.username ? ` for ${ib.username}` : ''} on ${hostOf(ib.origin) || ib.origin}?${ib.update ? ' (updates the saved one)' : ''}`; btns = [[ib.update ? 'Update' : 'Save', 'save', 'primary'], ['Never for this site', 'never', '']]; }
+      else if (ib.kind === 'loaderror') { text = `${ib.title || 'This page could not be loaded'}. ${ib.text || ''}`; btns = [['Reload', 'reload', 'primary'], ['Back', 'back', '']]; if (/^https:/i.test(ib.url || '')) btns.push(['Open in another browser', 'external', '']); }
       else if (ib.kind === 'challenge') { text = `${ib.title || 'Verification check'}: ${ib.text || ''}`; btns = [["I've finished the check", 'recheck', 'primary'], ['Open this page in Chrome/Edge', 'external', '']]; }
       else if (ib.kind === 'botblock') { text = `${ib.title || 'This site thinks you might be a bot'}. ${ib.text || ''}`; btns = [['Reload', 'reload', 'primary'], ...(ib.adblock ? [['Turn off ad blocker for this site', 'adblock', '']] : []), ['Open this page in Chrome/Edge', 'external', '']]; }
       else if (ib.kind === 'googleblock') { text = `${ib.title || 'Google didn’t let this sign-in finish'}. ${ib.text || ''}`; btns = [['Try again', 'retry', 'primary'], ['Sign in with a passkey', 'passkey', ''], ['Use “Sign in with Google” on sites', 'sites', '']]; }
       else continue;
-      box.append(el('div', { class: 'infobar ' + ib.kind, 'data-kind': ib.kind, 'data-id': ib.id || '' }, el('span', { class: 'ii', text: ib.kind === 'password' ? '🔑' : ib.kind === 'popup' ? '⧉' : ib.kind === 'googleblock' ? 'G' : (ib.kind === 'botblock' || ib.kind === 'challenge') ? '🛡' : '🛈' }), el('span', { class: 'it', text }),
+      box.append(el('div', { class: 'infobar ' + ib.kind, 'data-kind': ib.kind, 'data-id': ib.id || '' }, el('span', { class: 'ii', text: ib.kind === 'password' ? '🔑' : ib.kind === 'popup' ? '⧉' : ib.kind === 'googleblock' ? 'G' : (ib.kind === 'botblock' || ib.kind === 'challenge') ? '🛡' : ib.kind === 'loaderror' ? '⚠' : '🛈' }), el('span', { class: 'it', text }),
         ...btns.map(([l, v, c]) => el('button', { class: 'pill ' + c, text: l, onclick: () => reply(v) })), el('button', { class: 'icon x', title: 'Close', text: '✕', onclick: () => reply('dismiss') })));
     }
   }

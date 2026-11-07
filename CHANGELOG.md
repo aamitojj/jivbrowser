@@ -41,6 +41,29 @@
 
 # Changelog
 
+## 0.8.1
+
+### Page load errors
+- When a page fails to load, a bar now names the real error and its Chromium code (for example `ERR_CONNECTION_REFUSED`). It covers: address not found, offline, timeout, connection refused or reset, untrusted certificate, secure-connection failure, blocked, and invalid response.
+- The bar offers **Reload** and **Back**. For https pages it also offers **Open in another browser**, which uses Chrome or Edge if installed, otherwise your default browser. After you click it, Jiv says which browser it used.
+- Nothing happens until you click. Reload does a fresh GET and never resends a form.
+- No bar appears for cancelled or replaced navigations, for frames inside a page, or when a link turned into a download. This replaces the old generic "Could not load …" notice.
+- Certificate and security checks are unchanged. This gives a clearer diagnosis and fewer spurious notices; it does **not** make any particular site work. The exact message reported against 0.8.0 was not identified.
+
+### Faster downloads (opt-in)
+- With parallel downloads on, you can choose 3 (Chromium's default), 4, 6 or 8 connections per download. This uses Chromium's own `ParallelDownloading` `request_count` parameter.
+- Settings shows whether parallel downloads are active in this session and whether a restart is needed. Parallel downloads stay **off** by default.
+- Measured locally (Linux build, 127.0.0.1 test server limited to about 2 MiB/s per connection, 64 MiB file, SHA-256 verified):
+  - off: 32.16 s
+  - on with 6 connections: 5.33 s, with 6 simultaneous range requests (about 6x)
+  - server without byte ranges, with 6 connections set: 32.12 s, no gain
+- These numbers are not an internet or IDM-equivalence guarantee. Chromium only splits large files from servers that support byte ranges and send ETag or Last-Modified. Your line speed is the ceiling, and some servers limit or refuse many connections.
+
+### Install
+- Install manually: auto-update from the private repository is not confirmed to work.
+- The installer is unsigned, so Windows SmartScreen may warn.
+- Installing over 0.8.0 is intended to keep your settings, but this was not tested on Windows.
+
 ## 0.7.5 — 2026-10-27
 ### Fixed
 - **Cloudflare "Verify you are human" repeated in a loop.** The check box (Cloudflare Turnstile) runs in a cross-site iframe from `challenges.cloudflare.com`. In Electron, cross-site iframes, service workers and shared workers ignore the browser's user agent setting and send Electron's default UA (`Chrome/156.0.8078.48 Electron/45.0.0`). So the page said one browser and the check frame another, and Cloudflare's clearance (bound to the UA) never stuck: tick, reload, tick again. Now every frame, worker and request sends the same reduced Chromium UA (`app.userAgentFallback`), with matching `navigator.userAgentData` and `Accept-Language`. Also:

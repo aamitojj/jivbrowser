@@ -75,6 +75,10 @@ function merge(cur, partial = {}) {
         p.downloads && 'parallelAccelerated' in p.downloads ? p.downloads.parallelAccelerated : undefined,
         bool(c.downloads && c.downloads.parallelAccelerated, false)
       ),
+      parallelConnections: (() => {
+        const raw = (p.downloads && 'parallelConnections' in p.downloads) ? p.downloads.parallelConnections : (c.downloads && c.downloads.parallelConnections);
+        const n = Math.round(Number(raw)); return [3, 4, 6, 8].includes(n) ? n : 3;
+      })(),
     },
     mouseGestures: (() => {
       const base = { enabled: false, thresholdPx: 40 };

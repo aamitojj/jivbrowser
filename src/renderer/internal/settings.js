@@ -325,6 +325,12 @@ async function downloadsSection() {
   const conc = h('select', { 'aria-label': 'Maximum simultaneous downloads' },
     ...[1, 2, 3, 4, 5, 6, 8, 10].map((n) => h('option', { value: String(n), selected: (B.downloads.maxConcurrent || 3) === n, text: String(n) })));
   conc.addEventListener('change', () => save({ downloads: { ...B.downloads, maxConcurrent: Number(conc.value) || 3 } }, 'Saved'));
+  const parConn = h('select', { 'aria-label': 'Connections per download' },
+    ...[3, 4, 6, 8].map((n) => h('option', { value: String(n), selected: (B.downloads.parallelConnections || 3) === n, text: n === 3 ? '3 (Chromium default)' : String(n) })));
+  const parStat = h('span', { class: 'sub', 'aria-live': 'polite', 'data-testid': 'parallel-status' });
+  const drawPar = async () => { const st = await safe(api('downloads:parallelStatus')); if (st) parStat.textContent = st.text; };
+  parConn.addEventListener('change', async () => { await save({ downloads: { ...B.downloads, parallelConnections: Number(parConn.value) || 3 } }, 'Saved — restart Jiv Browser to apply'); drawPar(); });
+  drawPar();
   return section('downloads', 'Downloads', card(
     row('Location', null, loc, h('button', { text: 'Change', onclick: async () => { const r = await safe(api('downloads:pickDir')); if (r) { loc.textContent = r; B.downloads.dir = r; toast('Saved'); } } })),
     toggleRow('Ask where to save each file before downloading', null, () => B.downloads.ask, (v) => save({ downloads: { ...B.downloads, ask: v } }, 'Saved')),
@@ -332,7 +338,10 @@ async function downloadsSection() {
     toggleRow('Parallel downloads (faster when the server allows it)', 'Off by default — Chromium’s own ParallelDownloading (same as chrome://flags/#enable-parallel-downloading). Splits large files into a few HTTP Range requests. Needs a restart to apply. Helps only when the server supports ranges; single-stream, DRM and many protected files stay one connection. Not a custom downloader: Jiv does not spoof the browser or bypass server limits.', () => !!(B.downloads && B.downloads.parallelAccelerated), async (v) => {
       await save({ downloads: { ...B.downloads, parallelAccelerated: v } }, 'Saved — restart Jiv Browser to apply');
       await safe(api('downloads:parallelRestartHint'));
-    })),
+      drawPar();
+    }),
+    row('Connections per download', 'Used only when parallel downloads are on and the server allows it. 3 is Chromium’s default. More connections can help when a server limits each connection; it cannot go faster than your internet line, and some servers refuse or slow down many connections. Needs a restart.', parConn),
+    row('Parallel downloads status', null, parStat)),
     card(
       toggleRow('Keep awake while downloading', 'Off by default. Asks the operating system to keep the computer from sleeping (no display wake lock) only while a file is actively transferring, so the screen can turn off but the PC may stay awake. Lid-close, hibernate, forced sleep and OS policy still win. Nothing downloads while the laptop is actually asleep or powered off.', () => !!(B.downloadPower && B.downloadPower.keepAwakeWhileDownloading), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeWhileDownloading: v } }, 'Saved')),
       toggleRow('Also keep awake on battery', 'Off by default. Only matters when “Keep awake while downloading” is on. Uses more battery; leave off unless you need it.', () => !!(B.downloadPower && B.downloadPower.keepAwakeOnBattery), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeOnBattery: v } }, 'Saved')),
