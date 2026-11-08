@@ -52,6 +52,7 @@ const { createDownloads } = require('./downloads');
 const { createDownloadPower } = require('./downloadPower');
 const { createDownloadTray } = require('./downloadTray');
 const gesturesLib = require('../shared/gestures');
+const swipeLib = require('../shared/swipeNav');
 const downloadPowerPolicy = require('../shared/downloadPowerPolicy');
 const chromiumFeatures = require('../shared/chromiumFeatures');
 const internal = require('./internal');
@@ -1377,6 +1378,20 @@ function registerIpc() {
     if (!isTabWc(e.sender)) throw new Error('forbidden');
     return gestureConfigFor(e.sender);
   });
+  // Touchpad swipe: the page (isolated-world preload, trusted wheel events only) may ask for history state and for
+  // back/forward only. Main re-checks the sender is a tab's main frame, the setting, the blocklist and real history.
+  const swipeSender = (e) => isTabWc(e.sender) && e.senderFrame && e.senderFrame === e.sender.mainFrame && swipeConfigFor(e.sender).allowed;
+  ipcMain.handle('gesture:swipeHistory', (e) => {
+    if (!swipeSender(e)) return { back: false, forward: false };
+    const h = e.sender.navigationHistory; return { back: !!h.canGoBack(), forward: !!h.canGoForward() };
+  });
+  ipcMain.handle('gesture:swipe', (e, dir) => {
+    if (!swipeSender(e)) return { ok: false, reason: 'disabled' };
+    if (dir !== 'back' && dir !== 'forward') return { ok: false, reason: 'denied' };
+    const h = e.sender.navigationHistory;
+    if (dir === 'back' ? !h.canGoBack() : !h.canGoForward()) return { ok: false, reason: 'no-history' };
+    return { ok: runGestureAction(dir, e.sender), action: dir };
+  });
   ipcMain.handle('gesture:action', (e, action) => {
     if (!isTabWc(e.sender)) throw new Error('forbidden');
     if (!e.senderFrame || e.senderFrame !== e.sender.mainFrame) throw new Error('forbidden (frame)');
@@ -1578,7 +1593,20 @@ function gestureConfigFor(wc) {
     isNoActHost: (u) => gacctLib.isNoActHost(u),
     isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
   });
-  return { ...g, allowed };
+  return { ...g, allowed, swipe: swipeConfigFor(wc) };
+}
+
+/** Two-finger touchpad swipe: on by default, separate from the (off by default) right-drag gestures, same blocklist. */
+function swipeConfigFor(wc) {
+  const s = swipeLib.sanitizeConfig(bset().touchpadSwipe);
+  const url = wc && !wc.isDestroyed() ? wc.getURL() : '';
+  const allowed = gesturesLib.pageAllowsGestures(url, {
+    enabled: s.enabled,
+    isProtectedVisaHost: (u) => visaSites.isProtectedVisaHost(u),
+    isNoActHost: (u) => gacctLib.isNoActHost(u),
+    isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
+  });
+  return { enabled: s.enabled, allowed };
 }
 
 function runGestureAction(action, wc) {

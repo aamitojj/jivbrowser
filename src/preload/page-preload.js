@@ -897,4 +897,50 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     if (!e.isTrusted) return;
     if (Date.now() < menuLatchUntil) { e.preventDefault(); e.stopPropagation(); }
   }, true);
+
+  // ---------- Two-finger touchpad swipe → Back / Forward (on by default; Settings → Gestures) ----------
+  let SW = null; try { SW = require('../shared/swipeNav'); } catch { SW = null; }
+  if (SW) {
+    const rec = SW.createRecognizer();
+    let endTimer = null; let hist = { back: false, forward: false }; let arrow = null;
+    const swipeOn = () => !!(cfg && cfg.swipe && cfg.swipe.allowed);
+    const getStyle = (el) => { try { return getComputedStyle(el); } catch { return {}; } };
+    const hideArrow = () => { if (arrow) { arrow.remove(); arrow = null; } };
+    const showArrow = (dir, progress) => {
+      if (!(dir === 'back' ? hist.back : hist.forward)) { hideArrow(); return; }
+      if (!arrow) {
+        arrow = document.createElement('div'); arrow.setAttribute('data-jiv-swipe', '1'); arrow.setAttribute('aria-hidden', 'true');
+        arrow.style.cssText = 'position:fixed;top:50%;z-index:2147483647;width:44px;height:44px;margin-top:-22px;border-radius:50%;background:#1a73e8;color:#fff;font:bold 24px/44px system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.3);transition:opacity .08s';
+        document.documentElement.appendChild(arrow);
+      }
+      arrow.textContent = dir === 'back' ? '←' : '→';
+      arrow.style.left = dir === 'back' ? '12px' : ''; arrow.style.right = dir === 'back' ? '' : '12px';
+      arrow.style.opacity = String(0.25 + 0.75 * progress);
+      arrow.style.transform = `scale(${progress >= 1 ? 1.1 : 0.7 + 0.3 * progress})`;
+    };
+    const finish = () => {
+      endTimer = null; hideArrow();
+      const r = rec.end(performance.now());
+      if (r.state === 'fire' && (r.dir === 'back' ? hist.back : hist.forward)) ipcRenderer.invoke('gesture:swipe', r.dir).catch(() => {});
+    };
+    // Bubble phase on window: runs after the page's own wheel handlers, so e.defaultPrevented is meaningful. Passive: we never block scrolling.
+    window.addEventListener('wheel', (e) => {
+      if (!e.isTrusted || !swipeOn()) return;
+      const t = performance.now();
+      const newBurst = !endTimer;
+      let pageOwned = false; let blocked = false;
+      if (newBurst && e.deltaX) {
+        const sign = e.deltaX < 0 ? -1 : 1;
+        const c = SW.classifyTarget(e.target, sign, { getStyle, root: document.scrollingElement || document.documentElement, isEditable: (el) => G.isEditableTarget(el), hasSelection: () => G.hasTextSelection() });
+        pageOwned = c.pageOwned; blocked = !!c.blocked;
+        ipcRenderer.invoke('gesture:swipeHistory').then((x) => { if (x) hist = x; }).catch(() => {});
+      }
+      const r = rec.feed({ t, dx: e.deltaX, dy: e.deltaY, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey, deltaMode: e.deltaMode, defaultPrevented: e.defaultPrevented, pageOwned, blocked });
+      if (r.state === 'preview') showArrow(r.dir, r.progress); else if (r.state === 'cancel' || r.state === 'cooldown') hideArrow();
+      if (endTimer) clearTimeout(endTimer);
+      endTimer = setTimeout(finish, rec.options.burstGapMs);
+    }, { passive: true });
+    window.addEventListener('blur', () => { if (endTimer) { clearTimeout(endTimer); endTimer = null; } rec.end(-1e9); hideArrow(); });
+  }
+
 })();

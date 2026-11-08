@@ -41,6 +41,37 @@
 
 # Changelog
 
+## 0.8.2
+
+### Two-finger touchpad swipe: Back / Forward (on by default)
+- Swipe two fingers right to go Back and left to go Forward, as in Chrome. An arrow appears first, and Jiv navigates once when you lift your fingers.
+- Moving vertically, reversing direction, or making a short swipe cancels it. Trailing momentum is ignored.
+- It only acts when the page and the element under the pointer cannot scroll any further sideways, judged at the start of the swipe. Carousels, wide tables and horizontally scrolling pages keep scrolling normally, including right-to-left (RTL) pages.
+- It never acts when:
+  - Ctrl is held (pinch-zoom), or Shift, Alt or Win/Cmd is held
+  - you are in a text field or have text selected
+  - the pointer is over canvas, maps, apps or frames
+  - the page handled the scroll itself, or the site opted out with `overscroll-behavior-x`
+  - the page is on the existing gesture blocklist (sign-in, visa, payment and checkout, captcha, jiv:// pages)
+  - there is no history in that direction
+- Turn it off under **Settings → Gestures**. The right-button drag gestures are separate and still off by default.
+- How it works: Electron has no Windows touchpad-swipe API, so Jiv reads the sideways scroll events the touchpad sends.
+- **Limits:**
+  - A mouse wheel that tilts sideways sends the same signal and cannot be told apart. Turn the setting off if that causes accidental navigation.
+  - This is not Chrome's native overscroll animation.
+  - Not yet tested on a real Windows touchpad. Behaviour depends on the driver (precision touchpads are expected to work).
+
+### Jiv Trade: demo removed
+- Jiv Trade no longer ships synthetic data:
+  - the demo stocks (DEMO-RELIANCE and the others), demo prices and market depth
+  - the demo option chain and demo event radar
+  - the "Load demo" ledger button, the simulated GTT rejection, and the synthetic backtest
+- Until Zerodha Kite is connected you now see "Not connected" or "unavailable" states:
+  - Backtest asks you to connect Kite.
+  - OI Pro uses NSE's public option chain, or shows that it is unavailable.
+- The untouched seeded "Demo" watchlist becomes an empty "Watchlist". Demo symbols are removed from your other lists. Your own symbols, other lists, paper positions, journal, ledger and history are kept.
+- The real Zerodha connection, paper/live modes, the live-mode phrase, risk limits, order confirmation, emergency stop and AI gates are unchanged. Jiv still starts in PAPER mode and never switches to LIVE by itself.
+
 ## 0.8.1
 
 ### Page load errors

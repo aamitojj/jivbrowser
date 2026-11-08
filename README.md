@@ -9,6 +9,11 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
 
+## What's new in v0.8.2: two-finger swipe Back/Forward, and no demo in Jiv Trade
+
+- **Touchpad swipe:** two fingers right goes Back, two fingers left goes Forward. It is on by default and can be turned off under Settings → Gestures. It only acts when the page cannot scroll further sideways, and never while zooming, typing or selecting text. A sideways-tilting mouse wheel sends the same signal. Not yet tested on a real Windows touchpad.
+- **Jiv Trade:** no more demo stocks, prices or sample data. Until you connect Zerodha Kite you see honest "Not connected" or "unavailable" states. Paper mode, live safeguards and your saved data are unchanged.
+
 ## What's new in v0.8.1: faster downloads (opt-in) and clearer page errors
 
 **To turn on faster downloads:**

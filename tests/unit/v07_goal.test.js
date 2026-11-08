@@ -301,7 +301,8 @@ test('wiring: kill switch stops the run; stop needs a real click; settings locke
   r.guard.kill('test'); await r.tick(1500);
   assert.equal(r.goal.H.goalState().run.state, 'stopped');
 });
-test('wiring: DEMO backtest is labelled DEMO and deterministic', async () => {
+test('wiring: DEMO backtest is labelled DEMO and deterministic (smoke-only synthetic data)', async (t) => {
+  const SIM = require('../../src/shared/trading/sim'); SIM.setEnabled(true); t.after(() => SIM.setEnabled(false));
   const r = rig(); r.goal.H.goalSave({ universe: 'watchlist' });
   const a = await r.goal.H.goalBacktest({ days: 30 }); const b = await r.goal.H.goalBacktest({ days: 30 });
   assert.equal(a.demo, true); assert.match(a.source, /^DEMO/); assert.ok(a.caveats[0].startsWith('DEMO'));
@@ -324,4 +325,10 @@ test('planner: rate-limited entry re-arms; rate-limited stop-loss is retried fir
   pl.onPlaceFailed(p.id, 'sl', 'Rate limit', 'rate'); assert.equal(pl.get(p.id).state, 'protecting');
   const r = pl.onTick({ instrument_token: 1, last_price: 100.5 }); assert.equal(r[0].role, 'sl'); assert.equal(r[0].order.trigger_price, 98);
   assert.equal(pl.onPlaceFailed(p.id, 'sl', 'broker down')[0].level, 'critical', 'a real failure still alerts');
+});
+
+test('v0.8.2 no demo: backtest without Kite refuses honestly instead of using synthetic prices', async () => {
+  const SIM = require('../../src/shared/trading/sim'); assert.equal(SIM.enabled(), false); assert.deepEqual(SIM.DEMO, []);
+  const r = rig(); r.goal.H.goalSave({ universe: 'watchlist' });
+  await assert.rejects(() => r.goal.H.goalBacktest({ days: 30 }), /connect Zerodha Kite/i);
 });

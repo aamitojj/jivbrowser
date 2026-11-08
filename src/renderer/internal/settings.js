@@ -412,7 +412,9 @@ function gesturesSection() {
     thr.value = String(n);
     save({ mouseGestures: { ...(B.mouseGestures || {}), thresholdPx: n } }, 'Saved');
   });
-  return section('gestures', 'Mouse gestures', card(
+  return section('gestures', 'Gestures', card(
+    toggleRow('Two-finger swipe to go Back / Forward', 'On by default. Swipe two fingers left or right on your touchpad, like Chrome. An arrow shows first; lift your fingers to go. Swiping back the other way or moving vertically cancels. It only works when the page cannot scroll further sideways, so carousels, tables and wide pages scroll normally. A mouse with a sideways-tilting wheel sends the same signal, so turn this off if that triggers it by accident.', () => !(B.touchpadSwipe && B.touchpadSwipe.enabled === false), (v) => save({ touchpadSwipe: { enabled: v } }, 'Saved'))),
+    card(
     toggleRow('Enable mouse gestures', 'Off by default. Hold the right mouse button and drag. A short drag still opens the normal right-click menu.', () => !!(B.mouseGestures && B.mouseGestures.enabled), (v) => save({ mouseGestures: { ...(B.mouseGestures || { thresholdPx: 40 }), enabled: v } }, 'Saved')),
     row('Minimum drag distance', 'Pixels before a gesture counts (16–120). Smaller = more sensitive.', thr),
     row('Left', null, h('span', { class: 'mono sub', text: 'Back' })),

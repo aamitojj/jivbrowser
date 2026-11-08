@@ -1,12 +1,19 @@
 'use strict';
-/** Demo market feed (random walk with 5-level depth) so paper mode and the UI work without a Kite subscription. Clearly labelled DEMO. */
-const DEMO = [
+/**
+ * Synthetic market feed (random walk with 5-level depth). Since v0.8.2 it is OFF in the shipped app: Jiv Trade shows
+ * only real data (Kite / NSE public) or an honest "not connected / unavailable" state. It is switched on only for the
+ * automated smoke run (deterministic screenshots) via setEnabled(true). While off, DEMO is an empty list, so every
+ * code path that used to fall back to synthetic symbols/prices finds nothing.
+ */
+const LIST = Object.freeze([
   { instrument_token: 9000001, exchange: 'NSE', tradingsymbol: 'DEMO-RELIANCE', name: 'Demo Reliance', base: 1400, tick_size: 0.1, lot_size: 1, instrument_type: 'EQ' },
   { instrument_token: 9000002, exchange: 'NSE', tradingsymbol: 'DEMO-INFY', name: 'Demo Infosys', base: 1500, tick_size: 0.1, lot_size: 1, instrument_type: 'EQ' },
   { instrument_token: 9000003, exchange: 'NSE', tradingsymbol: 'DEMO-TCS', name: 'Demo TCS', base: 3100, tick_size: 0.1, lot_size: 1, instrument_type: 'EQ' },
   { instrument_token: 9000004, exchange: 'NSE', tradingsymbol: 'DEMO-HDFCBANK', name: 'Demo HDFC Bank', base: 950, tick_size: 0.05, lot_size: 1, instrument_type: 'EQ' },
   { instrument_token: 9000005, exchange: 'NSE', tradingsymbol: 'DEMO-SBIN', name: 'Demo SBI', base: 820, tick_size: 0.05, lot_size: 1, instrument_type: 'EQ' },
-];
+]);
+let enabled = false;
+const isDemoToken = (t) => Number(t) >= 9000000 && Number(t) < 9000100;
 function rng(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
 class DemoFeed {
   constructor({ seed = Date.now() } = {}) { this.r = rng(seed); this.st = new Map(); }
@@ -31,4 +38,9 @@ class DemoFeed {
     return out;
   }
 }
-module.exports = { DEMO, DemoFeed };
+module.exports = {
+  get DEMO() { return enabled ? LIST : []; },
+  DemoFeed, isDemoToken,
+  enabled: () => enabled,
+  setEnabled: (v) => { enabled = !!v; },
+};

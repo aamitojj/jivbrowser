@@ -30,6 +30,7 @@ function defaults() {
     spellcheck: true, spellLangs: ['en-US'],
     downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false },
     mouseGestures: { enabled: false, thresholdPx: 40 },
+    touchpadSwipe: { enabled: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
   };
@@ -88,6 +89,11 @@ function merge(cur, partial = {}) {
       const thrRaw = 'thresholdPx' in partial ? partial.thresholdPx : cur.thresholdPx;
       const thr = Number(thrRaw); const thresholdPx = Number.isFinite(thr) ? Math.max(16, Math.min(120, Math.round(thr))) : base.thresholdPx;
       return { enabled, thresholdPx };
+    })(),
+    touchpadSwipe: (() => {
+      const cur = (c.touchpadSwipe && typeof c.touchpadSwipe === 'object') ? c.touchpadSwipe : {};
+      const partial = (p.touchpadSwipe && typeof p.touchpadSwipe === 'object') ? p.touchpadSwipe : {};
+      return { enabled: bool(partial.enabled, bool(cur.enabled, true)) };
     })(),
     downloadPower: (() => {
       const base = { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false };

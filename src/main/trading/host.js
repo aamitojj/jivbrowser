@@ -41,7 +41,22 @@ const { createGoal } = require('./goal');
 const LIVE_PHRASE = 'I UNDERSTAND LIVE TRADING';
 const SECRETS = 'trading-secrets.bin';
 const DISCLAIMER = 'Jiv Trading is a tool, not investment advice. Jiv and its authors are not SEBI-registered investment advisers or research analysts. Scanner output and AI text are mechanical ideas for your own research. Trading involves risk of loss; you are responsible for every order. Automated orders via Kite Connect are subject to SEBI\'s retail algo framework (static IP, <10 orders/sec) and Zerodha\'s terms.';
-const SETTINGS_DEFAULTS = { mode: 'paper', limits: { ...LIMIT_DEFAULTS }, marketProtection: -1, watchlists: [{ name: 'Demo', items: sim.DEMO.map((d) => ({ exchange: d.exchange, tradingsymbol: d.tradingsymbol, instrument_token: d.instrument_token })) }], alerts: [], rules: [], plans: [], journal: [], proposals: [], filters: { ...universe.DEFAULT_FILTERS }, thin: { maxPctAdv: 1 }, redirectUrl: 'http://127.0.0.1:5010/kite/callback', disclaimerAccepted: false, newsSources: { nse: true, bse: true, google: true, moneycontrol: false, et: false, deals: true }, newsAlerts: true, newsSeen: [], riskPct: 1 };
+const SETTINGS_DEFAULTS = { mode: 'paper', limits: { ...LIMIT_DEFAULTS }, marketProtection: -1, watchlists: [{ name: 'Watchlist', items: [] }], alerts: [], rules: [], plans: [], journal: [], proposals: [], filters: { ...universe.DEFAULT_FILTERS }, thin: { maxPctAdv: 1 }, redirectUrl: 'http://127.0.0.1:5010/kite/callback', disclaimerAccepted: false, newsSources: { nse: true, bse: true, google: true, moneycontrol: false, et: false, deals: true }, newsAlerts: true, newsSeen: [], riskPct: 1 };
+
+/**
+ * v0.8.2: the seeded "Demo" watchlist (name exactly 'Demo', every item a synthetic DEMO- token) becomes an empty
+ * 'Watchlist'. Anything the user added keeps its place; other lists, paper positions, journal and history are untouched.
+ */
+function migrateDemoWatchlists(lists, { demoOn = false } = {}) {
+  if (demoOn) return Array.isArray(lists) && lists.length ? lists : [{ name: 'Demo', items: sim.DEMO.map((d) => ({ exchange: d.exchange, tradingsymbol: d.tradingsymbol, instrument_token: d.instrument_token })) }];
+  if (!Array.isArray(lists) || !lists.length) return [{ name: 'Watchlist', items: [] }];
+  return lists.map((w) => {
+    const items = Array.isArray(w && w.items) ? w.items : [];
+    const seeded = w && w.name === 'Demo' && items.every((i) => sim.isDemoToken(i && i.instrument_token) && /^DEMO-/.test(String(i.tradingsymbol)));
+    if (seeded) return { ...w, name: 'Watchlist', items: [] };
+    return { ...w, items: items.filter((i) => !(sim.isDemoToken(i && i.instrument_token) && /^DEMO-/.test(String(i.tradingsymbol)))) };
+  });
+}
 
 function createTrading(deps) {
   const { store, electron, providers, activeProvider, userData, SMOKE = false, preload, html, icon, now = () => Date.now() } = deps;
@@ -50,14 +65,17 @@ function createTrading(deps) {
   let goal = null; // v0.7 Daily Goal mode
   let twin = null; let loginWin = null; let kite = null; let ticker = null; let demoTimer = null; let pollTimer = null; let warmTimer = null; let statusTimer = null; let saveTimer = null;
   let tickerStatus = { state: 'off' }; let timeSync = null; let instruments = []; const tokenMap = new Map(); const lastTick = new Map(); const pendingPush = new Map(); let pushTimer = null;
+  sim.setEnabled(!!SMOKE); // synthetic demo market only for the automated smoke run, never in the shipped app
   const feed = new sim.DemoFeed({});
   for (const d of sim.DEMO) tokenMap.set(d.instrument_token, d);
   const nse = new NseClient({ cacheDir: userData });
   let newsSvc = null; let newsTimer = null; let tomTimer = null;
 
   // ---------- persistence ----------
-  const S = { ...SETTINGS_DEFAULTS, ...store.readJson('trading.json', {}) };
+  const stored = store.readJson('trading.json', {});
+  const S = { ...SETTINGS_DEFAULTS, ...stored };
   S.limits = { ...LIMIT_DEFAULTS, ...(S.limits || {}) };
+  S.watchlists = migrateDemoWatchlists(stored && stored.watchlists, { demoOn: sim.enabled() });
   S.newsSources = { ...SETTINGS_DEFAULTS.newsSources, ...(S.newsSources || {}) };
   newsSvc = new NewsService({ nse, now, sources: S.newsSources });
   if (S.mode === 'live') S.mode = 'paper'; // always start in paper; live must be re-confirmed each session
@@ -608,7 +626,7 @@ function createTrading(deps) {
   function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (tomorrowCache && tomorrowCache.session === x.date) return; buildTomorrow({}).catch(() => {}); }
 
   function state() {
-    return { theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -740,4 +758,4 @@ function createTrading(deps) {
   };
   return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal } };
 }
-module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER };
+module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };
