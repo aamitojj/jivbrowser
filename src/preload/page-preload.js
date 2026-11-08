@@ -902,7 +902,7 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
   let SW = null; try { SW = require('../shared/swipeNav'); } catch { SW = null; }
   if (SW) {
     const rec = SW.createRecognizer();
-    let endTimer = null; let hist = { back: false, forward: false }; let arrow = null;
+    let hist = { back: false, forward: false }; let arrow = null;
     const swipeOn = () => !!(cfg && cfg.swipe && cfg.swipe.allowed);
     const getStyle = (el) => { try { return getComputedStyle(el); } catch { return {}; } };
     const hideArrow = () => { if (arrow) { arrow.remove(); arrow = null; } };
@@ -918,29 +918,17 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
       arrow.style.opacity = String(0.25 + 0.75 * progress);
       arrow.style.transform = `scale(${progress >= 1 ? 1.1 : 0.7 + 0.3 * progress})`;
     };
-    const finish = () => {
-      endTimer = null; hideArrow();
-      const r = rec.end(performance.now());
-      if (r.state === 'fire' && (r.dir === 'back' ? hist.back : hist.forward)) ipcRenderer.invoke('gesture:swipe', r.dir).catch(() => {});
-    };
-    // Bubble phase on window: runs after the page's own wheel handlers, so e.defaultPrevented is meaningful. Passive: we never block scrolling.
-    window.addEventListener('wheel', (e) => {
-      if (!e.isTrusted || !swipeOn()) return;
-      const t = performance.now();
-      const newBurst = !endTimer;
-      let pageOwned = false; let blocked = false;
-      if (newBurst && e.deltaX) {
-        const sign = e.deltaX < 0 ? -1 : 1;
-        const c = SW.classifyTarget(e.target, sign, { getStyle, root: document.scrollingElement || document.documentElement, isEditable: (el) => G.isEditableTarget(el), hasSelection: () => G.hasTextSelection() });
-        pageOwned = c.pageOwned; blocked = !!c.blocked;
-        ipcRenderer.invoke('gesture:swipeHistory').then((x) => { if (x) hist = x; }).catch(() => {});
-      }
-      const r = rec.feed({ t, dx: e.deltaX, dy: e.deltaY, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey, deltaMode: e.deltaMode, defaultPrevented: e.defaultPrevented, pageOwned, blocked });
-      if (r.state === 'preview') showArrow(r.dir, r.progress); else if (r.state === 'cancel' || r.state === 'cooldown') hideArrow();
-      if (endTimer) clearTimeout(endTimer);
-      endTimer = setTimeout(finish, rec.options.burstGapMs);
-    }, { passive: true });
-    window.addEventListener('blur', () => { if (endTimer) { clearTimeout(endTimer); endTimer = null; } rec.end(-1e9); hideArrow(); });
+    const pipe = SW.createWheelPipeline({
+      rec, isAllowed: swipeOn,
+      classify: (target, sign) => SW.classifyTarget(target, sign, { getStyle, root: document.scrollingElement || document.documentElement, isEditable: (el) => G.isEditableTarget(el), hasSelection: () => G.hasTextSelection() }),
+      onBurstStart: () => { ipcRenderer.invoke('gesture:swipeHistory').then((x) => { if (x) hist = x; }).catch(() => {}); },
+      onPreview: showArrow, onHide: hideArrow,
+      onFire: (dir) => { if (dir === 'back' ? hist.back : hist.forward) ipcRenderer.invoke('gesture:swipe', dir).catch(() => {}); }, // main re-checks history on this tab
+    });
+    // Passive: never blocks scrolling. Decisions are deferred to the next task (see createWheelPipeline).
+    window.addEventListener('wheel', (e) => pipe.handle(e, performance.now()), { passive: true });
+    window.addEventListener('blur', () => pipe.cancel());
+    ipcRenderer.on('jiv:gestures', (_e, c) => { if (!(c && c.swipe && c.swipe.allowed)) pipe.cancel(); }); // checkbox turned off: drop a pending swipe now
   }
 
 })();

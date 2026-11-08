@@ -9,7 +9,7 @@ const fs = require('fs'); const path = require('path');
 // helper: run a burst of wheel events 16 ms apart, then lift
 function burst(rec, deltas, { t0 = 1000, first = {}, every = {} } = {}) {
   let t = t0; const states = [];
-  deltas.forEach(([dx, dy], i) => { states.push(rec.feed({ t, dx, dy, ...(i === 0 ? first : {}), ...every })); t += 16; });
+  deltas.forEach(([dx, dy], i) => { states.push(rec.feed({ t, dx, dy, ...(i === 0 ? { pageOwned: false, ...first } : {}), ...every })); t += 16; });
   const end = rec.end(t + 200); return { states, end, t: t + 200 };
 }
 const steps = (n, dx, dy = 0) => Array.from({ length: n }, () => [dx, dy]);
@@ -50,7 +50,7 @@ test('swipe: modifiers (ctrl pinch-zoom, shift, alt, meta) and page preventDefau
   }
   const b = burst(SW.createRecognizer(), steps(12, -20), { every: { defaultPrevented: false } });
   assert.equal(b.end.state, 'fire');
-  const r = SW.createRecognizer(); r.feed({ t: 0, dx: -20, dy: 0 }); assert.equal(r.feed({ t: 16, dx: -20, dy: 0, ctrl: true }).state, 'cancel');
+  const r = SW.createRecognizer(); r.feed({ t: 0, dx: -20, dy: 0, pageOwned: false }); assert.equal(r.feed({ t: 16, dx: -20, dy: 0, ctrl: true }).state, 'cancel');
 });
 test('swipe: a burst the page owns at its start is never stolen, even when it reaches the edge', () => {
   assert.equal(burst(SW.createRecognizer(), steps(30, -20), { first: { pageOwned: true } }).end.state, 'idle');
@@ -98,11 +98,13 @@ test('settings: touchpad swipe defaults ON, can be turned off and stays off; rig
 test('wiring: privileged swipe IPC only accepts back/forward from a tab main frame with history; preload uses trusted passive wheel', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/main/main.js'), 'utf8');
   const pre = fs.readFileSync(path.join(__dirname, '../../src/preload/page-preload.js'), 'utf8');
+  const sw = fs.readFileSync(path.join(__dirname, '../../src/shared/swipeNav.js'), 'utf8');
   assert.match(main, /swipeSender = \(e\) => isTabWc\(e\.sender\) && e\.senderFrame && e\.senderFrame === e\.sender\.mainFrame && swipeConfigFor\(e\.sender\)\.allowed/);
   assert.match(main, /if \(dir !== 'back' && dir !== 'forward'\) return \{ ok: false, reason: 'denied' \}/);
   assert.match(main, /canGoBack\(\) : !h\.canGoForward\(\)\) return \{ ok: false, reason: 'no-history' \}/);
-  assert.match(pre, /if \(!e\.isTrusted \|\| !swipeOn\(\)\) return;/);
-  assert.match(pre, /\}, \{ passive: true \}\);/);
+  assert.match(pre, /addEventListener\('wheel', \(e\) => pipe\.handle\(e, performance\.now\(\)\), \{ passive: true \}\)/);
+  assert.match(sw, /if \(!e \|\| !e\.isTrusted \|\| !isAllowed\(\)\) return;/);
+  assert.match(sw, /schedule\(\(\) => \{\n\s+if \(!isAllowed\(\)\) \{ cancel\(\); return; \}\n\s+const r = rec\.feed\(\{ \.\.\.snap, defaultPrevented: !!e\.defaultPrevented \}\)/);
 });
 
 // ---- Trade: no demo ----
@@ -127,4 +129,68 @@ test('trade UI: no demo entry points or demo wording in production paths', () =>
   assert.doesNotMatch(R('connect.js'), /You are on demo data/);
   assert.doesNotMatch(R('pro.js'), /'DEMO-RELIANCE'/);
   assert.match(R('pro.js'), /S\.ST && S\.ST\.demoData \? h\('button', \{ onclick: async \(\) => \{ await call\('ledgerDemo'/);
+});
+
+// ---- follow-up review fixes ----
+test('swipe: Shift/Alt/Meta/Ctrl pressed MID-swipe cancels (not only at the start)', () => {
+  for (const m of ['shift', 'alt', 'meta', 'ctrl']) {
+    const r = SW.createRecognizer(); r.feed({ t: 0, dx: -20, dy: 0, pageOwned: false });
+    for (let i = 1; i < 6; i++) r.feed({ t: i * 16, dx: -20, dy: 0 });
+    assert.equal(r.feed({ t: 100, dx: -20, dy: 0, [m]: true }).state, 'cancel', m);
+    for (let i = 7; i < 14; i++) r.feed({ t: i * 16, dx: -20, dy: 0 });
+    assert.equal(r.end(500).state, 'idle', m);
+  }
+});
+test('swipe: a burst with no ownership snapshot is never ours', () => {
+  const r = SW.createRecognizer(); for (let i = 0; i < 12; i++) r.feed({ t: i * 16, dx: -20, dy: 0 });
+  assert.equal(r.end(500).state, 'idle');
+});
+test('swipe: reset() cancels without firing and keeps an active cooldown', () => {
+  const r = SW.createRecognizer();
+  r.feed({ t: 0, dx: -20, dy: 0, pageOwned: false }); for (let i = 1; i < 12; i++) r.feed({ t: i * 16, dx: -20, dy: 0 });
+  r.reset(); assert.equal(r.end(400).state, 'idle');
+  r.feed({ t: 1000, dx: -20, dy: 0, pageOwned: false }); for (let i = 1; i < 12; i++) r.feed({ t: 1000 + i * 16, dx: -20, dy: 0 });
+  assert.equal(r.end(1400).state, 'fire');
+  assert.equal(r.feed({ t: 1500, dx: -20, dy: 0, pageOwned: false }).state, 'cooldown'); r.reset();
+  assert.equal(r.feed({ t: 1600, dx: -20, dy: 0, pageOwned: false }).state, 'cooldown');
+});
+
+// Pipeline with a fake task queue: proves the decision uses the FINAL defaultPrevented, after later page listeners.
+function harness({ allowed = () => true, classify = () => ({ pageOwned: false, blocked: false }) } = {}) {
+  const q = []; let id = 0; const fired = []; const log = [];
+  const pipe = SW.createWheelPipeline({
+    rec: SW.createRecognizer(), isAllowed: allowed, classify,
+    schedule: (fn, ms) => { const h = ++id; q.push({ h, fn, ms }); return h; }, unschedule: (h) => { const i = q.findIndex((x) => x.h === h); if (i >= 0) q.splice(i, 1); },
+    onFire: (d) => fired.push(d), onPreview: (d) => log.push('preview:' + d), onHide: () => log.push('hide'),
+  });
+  const runZero = () => { let x; while ((x = q.find((y) => y.ms === 0))) { q.splice(q.indexOf(x), 1); x.fn(); } };
+  const lift = () => { runZero(); let x; while ((x = q.shift())) x.fn(); };
+  // dispatch: our passive listener runs, then "later" page listeners (late) may cancel, then default action
+  const wheel = (t, dx, late) => { const e = { isTrusted: true, deltaX: dx, deltaY: 0, target: {}, defaultPrevented: false }; pipe.handle(e, t); if (late) e.defaultPrevented = true; runZero(); };
+  return { pipe, wheel, lift, fired, log };
+}
+test('pipeline: a page listener that cancels AFTER our handler (late) prevents navigation', () => {
+  const h = harness(); for (let i = 0; i < 12; i++) h.wheel(i * 16, -20, true); h.lift();
+  assert.deepEqual(h.fired, []);
+  const ok = harness(); for (let i = 0; i < 12; i++) ok.wheel(i * 16, -20, false); ok.lift();
+  assert.deepEqual(ok.fired, ['back']);
+});
+test('pipeline: late cancel on a later event of the burst cancels the whole burst', () => {
+  const h = harness(); for (let i = 0; i < 12; i++) h.wheel(i * 16, -20, i === 8); h.lift(); assert.deepEqual(h.fired, []);
+});
+test('pipeline: ownership is classified once, at the first event (before default scroll); a page-owned burst never changes owner', () => {
+  let calls = 0; let owned = true;
+  const h = harness({ classify: () => { calls++; return { pageOwned: owned, blocked: false }; } });
+  for (let i = 0; i < 6; i++) h.wheel(i * 16, -20); owned = false; // carousel reached its edge mid-burst
+  for (let i = 6; i < 20; i++) h.wheel(i * 16, -20); h.lift();
+  assert.equal(calls, 1); assert.deepEqual(h.fired, []);
+});
+test('pipeline: turning the setting off cancels a pending swipe and hides the arrow', () => {
+  let on = true; const h = harness({ allowed: () => on });
+  for (let i = 0; i < 12; i++) h.wheel(i * 16, -20); on = false; h.pipe.cancel(); h.lift();
+  assert.deepEqual(h.fired, []); assert.equal(h.log.at(-1), 'hide');
+  const h2 = harness({ allowed: () => on }); on = true; for (let i = 0; i < 12; i++) h2.wheel(i * 16, -20); on = false; h2.lift(); assert.deepEqual(h2.fired, []);
+});
+test('pipeline: untrusted (page-synthesised) wheel events are ignored', () => {
+  const h = harness(); for (let i = 0; i < 12; i++) h.pipe.handle({ isTrusted: false, deltaX: -20, deltaY: 0 }, i * 16); h.lift(); assert.deepEqual(h.fired, []);
 });

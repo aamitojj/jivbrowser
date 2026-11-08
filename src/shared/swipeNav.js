@@ -27,7 +27,8 @@ function createRecognizer(opts = {}) {
 
   function begin(ev) {
     const dir = ev.dx < 0 ? 'back' : 'forward';
-    const owner = ev.pageOwned ? 'page' : ev.blocked ? 'blocked' : 'us';
+    // No ownership snapshot for this burst (e.g. a lift timer ran late) ⇒ unknown ⇒ never ours.
+    const owner = ev.pageOwned === undefined ? 'blocked' : ev.pageOwned ? 'page' : ev.blocked ? 'blocked' : 'us';
     b = { t0: ev.t, ax: 0, ay: 0, dir, owner, cancelled: false };
   }
 
@@ -43,7 +44,7 @@ function createRecognizer(opts = {}) {
       begin({ ...ev, blocked: ev.blocked || ev.defaultPrevented || ev.deltaMode === 2 });
     }
     if (b.owner !== 'us' || b.cancelled) return out('idle');
-    if (ev.ctrl || ev.defaultPrevented) { b.cancelled = true; return out('cancel'); }
+    if (ev.ctrl || ev.shift || ev.alt || ev.meta || ev.defaultPrevented) { b.cancelled = true; return out('cancel', { reason: 'modifier-or-page' }); }
     b.ax += Number(ev.dx) || 0; b.ay += Math.abs(Number(ev.dy) || 0);
     const along = b.dir === 'back' ? -b.ax : b.ax;
     if (b.ay > 40 && b.ay * o.ratio > Math.abs(b.ax)) { b.cancelled = true; return out('cancel', { reason: 'vertical' }); }
@@ -61,7 +62,41 @@ function createRecognizer(opts = {}) {
     if (along >= o.thresholdPx) { coolUntil = (Number(t) || 0) + o.cooldownMs; return out('fire', { dir: cur.dir }); }
     return out('cancel', { reason: 'short' });
   }
-  return { feed, end, options: o };
+  /** Explicit cancel (blur, setting turned off): drop the burst without firing; an active cooldown is kept. */
+  function reset() { b = null; }
+  return { feed, end, reset, options: o };
+}
+
+/**
+ * Event plumbing used by the page preload (kept here so it is unit-testable without a browser).
+ * During dispatch we only SNAPSHOT: time, deltas, modifiers and — for the first event of a burst — who owns the
+ * scroll (classified before the browser's default scroll moves anything, so a carousel at its edge is judged correctly).
+ * The decision runs in the NEXT TASK (setTimeout 0), after every listener, including page listeners added later
+ * on window, has run, so `defaultPrevented` is final. A microtask would not do: it can run between listeners.
+ * Tasks run in FIFO order, so events are processed in dispatch order, and the lift timer is armed only from
+ * processed events, so it always follows them.
+ */
+function createWheelPipeline({ rec, classify, isAllowed, schedule = (fn, ms) => setTimeout(fn, ms), unschedule = (h) => clearTimeout(h), onPreview = () => {}, onHide = () => {}, onFire = () => {}, onBurstStart = () => {} }) {
+  let endTimer = null; let lastDispatchT = -Infinity;
+  const finish = (t) => { endTimer = null; onHide(); if (!isAllowed()) { rec.reset(); return; } const r = rec.end(t); if (r.state === 'fire') onFire(r.dir); };
+  function handle(e, t) {
+    if (!e || !e.isTrusted || !isAllowed()) return;
+    const snap = { t, dx: e.deltaX, dy: e.deltaY, ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey, meta: !!e.metaKey, deltaMode: e.deltaMode };
+    if (t - lastDispatchT > rec.options.burstGapMs && e.deltaX) { // first event of a burst: ownership snapshot before default scroll
+      const c = classify(e.target, e.deltaX < 0 ? -1 : 1) || {};
+      snap.pageOwned = !!c.pageOwned; snap.blocked = !!c.blocked; onBurstStart();
+    }
+    lastDispatchT = t;
+    schedule(() => {
+      if (!isAllowed()) { cancel(); return; }
+      const r = rec.feed({ ...snap, defaultPrevented: !!e.defaultPrevented }); // final value: every listener has run
+      if (r.state === 'preview') onPreview(r.dir, r.progress); else if (r.state === 'cancel' || r.state === 'cooldown') onHide();
+      if (endTimer) unschedule(endTimer);
+      endTimer = schedule(() => finish(t + rec.options.burstGapMs), rec.options.burstGapMs);
+    }, 0);
+  }
+  function cancel() { if (endTimer) { unschedule(endTimer); endTimer = null; } rec.reset(); onHide(); }
+  return { handle, cancel };
 }
 
 // ---------------- DOM helpers (take plain objects so they can be tested without a browser) ----------------
@@ -101,4 +136,4 @@ const pick = (el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth
 
 function sanitizeConfig(raw) { const r = raw && typeof raw === 'object' ? raw : {}; return { enabled: typeof r.enabled === 'boolean' ? r.enabled : true }; }
 
-module.exports = { DEFAULTS, createRecognizer, canScrollX, classifyTarget, sanitizeConfig };
+module.exports = { DEFAULTS, createRecognizer, createWheelPipeline, canScrollX, classifyTarget, sanitizeConfig };
