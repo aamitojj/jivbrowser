@@ -88,7 +88,8 @@ test('pro: Exit All needs a trusted input, then exits paced via the guard rate l
   assert.equal(r.paper.positions()[0].quantity, 0);
 });
 
-test('pro: trailing SL modifies the broker stop on ticks; GTT demo rejection is surfaced and retryable', async () => {
+test('pro: trailing SL modifies the broker stop on ticks; GTT demo rejection is surfaced and retryable', async (t) => {
+  const SIM = require('../../src/shared/trading/sim'); SIM.setEnabled(true); t.after(() => SIM.setEnabled(false));
   const r = rig(); r.paper.setTick('NSE:INFY', { last_price: 1500, depth: depth(1500) });
   const sl = await r.exec.place({ exchange: 'NSE', tradingsymbol: 'INFY', transaction_type: 'SELL', quantity: 5, order_type: 'SL-M', trigger_price: 1470, product: 'MIS', validity: 'DAY' }, { ltp: 1500, exit: true });
   await r.pro.H.trailAdd({ orderId: sl.order_id, mode: 'points', value: 20 });
@@ -119,4 +120,11 @@ test('pro: layouts save per display set and restore pop-outs (mocked screen/Brow
   r.pro.stop(); const r2 = rig({ electron: { BrowserWindow: BW, screen }, S: { layouts: r.S.layouts } });
   const res = r2.pro.layoutRestore(); assert.equal(res.restored, 1); assert.ok(res.exact); assert.ok(made[made.length - 1].b.x >= 1920, 'back on the 2nd screen');
   assert.throws(() => r.pro.H.popOut({ view: 'evil' }));
+});
+
+test('v0.8.2 no demo: demo tradebook and simulated GTT rejection are refused; no orders are created', async () => {
+  const r = rig();
+  assert.throws(() => r.pro.H.ledgerDemo(), /Not available/);
+  assert.throws(() => r.pro.H.gttDemoReject(), /Not available/);
+  assert.equal(r.paper.orders ? r.paper.orders.length || r.paper.orders.size || 0 : 0, 0);
 });

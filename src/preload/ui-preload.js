@@ -2,7 +2,7 @@
 // Bridge for the browser chrome UI (trusted, local file). Whitelisted channels only.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const INVOKE = new Set(['aimode:get', 'aimode:set', 'challenge:recheck', 'aiBackup:status', 'aiBackup:save', 'aiBackup:toggle', 'aiBackup:move', 'aiBackup:testAll',
+const INVOKE = new Set(['itr:fill', 'itr:status', 'aimode:get', 'aimode:set', 'challenge:recheck', 'aiBackup:status', 'aiBackup:save', 'aiBackup:toggle', 'aiBackup:move', 'aiBackup:testAll',
   'overlay:set', 'tabs:new', 'tabs:close', 'tabs:activate', 'tabs:navigate', 'tabs:back', 'tabs:forward', 'tabs:reload', 'tabs:list', 'tabs:devtools',
   'settings:get', 'settings:save', 'providers:presets', 'providers:save', 'providers:delete', 'providers:setActive', 'providers:listModels', 'providers:test',
   'detect:run', 'profile:schema', 'profile:get', 'profile:save', 'profile:delete', 'kb:stats', 'kb:search', 'kb:guides',

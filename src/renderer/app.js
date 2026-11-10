@@ -928,9 +928,39 @@ async function aiCheckUpdate() {
     else addMsg('assistant', u.status === 'up-to-date' ? `You are on the latest version (${u.currentVersion}).` : `Could not check: ${u.error || u.status}.`, { actions: [el('button', { text: 'Open Updates', onclick: openUpdates })] });
   } catch (e) { t.remove(); addMsg('assistant', `I could not check for updates: ${cleanErr(e)}`, { actions: [el('button', { text: 'Set up updates', onclick: openUpdates })] }); }
 }
+// ---------- Jiv ITR (Indian income-tax return): deterministic, no AI call; main enforces every limit ----------
+const ITR_FILL_RE = /\b(fill|auto-?fill|enter|type)\b[^.?!\n]{0,30}\b(itr|income[- ]?tax return|tax return)\b|\b(itr|income[- ]?tax return)\b[^.?!\n]{0,20}\b(fill|auto-?fill)\b/i;
+const ITR_OPEN_RE = /^(open |start |show )?(jiv )?(itr|income[- ]?tax return)( (page|assistant|wizard|helper))?[.!]?$|^(help me )?file (my )?(itr|income[- ]?tax( return)?)\b/i;
+function openItrPage() { aib.invoke('tabs:new', { url: 'jiv://itr' }).catch((e) => sys(cleanErr(e), true)); }
+async function startItrFill() {
+  const wait = typing();
+  try {
+    const r = await aib.invoke('itr:fill'); wait.remove();
+    const L = [];
+    L.push(`🧾 ${r.form || 'ITR'} – ${r.regime === 'old' ? 'old' : 'new'} regime${r.section ? ` – “${r.section}”` : ''}`);
+    L.push(`Filled ${r.filled.length} box(es) (highlighted on the page):`); for (const f of r.filled) L.push(`• ${f.label}: ₹${f.value}`);
+    if (r.needsUser.length) { L.push('', 'Needs you:'); for (const f of r.needsUser) L.push(`• ${f.label} – ${f.reason}`); }
+    if (r.skipped.length) { L.push('', 'Skipped:'); for (const f of r.skipped) L.push(`• ${f.label} – ${f.reason}`); }
+    if (r.guide.length) { L.push('', 'Do these yourself:'); for (const g of r.guide) L.push(`• ${g}`); }
+    if (r.notClicked.length) L.push('', `Jiv did not press and never presses: ${r.notClicked.join(', ')}.`);
+    if (r.fieldMapWarning) L.push('', '⚠ ' + r.fieldMapWarning);
+    L.push('', 'Open the next section and press 🧾 ITR again. Before submitting, go through the checklist on jiv://itr. ' + r.disclaimer);
+    addMsg('assistant', L.join('\n'), { actions: [el('button', { text: 'Open Jiv ITR', onclick: openItrPage })], warn: !!r.fieldMapWarning });
+  } catch (e) { wait.remove(); addMsg('assistant', cleanErr(e), { warn: true, actions: [el('button', { text: 'Open Jiv ITR', onclick: openItrPage })] }); }
+}
+async function itrQuick() {
+  let onPortal = false;
+  try { const t = (await aib.invoke('tabs:list')) || []; const a = (Array.isArray(t) ? t : t.tabs || []).find((x) => x.active); onPortal = !!(a && /^https:\/\/([\w-]+\.)*incometax\.gov\.in\//i.test(a.url || '') || (a && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[^?#]*jiv-itr-fixture\//i.test(a.url || ''))); } catch { /* ignore */ }
+  if (onPortal) return startItrFill();
+  addMsg('assistant', 'Jiv ITR prepares your income-tax return (AY 2026-27): guided questions, form recommendation and old-vs-new regime comparison. When your return is open on incometax.gov.in (you log in yourself), press 🧾 ITR or say “fill my ITR” to fill the open section. Jiv never submits, verifies or pays.', { actions: [el('button', { class: 'primary', text: 'Open Jiv ITR', onclick: openItrPage })] });
+}
 async function sendChat(text, opts = {}) {
   text = String(text || '').trim(); if (!text) return;
   if (text === '__fill') return startFill();
+  if (!state.interview || !state.interview.current || opts.force) {
+    if (ITR_FILL_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return startItrFill(); }
+    if (ITR_OPEN_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return itrQuick(); }
+  }
   if (state.interview && state.interview.current && !opts.force) { $('#input').value = ''; return answerInterview(text); }
   if (!opts.resend) { addMsg('user', text); state.history.push({ role: 'user', content: text }); }
   $('#input').value = ''; $('#input').style.height = '';
@@ -978,6 +1008,7 @@ function renderQuick() {
     q('☑ Checklist', () => openChecklist());
   }
   q('✨ Fill this page', () => startFill());
+  q('🧾 ITR', () => itrQuick());
   q('Explain this page', () => sendChat('Explain this page and what each section asks for.'));
   q('Translate page', () => sendChat('Translate this page into English.', { translateTo: 'English' }));
   q('👁 Look at the page', () => sendChat('Look at this screenshot of the page and tell me what it shows and what I should do next.', { screenshot: true }));

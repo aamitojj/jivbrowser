@@ -60,7 +60,7 @@ test('IPC: ui-preload allowlist has exactly the Kite channels, main.js registers
   const host = read('src/main/trading/host.js');
   for (const fn of Object.values(KITE_MAIN_CHANNELS)) assert.match(host, new RegExp(`\\b${fn}: `), fn);
   const main = read('src/main/main.js'); assert.match(main, /for \(const \[ch, fn\] of Object\.entries\(KITE_MAIN_CHANNELS\)\) handle\(ch,/);
-  assert.match(main, /function handle\([^)]*\)[\s\S]{0,300}e\.sender !== win\.webContents|e\.sender === win\.webContents/);
+  assert.match(main, /const handle = require\('\.\/ipcGate'\)\.createHandle\(/); assert.match(read('src/main/ipcGate.js'), /e\.sender !== win\.webContents\) throw new Error\('forbidden'\)/); // sender-checked wrapper (v0.9.0: ipcGate.js)
   // the renderer never asks for a secret back: no channel name like get/read secret
   assert.ok(!Object.keys(KITE_MAIN_CHANNELS).some((c) => /secret|token/i.test(c)));
 });

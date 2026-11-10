@@ -86,7 +86,7 @@
 
   // ---------- depth ----------
   function depthPanel(t, big) {
-    if (!t || !t.depth) return h('div', { class: 'mut' }, 'Market depth needs FULL-mode ticks (live Kite) or the demo feed. Kite gives 5 levels per side.');
+    if (!t || !t.depth) return h('div', { class: 'mut' }, 'Market depth needs FULL-mode ticks from a connected Kite session. Kite gives 5 levels per side.');
     const a = t.a || {}; const mx = Math.max(1, ...t.depth.buy.map((x) => x.quantity || 0), ...t.depth.sell.map((x) => x.quantity || 0));
     const rows = []; for (let i = 0; i < 5; i++) { const b = t.depth.buy[i] || {}; const s = t.depth.sell[i] || {}; rows.push(h('tr', {}, h('td', { class: 'n up' }, inr(b.price)), h('td', { class: 'n mut' }, b.orders || ''), h('td', { class: 'n' }, b.quantity || '', h('div', { class: 'bar', style: `width:${((b.quantity || 0) / mx) * 100}%;margin-left:auto` })), h('td', { class: 'n dn' }, inr(s.price)), h('td', { class: 'n mut' }, s.orders || ''), h('td', { class: 'n' }, s.quantity || '', h('div', { class: 'bar ask', style: `width:${((s.quantity || 0) / mx) * 100}%` })))); }
     const tb = t.total_buy_quantity; const ts = t.total_sell_quantity;

@@ -11,17 +11,19 @@ const path = require('path');
 const { ipcMain } = require('electron');
 
 const DIR = path.join(__dirname, '..', 'renderer', 'internal');
-const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader'];
+const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr'];
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 const ALLOW = {
-  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^tabs:open$/, /^jiv:openAiSettings$/],
+  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
   history: [/^history:/, /^tabs:open$/, /^bookmarks:toggle$/],
   bookmarks: [/^bookmarks:/, /^tabs:open$/],
   downloads: [/^downloads:/],
   warning: [/^warning:/],
   reader: [/^reader:/, /^tabs:open$/],
+  // Jiv ITR page: everything except itr:fill (filling acts on the active web tab and is started from the side panel only)
+  itr: [/^itr:(status|schema|get|save|clear|compute|checkUpdates|setAutoCheck)$/, /^tabs:open$/],
 };
 
 function pageOf(url) { try { const u = new URL(url); return u.protocol === 'jiv:' && PAGES.includes(u.hostname) ? u.hostname : null; } catch { return null; } }

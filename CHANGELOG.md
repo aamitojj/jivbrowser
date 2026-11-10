@@ -1,3 +1,27 @@
+## 0.9.0 — unreleased (local build for QA)
+Includes everything listed under 0.8.2 below (never released on its own).
+
+### Added: Jiv ITR (AY 2026-27, individuals)
+- `jiv://itr` page, **🧾 ITR** side-panel button, chat "fill my ITR" / "ITR", and **Settings → Income tax (ITR)**.
+- Deterministic wizard (Normal mode, no AI) with answers encrypted per AY (`itr-2026-27.bin`, safeStorage, PIN lock; not visible in incognito windows). PAN/Aadhaar/bank are masked in the UI, validated, never filled on the portal and never sent to AI.
+- ITR form recommendation (ITR-1/2/3/4; ITR-5/6/7 out of scope) using rule 12 as amended by CBDT Notification 45/2026 (two house properties allowed in ITR-1/ITR-4).
+- Old-vs-new regime comparison with line-by-line workings: slabs by age, standard deduction, HRA/professional tax (old only), house property (30%, interest, ₹2 lakh set-off), 44AD/44ADA, family pension, 111A/112A with unused-exemption adjustment, Chapter VI-A caps, 80CCD(2) caps, 87A (with new-regime marginal relief), surcharge with marginal relief, 4% cess, and fee u/s 234F. Rules come from `src/shared/itr/rules-ay2026-27.js`, which cites a source for every figure.
+- Fill-on-page through the existing scan → `safety.validatePlan` → fill pipeline. It needs AI-assisted mode (`itr:fill` is in the AI channel list) and respects the challenge pause. Filling is allowed only on `https://*.incometax.gov.in` and on local fixtures under `/jiv-itr-fixture/`. Jiv fills only empty, editable, exactly matched fields. It never overwrites prefilled values, never guesses ambiguous labels, never chooses the regime or Yes/No declarations, and has no click path. Final buttons are listed as "not pressed".
+- Tax-rule update check (manual, plus an automatic check at most daily that can be turned off): fetches the official Downloads and Latest-news pages (GET, 20 s timeout, no retry). It compares them with the verified baseline and blocks the affected computations and amount filling until an app update. It never changes figures.
+- Research notes: `docs/itr/RESEARCH-AY2026-27.md`.
+- Tests: `tests/unit/v090_itr.test.js` (26 tests): official worked examples from the incometaxindia.gov.in "FAQs on Computation of Tax" (₹14,69,000 / ₹34,25,500 / ₹36,14,910) and 87A marginal relief; form recommendation; field mapping on local imitation pages; masking/encryption/PIN lock; URL, AI-mode and page-allowlist gates; update checker with mocked fetches of saved official pages.
+
+### Fixed (native QA of the 0.9.0 candidate)
+- **"AI is off" while the toolbar said AI on:** the single IPC wrapper refused every AI channel (chat, page scan/fill, provider tests, ITR fill) whenever the mode object existed, whatever the mode was. This bug has been there since 0.8.0. The gate now lives in `src/main/ipcGate.js` and refuses only in Normal mode. It never looks at provider keys, and Jiv ITR filling needs no provider. A verification check that appears during a fill now reports itself instead of "AI is off".
+- **Touchpad swipe and mouse gestures never ran:** tab pages use a sandboxed preload, and a sandboxed preload's `require` cannot load local files. So `require('../shared/swipeNav')` and `require('../shared/gestures')` threw, and both features (including mouse buttons 4/5 in that block) quietly switched off. Tabs now load `src/preload/page-preload.bundle.js`, built by `npm run build:preload` with esbuild. The sandbox stays on, and a test fails if the bundle is out of date.
+- Swipe: wheel deltas in lines or pages are converted to pixels (40 px per line, one viewport per page). Previously page-mode deltas were ignored and line-mode deltas stayed tiny. On fire, Jiv always asks main, which checks this tab's history, instead of trusting a history value that may still be loading. `JIV_DEBUG_SWIPE=1` logs the recogniser's steps to the tab's DevTools console. A single tilt-wheel click (about 53–120 px) still never navigates; that is by design.
+- ITR wizard: answers save automatically, 400 ms after typing, on blur, before changing section, Back, Recalculate, Save & compare and the rule check. The explicit Save still works. An invalid PAN or IFSC no longer blocks saving the rest of the section: it is not stored, and you get a warning. Saved PAN, Aadhaar and bank numbers are shown masked under the field ("Saved: ••••••234F").
+
+### Not verified
+- The real e-Filing return pages (behind login) were not opened. Labels follow the official form text, so some fields may not match and will be reported as "needs you".
+- Not checked: the ITR-U time limit, interest u/s 234A/B/C (not computed), the portal's terms of use, and surcharge marginal relief when income mixes slab-rate and special-rate parts (approximation).
+- No offline-utility JSON is generated, because the schema was not verified field by field.
+
 ## 0.8.0 — 2026-11-06
 **Upgrade notes:** Jiv now starts in **Normal mode** (AI off) — turn on AI with the `◯ Normal` toolbar pill (one-time consent). The automatic "page with a form" scan is reset to off. Parallel downloads, keep-awake, keep-downloading-in-tray and mouse gestures are opt-in. Nothing downloads while the computer is actually asleep. Jiv never solves or bypasses CAPTCHAs/verification checks, and download speed depends on the server and your connection (no speed guarantee). Installer is unsigned; auto-update from the private repository is not working — install manually.
 
@@ -40,6 +64,37 @@
 - Unit coverage for download stats/queue/danger/reconcile, shortcut normalisation/conflicts, gesture recognition/allowlist/no-act zones, power-blocker AC/battery/suspend lifecycle, and Chromium feature-flag composition for ParallelDownloading.
 
 # Changelog
+
+## 0.8.2 (never released separately — shipped in 0.9.0)
+
+### Two-finger touchpad swipe: Back / Forward (on by default)
+- Swipe two fingers right to go Back and left to go Forward, as in Chrome. An arrow appears first, and Jiv navigates once when you lift your fingers.
+- Moving vertically, reversing direction, or making a short swipe cancels it. Trailing momentum is ignored.
+- It only acts when the page and the element under the pointer cannot scroll any further sideways, judged at the start of the swipe. Carousels, wide tables and horizontally scrolling pages keep scrolling normally, including right-to-left (RTL) pages.
+- It never acts when:
+  - Ctrl is held (pinch-zoom), or Shift, Alt or Win/Cmd is held
+  - you are in a text field or have text selected
+  - the pointer is over canvas, maps, apps or frames
+  - the page handled the scroll itself, or the site opted out with `overscroll-behavior-x`
+  - the page is on the existing gesture blocklist (sign-in, visa, payment and checkout, captcha, jiv:// pages)
+  - there is no history in that direction
+- Turn it off under **Settings → Gestures**. The right-button drag gestures are separate and still off by default.
+- How it works: Electron has no Windows touchpad-swipe API, so Jiv reads the sideways scroll events the touchpad sends.
+- **Limits:**
+  - A mouse wheel that tilts sideways sends the same signal and cannot be told apart. Turn the setting off if that causes accidental navigation.
+  - This is not Chrome's native overscroll animation.
+  - Not yet tested on a real Windows touchpad. Behaviour depends on the driver (precision touchpads are expected to work).
+
+### Jiv Trade: demo removed
+- Jiv Trade no longer ships synthetic data:
+  - the demo stocks (DEMO-RELIANCE and the others), demo prices and market depth
+  - the demo option chain and demo event radar
+  - the "Load demo" ledger button, the simulated GTT rejection, and the synthetic backtest
+- Until Zerodha Kite is connected you now see "Not connected" or "unavailable" states:
+  - Backtest asks you to connect Kite.
+  - OI Pro uses NSE's public option chain, or shows that it is unavailable.
+- The untouched seeded "Demo" watchlist becomes an empty "Watchlist". Demo symbols are removed from your other lists. Your own symbols, other lists, paper positions, journal, ledger and history are kept.
+- The real Zerodha connection, paper/live modes, the live-mode phrase, risk limits, order confirmation, emergency stop and AI gates are unchanged. Jiv still starts in PAPER mode and never switches to LIVE by itself.
 
 ## 0.8.1
 

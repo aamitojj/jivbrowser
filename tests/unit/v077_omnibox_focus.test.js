@@ -112,8 +112,8 @@ test('omnibox: click after the page had keyboard focus (DOM focus still on the i
 test('settings: Mouse gestures reachable from the sidebar; shortcut list shows Alt+J', () => {
   const html = read('src/renderer/internal/settings.html'); const js = read('src/renderer/internal/settings.js');
   assert.match(html, /<a href="#gestures" data-s="gestures">[^<]*Mouse gestures<\/a>/);
-  assert.match(js, /section\('gestures', 'Mouse gestures'/);
-  assert.match(js, /gesturesSection\(\), resetSection\(\)/, 'gestures section is built');
+  assert.match(js, /section\('gestures', 'Gestures'/);
+  assert.match(js, /gesturesSection\(\), (itrSection\(\), )?resetSection\(\)/, 'gestures section is built');
   assert.match(js, /const KEYS = \[\['Show \/ hide Jiv panel', 'Alt\+J'\]/);
   // every sidebar link has a section
   for (const m of html.matchAll(/data-s="([a-z]+)"/g)) assert.match(js, new RegExp(`section\\('${m[1]}'`), m[1]);

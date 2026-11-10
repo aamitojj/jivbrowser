@@ -43,7 +43,7 @@
     if (!S.ST) return; const live = isLive(); const ST = S.ST;
     const mp = $('#modePill'); mp.textContent = live ? 'LIVE · real money' : 'PAPER'; mp.className = 'badge ' + (live ? 'live' : 'paper'); document.body.classList.toggle('live', live);
     const m = ST.market.nse; $('#mkt').textContent = 'NSE ' + m.label; $('#mkt').className = 'pill ' + (m.session === 'open' ? 'ok' : '');
-    const s = ST.session; $('#sess').textContent = s.loggedIn ? `Kite: ${s.userName || s.userId || 'logged in'}` : s.hasKeys ? 'Kite: login needed' : 'Demo data (no Kite key)'; $('#sess').title = s.loggedIn ? 'Token expires ' + tm(s.expiresAt) : 'Paper trading on the built-in demo feed. Add a Kite Connect key in Settings for real data.'; $('#sess').className = 'pill ' + (s.loggedIn ? 'ok' : s.hasKeys ? 'bad' : '');
+    const s = ST.session; $('#sess').textContent = s.loggedIn ? `Kite: ${s.userName || s.userId || 'logged in'}` : s.hasKeys ? 'Kite: login needed' : 'Not connected'; $('#sess').title = s.loggedIn ? 'Token expires ' + tm(s.expiresAt) : 'No market data until you connect Zerodha Kite (Connect). Jiv Trade has no demo or sample prices.'; $('#sess').className = 'pill ' + (s.loggedIn ? 'ok' : s.hasKeys ? 'bad' : '');
     { const kp = J.kitePill(s); const kb = $('#kiteBtn'); if (kb.textContent !== kp.text) kb.textContent = kp.text; kb.className = 'pill ' + kp.cls; kb.dataset.state = s.state || 'none'; kb.title = s.text || ''; }
     $('#tick').textContent = 'ticker ' + (ST.ticker.state || 'off'); $('#tick').className = 'pill ' + (ST.ticker.state === 'open' ? 'ok' : '');
     const k = $('#killBtn'); k.textContent = ST.guard.killed ? 'KILLED · resume' : 'KILL SWITCH'; k.classList.toggle('on', !!ST.guard.killed);
@@ -112,7 +112,7 @@
   }
   function drawWl() {
     const items = wlItems(); rowEls.clear(); spacer.style.height = Math.max(items.length * ROW, 1) + 'px';
-    if (!items.length) { put(spacer, h('div', { class: 'empty' }, 'Empty watchlist. Search above to add symbols (demo: DEMO-RELIANCE, DEMO-INFY…).')); return; }
+    if (!items.length) { put(spacer, h('div', { class: 'empty' }, (S.ST && S.ST.session && S.ST.session.loggedIn) ? 'Empty watchlist. Search above to add symbols.' : 'Empty watchlist. Connect Zerodha Kite to search symbols and see live prices – no sample data is shown.')); return; }
     const top = list.scrollTop; const hh = list.clientHeight || 700; const a = Math.max(0, Math.floor(top / ROW) - 4); const b = Math.min(items.length, Math.ceil((top + hh) / ROW) + 4);
     const out = []; for (let i = a; i < b; i++) out.push(rowEl(items[i], i)); put(spacer, ...out);
   }

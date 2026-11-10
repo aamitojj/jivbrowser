@@ -17,7 +17,7 @@ const MODES = Object.freeze(['normal', 'assisted']);
 // IPC channels that need AI-assisted mode. Everything else (tabs, downloads, passwords, settings, Stop buttons,
 // trading order/risk/Zerodha controls) works in Normal mode.
 const AI_CHANNELS = Object.freeze(new Set([
-  'chat:send', 'agent:start', 'agent:resume', 'agent:respond', 'agent:scan', 'agent:plan', 'agent:fill', 'agent:click', 'agent:focus',
+  'chat:send', 'agent:start', 'agent:resume', 'agent:respond', 'agent:scan', 'agent:plan', 'agent:fill', 'agent:click', 'agent:focus', 'itr:fill',
   'capture:analyze', 'capture:refillPlan', 'slots:start', 'research:run', 'import:propose',
   'providers:test', 'providers:testPlain', 'providers:listModels', 'aiBackup:testAll',
 ]));

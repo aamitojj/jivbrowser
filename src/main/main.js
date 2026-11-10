@@ -52,6 +52,7 @@ const { createDownloads } = require('./downloads');
 const { createDownloadPower } = require('./downloadPower');
 const { createDownloadTray } = require('./downloadTray');
 const gesturesLib = require('../shared/gestures');
+const swipeLib = require('../shared/swipeNav');
 const downloadPowerPolicy = require('../shared/downloadPowerPolicy');
 const chromiumFeatures = require('../shared/chromiumFeatures');
 const internal = require('./internal');
@@ -70,6 +71,7 @@ const openBrowser = require('./openBrowser');
 const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
+const { createItr } = require('./itr');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 // Incognito runs as its own process (own window, in-memory session, nothing written to history)
@@ -263,7 +265,7 @@ function createTab(url, opts = {}) {
   const st = bset();
   const view = new WebContentsView({
     webPreferences: {
-      preload: path.join(__dirname, '..', 'preload', 'page-preload.js'),
+      preload: path.join(__dirname, '..', 'preload', 'page-preload.bundle.js'), // bundled: sandboxed preloads cannot require local files (scripts/build-preload.js)
       contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
       partition: PARTITION, spellcheck: st.spellcheck && !SMOKE, plugins: true, // plugins: Chromium's built-in PDF viewer
     },
@@ -546,6 +548,30 @@ function permissionPrompt(wc, { origin, kind }) {
     send('infobar', { tabId: t.id, kind: 'permission', id, origin, perm: kind });
     if (t.id !== activeTabId) activate(t.id);
   });
+}
+
+/** Jiv ITR: lazily built service; handlers go to the UI and to jiv://itr (internal.js allowlist excludes itr:fill there). */
+let itrSvc = null;
+function itrService() {
+  if (!itrSvc) {
+    const { net } = require('electron');
+    itrSvc = createItr({
+      store, bset, saveBset, activeTab, scan, fill,
+      // GET only, fixed official URLs (updates.SOURCES), 20 s timeout, 3 MB cap, no retries.
+      fetchText: async (url) => {
+        const r = await net.fetch(url, { method: 'GET', signal: AbortSignal.timeout(20000), headers: { accept: 'text/html' } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const t = await r.text(); return t.slice(0, 3 * 1024 * 1024);
+      },
+      log: (m) => { if (SMOKE) try { console.log(m); } catch { /* ignore */ } },
+    });
+  }
+  return itrSvc;
+}
+function itrHandlers() {
+  const out = {};
+  for (const ch of ['itr:status', 'itr:schema', 'itr:get', 'itr:save', 'itr:clear', 'itr:compute', 'itr:checkUpdates', 'itr:setAutoCheck', 'itr:fill']) out[ch] = (a) => itrService().handlers[ch](a);
+  return out;
 }
 
 /** One handler map for the browser UI (ui-preload whitelist) and jiv:// pages (per-page allowlist in internal.js). */
@@ -934,7 +960,8 @@ async function fill(items) {
     if (f && f.widget === 'datepicker') o.iso = widgets.parseDate(i.value, dateFormatFor(f)) || undefined; // lets the page pick it in the calendar
     return o;
   });
-  if (!aiMode.current(tok) || challenges.paused(t.id)) throw new aiModeLib.AiModeOffError('form filling');
+  if (!aiMode.current(tok)) throw new aiModeLib.AiModeOffError('form filling');
+  assertPageAi(t, 'form filling'); // a verification check that appeared meanwhile reports itself, not as "AI is off"
   const results = await bridge.fillPage(t.view.webContents, withState);
   if (store.getSettings().useTemplates !== false) {
     const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
@@ -1221,7 +1248,8 @@ function ds160Warn(text) {
 }
 
 // ---------------- IPC ----------------
-function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); if (lock && !ch.startsWith('lock:')) lock.touch(); if (aiMode && aiModeLib.requiresAssisted(ch, args)) throw new aiModeLib.AiModeOffError(); return fn(...args); }); }
+// Sender check → lock activity → AI-mode gate (refuses AI channels only while the mode is Normal) → handler. See ipcGate.js.
+const handle = require('./ipcGate').createHandle({ ipcMain, getWin: () => win, getLock: () => lock, getAiMode: () => aiMode });
 
 function registerIpc() {
   ipcMain.on('layout:viewport', (e, r) => { if (!win || e.sender !== win.webContents || !r || typeof r !== 'object') return; viewport = dockLayout.toBounds(r, win.webContents.getZoomFactor()); layout(); });
@@ -1369,6 +1397,7 @@ function registerIpc() {
   handle('incognito:open', (url) => openIncognito(url));
   {
     const H = browserHandlers();
+    Object.assign(H, itrHandlers());
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }
@@ -1376,6 +1405,20 @@ function registerIpc() {
   ipcMain.handle('gesture:config', (e) => {
     if (!isTabWc(e.sender)) throw new Error('forbidden');
     return gestureConfigFor(e.sender);
+  });
+  // Touchpad swipe: the page (isolated-world preload, trusted wheel events only) may ask for history state and for
+  // back/forward only. Main re-checks the sender is a tab's main frame, the setting, the blocklist and real history.
+  const swipeSender = (e) => isTabWc(e.sender) && e.senderFrame && e.senderFrame === e.sender.mainFrame && swipeConfigFor(e.sender).allowed;
+  ipcMain.handle('gesture:swipeHistory', (e) => {
+    if (!swipeSender(e)) return { back: false, forward: false };
+    const h = e.sender.navigationHistory; return { back: !!h.canGoBack(), forward: !!h.canGoForward() };
+  });
+  ipcMain.handle('gesture:swipe', (e, dir) => {
+    if (!swipeSender(e)) return { ok: false, reason: 'disabled' };
+    if (dir !== 'back' && dir !== 'forward') return { ok: false, reason: 'denied' };
+    const h = e.sender.navigationHistory;
+    if (dir === 'back' ? !h.canGoBack() : !h.canGoForward()) return { ok: false, reason: 'no-history' };
+    return { ok: runGestureAction(dir, e.sender), action: dir };
   });
   ipcMain.handle('gesture:action', (e, action) => {
     if (!isTabWc(e.sender)) throw new Error('forbidden');
@@ -1578,7 +1621,20 @@ function gestureConfigFor(wc) {
     isNoActHost: (u) => gacctLib.isNoActHost(u),
     isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
   });
-  return { ...g, allowed };
+  return { ...g, allowed, swipe: swipeConfigFor(wc) };
+}
+
+/** Two-finger touchpad swipe: on by default, separate from the (off by default) right-drag gestures, same blocklist. */
+function swipeConfigFor(wc) {
+  const s = swipeLib.sanitizeConfig(bset().touchpadSwipe);
+  const url = wc && !wc.isDestroyed() ? wc.getURL() : '';
+  const allowed = gesturesLib.pageAllowsGestures(url, {
+    enabled: s.enabled,
+    isProtectedVisaHost: (u) => visaSites.isProtectedVisaHost(u),
+    isNoActHost: (u) => gacctLib.isNoActHost(u),
+    isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
+  });
+  return { enabled: s.enabled, allowed, debug: process.env.JIV_DEBUG_SWIPE === '1' };
 }
 
 function runGestureAction(action, wc) {

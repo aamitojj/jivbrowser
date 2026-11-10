@@ -293,6 +293,7 @@ function createGoal(ctx) {
       for (const i of insts.slice(0, 15)) { try { const c = await ctx.history(i.instrument_token, 'day', Math.ceil((d + 70) * 1.5)); if (c.length > 70) series[i.tradingsymbol] = c; } catch { /* skip */ } }
       source = `Kite historical daily candles (${Object.keys(series).length} stocks from your ${G.UNIVERSES[s.universe] || s.universe} picks)`;
     }
+    if (!Object.keys(series).length && !sim.enabled()) throw new Error(kiteOk ? 'No historical candles were available from Kite for your picks. Try again later.' : 'Backtest needs market history: connect Zerodha Kite (Trade → Connect) first.');
     if (!Object.keys(series).length) {
       demo = true; const f = new sim.DemoFeed({ seed: 20261014 }); const end = now();
       for (const x of sim.DEMO) series[x.tradingsymbol] = f.candles(x, Math.ceil((d + 70) * 1.45), 86400, end).filter((c) => { const t = market.ist(c.time * 1000); return t.dow > 0 && t.dow < 6; });

@@ -34,7 +34,9 @@ test('mode: IPC channel gate covers every AI route and leaves browser/trading/st
   for (const ch of ['agent:stop', 'agent:pause', 'agent:status', 'slots:stop', 'capture:page', 'downloads:pause', 'downloads:keep', 'tabs:new', 'settings:save', 'providers:save', 'providers:delete', 'trading:open', 'trading:chatCancel', 'trading:kiteSaveKeys', 'aimode:set', 'aimode:get', 'ai:pull']) assert.ok(!M.requiresAssisted(ch, []), ch);
   assert.ok(M.requiresAssisted('capture:arm', [true])); assert.ok(!M.requiresAssisted('capture:arm', [false]), 'disarming always works');
   const main = read('src/main/main.js');
-  assert.match(main, /function handle\(ch, fn\)[^\n]*e\.sender !== win\.webContents[^\n]*aiModeLib\.requiresAssisted\(ch, args\)/, 'gate sits in the one IPC wrapper after sender validation');
+  // v0.9.0: the wrapper moved to src/main/ipcGate.js (behaviour tested in v090_ipc_gate.test.js – it refuses only in Normal mode)
+  assert.match(main, /const handle = require\('\.\/ipcGate'\)\.createHandle\(\{ ipcMain, getWin: \(\) => win, getLock: \(\) => lock, getAiMode: \(\) => aiMode \}\)/, 'one IPC wrapper');
+  assert.match(read('src/main/ipcGate.js'), /e\.sender !== win\.webContents[\s\S]*assertChannelAllowed\(getAiMode\(\), ch, args\)/, 'gate after sender validation');
   for (const ch of ['aimode:get', 'aimode:set', 'challenge:recheck']) assert.ok(read('src/preload/ui-preload.js').includes(`'${ch}'`), ch);
 });
 

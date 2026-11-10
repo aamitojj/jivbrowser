@@ -897,4 +897,44 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     if (!e.isTrusted) return;
     if (Date.now() < menuLatchUntil) { e.preventDefault(); e.stopPropagation(); }
   }, true);
+
+  // ---------- Two-finger touchpad swipe → Back / Forward (on by default; Settings → Gestures) ----------
+  let SW = null; try { SW = require('../shared/swipeNav'); } catch { SW = null; }
+  if (SW) {
+    const rec = SW.createRecognizer();
+    let hist = { back: false, forward: false }; let arrow = null;
+    const swipeOn = () => !!(cfg && cfg.swipe && cfg.swipe.allowed);
+    // JIV_DEBUG_SWIPE=1 (read in main, delivered with the config): log recognizer steps to this tab's DevTools console.
+    const dbg = (what, info) => { if (cfg && cfg.swipe && cfg.swipe.debug) { try { console.debug('[jiv swipe]', what, JSON.stringify(info), 'allowed=' + swipeOn()); } catch { /* ignore */ } } };
+    const getStyle = (el) => { try { return getComputedStyle(el); } catch { return {}; } };
+    const hideArrow = () => { if (arrow) { arrow.remove(); arrow = null; } };
+    const showArrow = (dir, progress) => {
+      if (!(dir === 'back' ? hist.back : hist.forward)) { hideArrow(); return; }
+      if (!arrow) {
+        arrow = document.createElement('div'); arrow.setAttribute('data-jiv-swipe', '1'); arrow.setAttribute('aria-hidden', 'true');
+        arrow.style.cssText = 'position:fixed;top:50%;z-index:2147483647;width:44px;height:44px;margin-top:-22px;border-radius:50%;background:#1a73e8;color:#fff;font:bold 24px/44px system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.3);transition:opacity .08s';
+        document.documentElement.appendChild(arrow);
+      }
+      arrow.textContent = dir === 'back' ? '←' : '→';
+      arrow.style.left = dir === 'back' ? '12px' : ''; arrow.style.right = dir === 'back' ? '' : '12px';
+      arrow.style.opacity = String(0.25 + 0.75 * progress);
+      arrow.style.transform = `scale(${progress >= 1 ? 1.1 : 0.7 + 0.3 * progress})`;
+    };
+    const pipe = SW.createWheelPipeline({
+      rec, isAllowed: swipeOn,
+      classify: (target, sign) => SW.classifyTarget(target, sign, { getStyle, root: document.scrollingElement || document.documentElement, isEditable: (el) => G.isEditableTarget(el), hasSelection: () => G.hasTextSelection() }),
+      onBurstStart: () => { ipcRenderer.invoke('gesture:swipeHistory').then((x) => { if (x) hist = x; }).catch(() => {}); },
+      onPreview: showArrow, onHide: hideArrow,
+      // Always ask main on fire: main checks this tab's real history (the cached `hist` only gates the arrow, and may
+      // still be in flight for a quick burst).
+      onFire: (dir) => { ipcRenderer.invoke('gesture:swipe', dir).then((r) => dbg('fired', r)).catch(() => {}); },
+      pageSize: () => ({ w: window.innerWidth || 800, h: window.innerHeight || 600 }),
+      debug: dbg,
+    });
+    // Passive: never blocks scrolling. Decisions are deferred to the next task (see createWheelPipeline).
+    window.addEventListener('wheel', (e) => pipe.handle(e, performance.now()), { passive: true });
+    window.addEventListener('blur', () => pipe.cancel());
+    ipcRenderer.on('jiv:gestures', (_e, c) => { if (!(c && c.swipe && c.swipe.allowed)) pipe.cancel(); }); // checkbox turned off: drop a pending swipe now
+  }
+
 })();
