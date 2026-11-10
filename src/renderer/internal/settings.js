@@ -426,6 +426,17 @@ function gesturesSection() {
     h('div', { class: 'note', text: 'Gestures never run on Google sign-in, US visa portals, payment/checkout pages, captcha frames, jiv:// pages, or while you are typing or selecting text. They never submit a form or confirm a trade. Mouse buttons 4 and 5 still go Back / Forward.' }));
 }
 
+// ---------------- Income tax (Jiv ITR) ----------------
+async function itrSection() {
+  const st = await safe(api('itr:status')) || {};
+  const info = h('div', { class: 'sub', text: st.ay ? `AY ${st.ay} under the ${st.act}. Rules verified on ${st.verifiedOn} (version ${st.rulesVersion}).${st.lastCheck ? ` Last official check: ${new Date(st.lastCheck.checkedAt).toLocaleString()}${(st.lastCheck.blocked || []).length ? ` – changes found, blocked: ${st.lastCheck.blocked.join(', ')}` : ''}.` : ''}` : '' });
+  return section('itr', 'Income tax (ITR)', card(
+    row('Jiv ITR', 'Guided questions, ITR form recommendation, old vs new regime comparison and filling of the return you have open on incometax.gov.in. Jiv never logs in, submits, e-verifies or pays. Assistant, not a CA.', h('button', { text: 'Open Jiv ITR', onclick: () => safe(api('tabs:open', { url: 'jiv://itr' })) })),
+    toggleRow('Check official sources for tax-rule changes', 'At most once a day when you open Jiv ITR. Fetches two incometax.gov.in pages. Fetched pages never change Jiv\'s figures; a change blocks the affected calculations until a Jiv update.', () => !!(B.itr ? B.itr.autoCheckRules : true), (v) => save({ itr: { autoCheckRules: v } }, 'Saved')),
+    row('Rules', null, info, h('button', { text: 'Check now', onclick: async (e) => { e.target.disabled = true; const r = await safe(api('itr:checkUpdates', { auto: false }), 'Checked'); e.target.disabled = false; if (r) info.textContent = `AY ${r.ay}. Rules verified ${r.verifiedOn}. Checked ${new Date(r.lastCheck.checkedAt).toLocaleString()}: ${r.lastCheck.changes.filter((c) => c.affects.length).length} relevant change(s)${r.lastCheck.errors.length ? `, ${r.lastCheck.errors.length} error(s)` : ''}.`; } }))),
+    h('div', { class: 'note', text: 'Your ITR answers are stored encrypted on this device, per assessment year, and follow the PIN lock. PAN, Aadhaar and bank numbers are masked on screen and are never typed into the portal or sent to AI.' }));
+}
+
 // ---------------- Reset / About ----------------
 function resetSection() {
   return section('reset', 'Reset settings', card(row('Restore settings to their original defaults', 'Resets search engines, startup pages, theme, cookies, site defaults and toggles. Bookmarks, history and saved passwords are kept.',
@@ -449,7 +460,7 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
   main.textContent = '';
   if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
   main.append(...parts);

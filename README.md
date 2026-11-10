@@ -1,4 +1,4 @@
-# Jiv Browser (v0.7.5)
+# Jiv Browser (v0.9.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -9,7 +9,19 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
 
-## What's new in v0.8.2: two-finger swipe Back/Forward, and no demo in Jiv Trade
+## What's new in v0.9.0: Jiv ITR (Indian income-tax return assistant)
+
+Jiv ITR helps you prepare your income-tax return for **AY 2026-27** (income of FY 2025-26, under the Income-tax Act, 1961). It is an assistant, not a Chartered Accountant. You stay responsible for what you file.
+
+- **Where to find it:** `jiv://itr`, the **🧾 ITR** button in the side panel, typing "fill my ITR" in the chat, or **Settings → Income tax (ITR)**.
+- **Guided questions** about salary (Form 16), house property, other income, capital gains, presumptive business income, deductions and taxes paid. They work in Normal mode with no AI. Answers are stored encrypted on this device, per assessment year, and follow the PIN lock. PAN, Aadhaar and bank numbers are masked on screen, never typed into the portal and never sent to AI.
+- **Recommendation:** suggests ITR-1, 2, 3 or 4 with the reason, and shows an old-vs-new regime comparison line by line. Figures come from a versioned rules file with an official source for every number (`docs/itr/RESEARCH-AY2026-27.md`). Interest u/s 234A/B/C, carry-forward of losses and a few other items are **not** computed, and Jiv says so.
+- **Filling the portal:** log in to incometax.gov.in yourself and open a section of your return. Switch to AI-assisted mode (filling a page needs it; ITR calls no AI service), then press 🧾 ITR. Jiv fills only empty, editable boxes whose label matches exactly one field. It never overwrites a value the portal prefilled; it tells you the difference instead. It reports what it filled, what it skipped and what needs you.
+- **Hard limits:** Jiv never logs in, never handles passwords, OTPs or EVC, and never types PAN, Aadhaar or bank details. It never clicks Submit, Proceed to verification, e-Verify or Pay, and never solves CAPTCHAs.
+- **Rule changes:** "Check for tax-rule updates" compares two official incometax.gov.in pages with what Jiv verified. It also runs automatically at most once a day when Jiv ITR opens, and you can turn that off. If something relevant changed, Jiv shows it with links and refuses to compute or fill the affected items until an app update ships checked rules. Fetched pages never change Jiv's numbers. The check is keyword-based and can miss a change.
+- **Not verified:** the real e-Filing pages sit behind login and were **not** tested. The field labels follow the official form text, and filling was tested only on local imitation pages. The time limit for updated returns (ITR-U) and the portal's terms of use were not confirmed. See the research notes for the full list.
+
+## Also in v0.9.0 (prepared as v0.8.2, never released separately): two-finger swipe Back/Forward, and no demo in Jiv Trade
 
 - **Touchpad swipe:** two fingers right goes Back, two fingers left goes Forward. It is on by default and can be turned off under Settings → Gestures. It only acts when the page cannot scroll further sideways, and never while zooming, typing or selecting text. A sideways-tilting mouse wheel sends the same signal. Not yet tested on a real Windows touchpad.
 - **Jiv Trade:** no more demo stocks, prices or sample data. Until you connect Zerodha Kite you see honest "Not connected" or "unavailable" states. Paper mode, live safeguards and your saved data are unchanged.

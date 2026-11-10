@@ -1,3 +1,21 @@
+## 0.9.0 — unreleased (local build for QA)
+Includes everything listed under 0.8.2 below (never released on its own).
+
+### Added: Jiv ITR (AY 2026-27, individuals)
+- `jiv://itr` page, **🧾 ITR** side-panel button, chat "fill my ITR" / "ITR", and **Settings → Income tax (ITR)**.
+- Deterministic wizard (Normal mode, no AI) with answers encrypted per AY (`itr-2026-27.bin`, safeStorage, PIN lock; not visible in incognito windows). PAN/Aadhaar/bank are masked in the UI, validated, never filled on the portal and never sent to AI.
+- ITR form recommendation (ITR-1/2/3/4; ITR-5/6/7 out of scope) using rule 12 as amended by CBDT Notification 45/2026 (two house properties allowed in ITR-1/ITR-4).
+- Old-vs-new regime comparison with line-by-line workings: slabs by age, standard deduction, HRA/professional tax (old only), house property (30%, interest, ₹2 lakh set-off), 44AD/44ADA, family pension, 111A/112A with unused-exemption adjustment, Chapter VI-A caps, 80CCD(2) caps, 87A (with new-regime marginal relief), surcharge with marginal relief, 4% cess, and fee u/s 234F. Rules come from `src/shared/itr/rules-ay2026-27.js`, which cites a source for every figure.
+- Fill-on-page through the existing scan → `safety.validatePlan` → fill pipeline. It needs AI-assisted mode (`itr:fill` is in the AI channel list) and respects the challenge pause. Filling is allowed only on `https://*.incometax.gov.in` and on local fixtures under `/jiv-itr-fixture/`. Jiv fills only empty, editable, exactly matched fields. It never overwrites prefilled values, never guesses ambiguous labels, never chooses the regime or Yes/No declarations, and has no click path. Final buttons are listed as "not pressed".
+- Tax-rule update check (manual, plus an automatic check at most daily that can be turned off): fetches the official Downloads and Latest-news pages (GET, 20 s timeout, no retry). It compares them with the verified baseline and blocks the affected computations and amount filling until an app update. It never changes figures.
+- Research notes: `docs/itr/RESEARCH-AY2026-27.md`.
+- Tests: `tests/unit/v090_itr.test.js` (26 tests): official worked examples from the incometaxindia.gov.in "FAQs on Computation of Tax" (₹14,69,000 / ₹34,25,500 / ₹36,14,910) and 87A marginal relief; form recommendation; field mapping on local imitation pages; masking/encryption/PIN lock; URL, AI-mode and page-allowlist gates; update checker with mocked fetches of saved official pages.
+
+### Not verified
+- The real e-Filing return pages (behind login) were not opened. Labels follow the official form text, so some fields may not match and will be reported as "needs you".
+- Not checked: the ITR-U time limit, interest u/s 234A/B/C (not computed), the portal's terms of use, and surcharge marginal relief when income mixes slab-rate and special-rate parts (approximation).
+- No offline-utility JSON is generated, because the schema was not verified field by field.
+
 ## 0.8.0 — 2026-11-06
 **Upgrade notes:** Jiv now starts in **Normal mode** (AI off) — turn on AI with the `◯ Normal` toolbar pill (one-time consent). The automatic "page with a form" scan is reset to off. Parallel downloads, keep-awake, keep-downloading-in-tray and mouse gestures are opt-in. Nothing downloads while the computer is actually asleep. Jiv never solves or bypasses CAPTCHAs/verification checks, and download speed depends on the server and your connection (no speed guarantee). Installer is unsigned; auto-update from the private repository is not working — install manually.
 
@@ -41,7 +59,7 @@
 
 # Changelog
 
-## 0.8.2
+## 0.8.2 (never released separately — shipped in 0.9.0)
 
 ### Two-finger touchpad swipe: Back / Forward (on by default)
 - Swipe two fingers right to go Back and left to go Forward, as in Chrome. An arrow appears first, and Jiv navigates once when you lift your fingers.

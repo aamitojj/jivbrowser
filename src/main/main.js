@@ -71,6 +71,7 @@ const openBrowser = require('./openBrowser');
 const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
+const { createItr } = require('./itr');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 // Incognito runs as its own process (own window, in-memory session, nothing written to history)
@@ -547,6 +548,30 @@ function permissionPrompt(wc, { origin, kind }) {
     send('infobar', { tabId: t.id, kind: 'permission', id, origin, perm: kind });
     if (t.id !== activeTabId) activate(t.id);
   });
+}
+
+/** Jiv ITR: lazily built service; handlers go to the UI and to jiv://itr (internal.js allowlist excludes itr:fill there). */
+let itrSvc = null;
+function itrService() {
+  if (!itrSvc) {
+    const { net } = require('electron');
+    itrSvc = createItr({
+      store, bset, saveBset, activeTab, scan, fill,
+      // GET only, fixed official URLs (updates.SOURCES), 20 s timeout, 3 MB cap, no retries.
+      fetchText: async (url) => {
+        const r = await net.fetch(url, { method: 'GET', signal: AbortSignal.timeout(20000), headers: { accept: 'text/html' } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const t = await r.text(); return t.slice(0, 3 * 1024 * 1024);
+      },
+      log: (m) => { if (SMOKE) try { console.log(m); } catch { /* ignore */ } },
+    });
+  }
+  return itrSvc;
+}
+function itrHandlers() {
+  const out = {};
+  for (const ch of ['itr:status', 'itr:schema', 'itr:get', 'itr:save', 'itr:clear', 'itr:compute', 'itr:checkUpdates', 'itr:setAutoCheck', 'itr:fill']) out[ch] = (a) => itrService().handlers[ch](a);
+  return out;
 }
 
 /** One handler map for the browser UI (ui-preload whitelist) and jiv:// pages (per-page allowlist in internal.js). */
@@ -1370,6 +1395,7 @@ function registerIpc() {
   handle('incognito:open', (url) => openIncognito(url));
   {
     const H = browserHandlers();
+    Object.assign(H, itrHandlers());
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }

@@ -31,6 +31,7 @@ function defaults() {
     downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false },
     mouseGestures: { enabled: false, thresholdPx: 40 },
     touchpadSwipe: { enabled: true },
+    itr: { autoCheckRules: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
   };
@@ -94,6 +95,11 @@ function merge(cur, partial = {}) {
       const cur = (c.touchpadSwipe && typeof c.touchpadSwipe === 'object') ? c.touchpadSwipe : {};
       const partial = (p.touchpadSwipe && typeof p.touchpadSwipe === 'object') ? p.touchpadSwipe : {};
       return { enabled: bool(partial.enabled, bool(cur.enabled, true)) };
+    })(),
+    itr: (() => {
+      const cur = (c.itr && typeof c.itr === 'object') ? c.itr : {};
+      const partial = (p.itr && typeof p.itr === 'object') ? p.itr : {};
+      return { autoCheckRules: bool(partial.autoCheckRules, bool(cur.autoCheckRules, true)) };
     })(),
     downloadPower: (() => {
       const base = { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false };
