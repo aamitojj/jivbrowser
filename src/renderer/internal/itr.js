@@ -2,6 +2,7 @@
 /* jiv://itr – deterministic wizard (works in Normal mode), regime comparison, rule-update check and review checklist. */
 (() => {
 const { api, $, h, toast, safe, switchEl, confirmDlg } = window.jiv;
+const F = window.JivItrForm;
 let steps = []; let cur = 0; let saved = {}; let status = null;
 const inr = (n) => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
 
@@ -24,25 +25,45 @@ function renderStatus(s) {
 }
 
 function renderSteps() {
-  const nav = $('#steps'); nav.replaceChildren(...steps.map((s, i) => h('button', { type: 'button', class: i === cur ? 'on' : '', text: `${i + 1}. ${s.title.split(' (')[0]}`, onclick: () => { collect(); cur = i; renderForm(); } })));
+  const nav = $('#steps'); nav.replaceChildren(...steps.map((s, i) => h('button', { type: 'button', class: i === cur ? 'on' : '', text: `${i + 1}. ${s.title.split(' (')[0]}`, onclick: async () => { await saveNow(); cur = i; renderForm(); } })));
 }
 function renderForm() {
   renderSteps(); const s = steps[cur]; const f = $('#form');
   f.replaceChildren(h('h3', { text: s.title }), ...s.fields.map((q) => {
     let inp;
     if (q.type === 'select') { inp = h('select', { name: q.key }, q.options.map(([v, l]) => h('option', { value: v, text: l }))); inp.value = saved[q.key] != null ? saved[q.key] : q.options[0][0]; }
-    else if (q.type === 'secret') { inp = h('input', { type: 'text', name: q.key, placeholder: saved['has_' + q.key] ? `saved: ${saved[q.key]} – type to replace` : 'not saved', autocomplete: 'off', spellcheck: false }); }
+    else if (q.type === 'secret') { const st = F.secretStatus(saved, q.key); inp = h('input', { type: 'text', name: q.key, placeholder: st.placeholder, autocomplete: 'off', spellcheck: false }); inp.dataset.kind = 'secret'; }
     else { inp = h('input', { type: 'text', inputmode: 'numeric', name: q.key, value: saved[q.key] != null ? String(saved[q.key]) : '', placeholder: q.type === 'amount' ? '₹ 0' : '' }); }
     inp.id = 'q_' + q.key;
-    return h('div', { class: 'q' }, h('label', { for: inp.id }, q.label, q.help ? h('div', { class: 'sub', text: q.help }) : null), inp);
+    const secretNote = q.type === 'secret' ? h('div', { class: 'sub secret-status', id: 'st_' + q.key, text: F.secretStatus(saved, q.key).text }) : null;
+    return h('div', { class: 'q' }, h('label', { for: inp.id }, q.label, q.help ? h('div', { class: 'sub', text: q.help }) : null, secretNote), inp);
   }));
   $('#prevBtn').disabled = cur === 0; $('#nextBtn').textContent = cur === steps.length - 1 ? 'Save & compare' : 'Save & next';
 }
 function collect() {
-  const out = {}; for (const el of $('#form').querySelectorAll('[name]')) { if (el.dataset.secret === undefined && el.placeholder && el.placeholder.startsWith('saved:') && !el.value) continue; out[el.name] = el.value; }
-  return out;
+  return F.collectEdits([...$('#form').querySelectorAll('[name]')].map((el) => ({ name: el.name, kind: el.dataset.kind || el.tagName.toLowerCase(), value: el.value })));
 }
-async function saveNow() { const r = await safe(api('itr:save', collect())); if (r) { saved = r; return true; } return false; }
+// After a save: secrets are cleared from the box and shown masked (value comes back masked from main).
+function afterSave(r) {
+  saved = r || saved;
+  for (const el of $('#form').querySelectorAll('input[data-kind="secret"]')) {
+    const rejected = ((r && r._warnings) || []).some((x) => x.toLowerCase().startsWith(el.name));
+    if (el.value && !rejected && saved['has_' + el.name] && document.activeElement !== el) el.value = '';
+    const st = F.secretStatus(saved, el.name); el.placeholder = st.placeholder; const n = document.getElementById('st_' + el.name); if (n) n.textContent = st.text;
+  }
+  const w = (r && r._warnings) || [];
+  const s = $('#saveState'); if (s) s.textContent = w.length ? w.join(' ') : 'Saved ' + new Date().toLocaleTimeString();
+}
+const autosave = F.createAutosaver({
+  collect, save: (edits) => api('itr:save', edits), delay: 400,
+  onSaved: (r) => afterSave(r),
+  onError: (e) => { toast(String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); const s = $('#saveState'); if (s) s.textContent = 'Not saved – fix the highlighted value'; },
+});
+$('#form').addEventListener('input', () => { const s = $('#saveState'); if (s) s.textContent = 'Saving…'; autosave.touch(); });
+$('#form').addEventListener('change', () => autosave.touch());
+$('#form').addEventListener('focusout', () => { if (autosave.pending) autosave.flush(); });
+window.addEventListener('beforeunload', () => { if (autosave.pending) autosave.flush(); });
+async function saveNow() { return autosave.flush(); }
 
 function regimeTable(r, title) {
   return h('div', {}, h('h3', { text: `${title}: ${inr(r.totalTax)}` }), h('table', { class: 'cmp' }, r.lines.map((l) => h('tr', { class: /^Total tax|^Total income/.test(l.label) ? 'total' : '' }, h('td', {}, l.label, l.how ? h('div', { class: 'how', text: l.how }) : null), h('td', { class: 'amt', text: (l.amount < 0 ? '− ' : '') + inr(Math.abs(l.amount)) })))),
@@ -74,11 +95,11 @@ async function init() {
   if (Object.keys(saved).length) calc(); else safe(api('itr:compute')).then((r) => r && $('#checklist').replaceChildren(...r.checklist.map((x) => h('li', { text: x }))));
   if (s && s.autoCheck) safe(api('itr:checkUpdates', { auto: true })).then((x) => { if (x) { renderStatus(x); if (!x.skipped) calc(); } });
 }
-$('#checkBtn').addEventListener('click', async () => { $('#checkBtn').disabled = true; const x = await safe(api('itr:checkUpdates', { auto: false })); $('#checkBtn').disabled = false; if (x) { renderStatus(x); toast('Checked official sources.'); calc(); } });
+$('#checkBtn').addEventListener('click', async () => { await saveNow(); $('#checkBtn').disabled = true; const x = await safe(api('itr:checkUpdates', { auto: false })); $('#checkBtn').disabled = false; if (x) { renderStatus(x); toast('Checked official sources.'); calc(); } });
 $('#nextBtn').addEventListener('click', async () => { if (!(await saveNow())) return; if (cur < steps.length - 1) { cur++; renderForm(); } else { renderForm(); calc(); } });
 $('#saveBtn').addEventListener('click', async () => { if (await saveNow()) { toast('Saved (encrypted).'); renderForm(); } });
-$('#prevBtn').addEventListener('click', () => { collect(); if (cur > 0) { cur--; renderForm(); } });
-$('#calcBtn').addEventListener('click', () => calc());
+$('#prevBtn').addEventListener('click', async () => { await saveNow(); if (cur > 0) { cur--; renderForm(); } });
+$('#calcBtn').addEventListener('click', async () => { await saveNow(); calc(); });
 $('#clearBtn').addEventListener('click', async () => { if (!(await confirmDlg('Delete ITR answers?', 'This deletes your saved Jiv ITR answers for this assessment year from this device.', 'Delete'))) return; await safe(api('itr:clear'), 'Deleted.'); saved = {}; cur = 0; renderForm(); $('#resultCard').classList.add('hidden'); });
 $('#portalBtn').addEventListener('click', () => safe(api('tabs:open', { url: status ? status.portalUrl : 'https://eportal.incometax.gov.in/iec/foservices/#/login' })));
 init();

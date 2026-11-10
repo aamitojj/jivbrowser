@@ -20,3 +20,4 @@ ul.checks, ol.how { margin: 6px 0; padding-left: 20px; } ul.checks li, ol.how li
 .chg { padding: 8px 20px; border-top: 1px solid var(--line); font-size: 13px; }
 .chg.block { background: var(--warn-bg); }
 @media (max-width: 760px) { .reg { grid-template-columns: 1fr; } #form .q { grid-template-columns: 1fr; } }
+.q .secret-status { font-family: ui-monospace, Consolas, monospace; }

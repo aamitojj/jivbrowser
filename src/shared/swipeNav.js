@@ -18,6 +18,15 @@
  *    trailing momentum events.
  */
 const DEFAULTS = Object.freeze({ thresholdPx: 160, burstGapMs: 160, cooldownMs: 900, ratio: 2.2, maxBurstMs: 1500 });
+// WheelEvent.deltaMode: 0 = pixels, 1 = lines, 2 = pages. Chromium scrolls 40 px per line step (kPixelsPerLineStep);
+// a page is one viewport width/height. Everything below works in pixels.
+const PX_PER_LINE = 40;
+function toPx(delta, mode, pagePx) {
+  const d = Number(delta) || 0;
+  if (mode === 1) return d * PX_PER_LINE;
+  if (mode === 2) return d * (Number(pagePx) > 0 ? Number(pagePx) : 800);
+  return d;
+}
 
 function createRecognizer(opts = {}) {
   const o = { ...DEFAULTS, ...opts };
@@ -41,7 +50,7 @@ function createRecognizer(opts = {}) {
       b = null;
       if (ev.ctrl || ev.shift || ev.alt || ev.meta) { b = { owner: 'blocked', ax: 0, ay: 0, t0: t }; return out('idle'); }
       if (!ev.dx || Math.abs(ev.dx) < Math.abs(ev.dy) * o.ratio) { b = { owner: 'vertical', ax: 0, ay: 0, t0: t }; return out('idle'); }
-      begin({ ...ev, blocked: ev.blocked || ev.defaultPrevented || ev.deltaMode === 2 });
+      begin({ ...ev, blocked: ev.blocked || ev.defaultPrevented });
     }
     if (b.owner !== 'us' || b.cancelled) return out('idle');
     if (ev.ctrl || ev.shift || ev.alt || ev.meta || ev.defaultPrevented) { b.cancelled = true; return out('cancel', { reason: 'modifier-or-page' }); }
@@ -76,20 +85,23 @@ function createRecognizer(opts = {}) {
  * Tasks run in FIFO order, so events are processed in dispatch order, and the lift timer is armed only from
  * processed events, so it always follows them.
  */
-function createWheelPipeline({ rec, classify, isAllowed, schedule = (fn, ms) => setTimeout(fn, ms), unschedule = (h) => clearTimeout(h), onPreview = () => {}, onHide = () => {}, onFire = () => {}, onBurstStart = () => {} }) {
+function createWheelPipeline({ rec, classify, isAllowed, pageSize = () => ({ w: 800, h: 600 }), debug = () => {}, schedule = (fn, ms) => setTimeout(fn, ms), unschedule = (h) => clearTimeout(h), onPreview = () => {}, onHide = () => {}, onFire = () => {}, onBurstStart = () => {} }) {
   let endTimer = null; let lastDispatchT = -Infinity;
-  const finish = (t) => { endTimer = null; onHide(); if (!isAllowed()) { rec.reset(); return; } const r = rec.end(t); if (r.state === 'fire') onFire(r.dir); };
+  const finish = (t) => { endTimer = null; onHide(); if (!isAllowed()) { rec.reset(); debug('end', { state: 'disallowed' }); return; } const r = rec.end(t); debug('end', r); if (r.state === 'fire') onFire(r.dir); };
   function handle(e, t) {
     if (!e || !e.isTrusted || !isAllowed()) return;
-    const snap = { t, dx: e.deltaX, dy: e.deltaY, ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey, meta: !!e.metaKey, deltaMode: e.deltaMode };
+    const ps = pageSize() || {};
+    const snap = { t, dx: toPx(e.deltaX, e.deltaMode, ps.w), dy: toPx(e.deltaY, e.deltaMode, ps.h), ctrl: !!e.ctrlKey, shift: !!e.shiftKey, alt: !!e.altKey, meta: !!e.metaKey, deltaMode: e.deltaMode };
     if (t - lastDispatchT > rec.options.burstGapMs && e.deltaX) { // first event of a burst: ownership snapshot before default scroll
       const c = classify(e.target, e.deltaX < 0 ? -1 : 1) || {};
       snap.pageOwned = !!c.pageOwned; snap.blocked = !!c.blocked; onBurstStart();
+      debug('burst-start', { dx: snap.dx, dy: snap.dy, deltaMode: e.deltaMode, pageOwned: snap.pageOwned, blocked: c.blocked || false });
     }
     lastDispatchT = t;
     schedule(() => {
       if (!isAllowed()) { cancel(); return; }
       const r = rec.feed({ ...snap, defaultPrevented: !!e.defaultPrevented }); // final value: every listener has run
+      debug('feed', { dx: snap.dx, state: r.state, progress: r.progress, reason: r.reason });
       if (r.state === 'preview') onPreview(r.dir, r.progress); else if (r.state === 'cancel' || r.state === 'cooldown') onHide();
       if (endTimer) unschedule(endTimer);
       endTimer = schedule(() => finish(t + rec.options.burstGapMs), rec.options.burstGapMs);
@@ -136,4 +148,4 @@ const pick = (el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth
 
 function sanitizeConfig(raw) { const r = raw && typeof raw === 'object' ? raw : {}; return { enabled: typeof r.enabled === 'boolean' ? r.enabled : true }; }
 
-module.exports = { DEFAULTS, createRecognizer, createWheelPipeline, canScrollX, classifyTarget, sanitizeConfig };
+module.exports = { DEFAULTS, PX_PER_LINE, toPx, createRecognizer, createWheelPipeline, canScrollX, classifyTarget, sanitizeConfig };

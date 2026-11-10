@@ -904,6 +904,8 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     const rec = SW.createRecognizer();
     let hist = { back: false, forward: false }; let arrow = null;
     const swipeOn = () => !!(cfg && cfg.swipe && cfg.swipe.allowed);
+    // JIV_DEBUG_SWIPE=1 (read in main, delivered with the config): log recognizer steps to this tab's DevTools console.
+    const dbg = (what, info) => { if (cfg && cfg.swipe && cfg.swipe.debug) { try { console.debug('[jiv swipe]', what, JSON.stringify(info), 'allowed=' + swipeOn()); } catch { /* ignore */ } } };
     const getStyle = (el) => { try { return getComputedStyle(el); } catch { return {}; } };
     const hideArrow = () => { if (arrow) { arrow.remove(); arrow = null; } };
     const showArrow = (dir, progress) => {
@@ -923,7 +925,11 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
       classify: (target, sign) => SW.classifyTarget(target, sign, { getStyle, root: document.scrollingElement || document.documentElement, isEditable: (el) => G.isEditableTarget(el), hasSelection: () => G.hasTextSelection() }),
       onBurstStart: () => { ipcRenderer.invoke('gesture:swipeHistory').then((x) => { if (x) hist = x; }).catch(() => {}); },
       onPreview: showArrow, onHide: hideArrow,
-      onFire: (dir) => { if (dir === 'back' ? hist.back : hist.forward) ipcRenderer.invoke('gesture:swipe', dir).catch(() => {}); }, // main re-checks history on this tab
+      // Always ask main on fire: main checks this tab's real history (the cached `hist` only gates the arrow, and may
+      // still be in flight for a quick burst).
+      onFire: (dir) => { ipcRenderer.invoke('gesture:swipe', dir).then((r) => dbg('fired', r)).catch(() => {}); },
+      pageSize: () => ({ w: window.innerWidth || 800, h: window.innerHeight || 600 }),
+      debug: dbg,
     });
     // Passive: never blocks scrolling. Decisions are deferred to the next task (see createWheelPipeline).
     window.addEventListener('wheel', (e) => pipe.handle(e, performance.now()), { passive: true });

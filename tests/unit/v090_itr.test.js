@@ -207,7 +207,8 @@ test('itr storage: profile is encrypted at rest, masked over IPC, PIN lock respe
   const raw = fs.readFileSync(path.join(dir, 'itr-2026-27.bin'));
   assert.ok(!raw.toString('latin1').includes('ABCDE1234F') && !raw.toString('latin1').includes('1450000'));
   assert.equal(store.readSecretJson('itr-2026-27.bin', {}).pan, 'ABCDE1234F');
-  assert.throws(() => s.handlers['itr:save']({ pan: 'bad' }), /PAN must look like/);
+  const bad = s.handlers['itr:save']({ pan: 'bad', d80C: '5000' });
+  assert.match(bad._warnings[0], /PAN not saved/); assert.equal(bad.pan, '••••••234F'); assert.equal(store.readSecretJson('itr-2026-27.bin', {}).pan, 'ABCDE1234F'); assert.equal(bad.d80C, 5000);
   store.locked = true; assert.throws(() => s.handlers['itr:get'](), /locked/); store.locked = false;
   s.handlers['itr:clear'](); assert.deepEqual(s.handlers['itr:get'](), {});
 });

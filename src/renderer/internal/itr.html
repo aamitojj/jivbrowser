@@ -10,11 +10,11 @@
     <div class="row"><div class="grow">Check official sources automatically (at most once a day, when this page opens)<div class="sub">Fetches incometax.gov.in “Downloads – Income Tax Returns” and “Latest news”. Fetched pages never change Jiv's figures; changes block the affected calculations until an app update.</div></div><span id="autoSlot"></span></div>
     <div id="changes"></div>
   </section>
-  <section class="card" aria-labelledby="qH"><div class="row"><div class="grow"><h2 id="qH">Your answers (AY <span id="ay2"></span>)</h2><div class="sub">Stored encrypted on this device for this assessment year. Nothing here is sent to AI. Leave anything you don't have blank.</div></div>
+  <section class="card" aria-labelledby="qH"><div class="row"><div class="grow"><h2 id="qH">Your answers (AY <span id="ay2"></span>)</h2><div class="sub">Stored encrypted on this device for this assessment year. Nothing here is sent to AI. Leave anything you don't have blank. Answers save automatically as you type and when you change section.</div></div>
     <button type="button" id="clearBtn" class="danger">Delete my ITR answers</button></div>
     <nav class="steps" id="steps" aria-label="Steps"></nav>
     <form id="form" autocomplete="off"></form>
-    <div class="row"><button type="button" id="prevBtn">Back</button><div class="grow"></div><button type="button" id="saveBtn">Save</button><button type="button" id="nextBtn" class="primary">Save &amp; next</button></div>
+    <div class="row"><button type="button" id="prevBtn">Back</button><div class="grow sub" id="saveState" role="status">Answers save automatically</div><button type="button" id="saveBtn">Save</button><button type="button" id="nextBtn" class="primary">Save &amp; next</button></div>
   </section>
   <section class="card hidden" id="resultCard" aria-labelledby="resH"><div class="row"><div class="grow"><h2 id="resH">Recommended form and regime comparison</h2></div><button type="button" id="calcBtn">Recalculate</button></div>
     <div id="result"></div></section>
@@ -29,5 +29,5 @@
   <section class="card" aria-labelledby="ckH"><div class="row"><div class="grow"><h2 id="ckH">Final review checklist</h2><ul id="checklist" class="checks"></ul></div></div></section>
   <section class="card" aria-labelledby="srcH"><div class="row"><div class="grow"><h2 id="srcH">Sources and limits</h2><ul id="sources" class="checks"></ul><div class="sub" id="unverified"></div></div></div></section>
 </main>
-<script src="common.js"></script><script src="itr.js"></script>
+<script src="common.js"></script><script src="itr-form.js"></script><script src="itr.js"></script>
 </body></html>

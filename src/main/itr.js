@@ -115,7 +115,14 @@ function createItr({ store, bset, saveBset, activeTab, scan, fill, fetchText, no
     'itr:status': () => status(),
     'itr:schema': () => ({ steps: intake.STEPS }),
     'itr:get': () => privacy.publicView(load()),
-    'itr:save': (edit) => { const merged = intake.sanitize(privacy.mergeEdit(load(), edit && typeof edit === 'object' ? edit : {})); if (merged.pan && !privacy.validPan(merged.pan)) throw new Error('PAN must look like ABCDE1234F.'); if (merged.pan) merged.pan = merged.pan.toUpperCase(); if (merged.ifsc) { merged.ifsc = merged.ifsc.toUpperCase(); if (!privacy.validIfsc(merged.ifsc)) throw new Error('IFSC must look like SBIN0001234.'); } save(merged); return privacy.publicView(merged); },
+    // Autosave-friendly: everything valid is saved; an invalid PAN/IFSC is NOT stored (the previous value is kept) and
+    // comes back as a warning instead of failing the whole section.
+    'itr:save': (edit) => {
+      const stored = load(); const merged = intake.sanitize(privacy.mergeEdit(stored, edit && typeof edit === 'object' ? edit : {})); const warnings = [];
+      if (merged.pan) { merged.pan = merged.pan.toUpperCase(); if (!privacy.validPan(merged.pan)) { warnings.push('PAN not saved: it must look like ABCDE1234F.'); if (stored.pan) merged.pan = stored.pan; else delete merged.pan; } }
+      if (merged.ifsc) { merged.ifsc = merged.ifsc.toUpperCase(); if (!privacy.validIfsc(merged.ifsc)) { warnings.push('IFSC not saved: it must look like SBIN0001234.'); if (stored.ifsc) merged.ifsc = stored.ifsc; else delete merged.ifsc; } }
+      save(merged); return { ...privacy.publicView(merged), _warnings: warnings };
+    },
     'itr:clear': () => { save({}); return {}; },
     'itr:compute': () => computeAll(),
     'itr:checkUpdates': (a) => checkUpdates({ auto: !!(a && a.auto) }),
