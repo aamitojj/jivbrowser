@@ -265,7 +265,7 @@ function createTab(url, opts = {}) {
   const st = bset();
   const view = new WebContentsView({
     webPreferences: {
-      preload: path.join(__dirname, '..', 'preload', 'page-preload.js'),
+      preload: path.join(__dirname, '..', 'preload', 'page-preload.bundle.js'), // bundled: sandboxed preloads cannot require local files (scripts/build-preload.js)
       contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
       partition: PARTITION, spellcheck: st.spellcheck && !SMOKE, plugins: true, // plugins: Chromium's built-in PDF viewer
     },
@@ -960,7 +960,8 @@ async function fill(items) {
     if (f && f.widget === 'datepicker') o.iso = widgets.parseDate(i.value, dateFormatFor(f)) || undefined; // lets the page pick it in the calendar
     return o;
   });
-  if (!aiMode.current(tok) || challenges.paused(t.id)) throw new aiModeLib.AiModeOffError('form filling');
+  if (!aiMode.current(tok)) throw new aiModeLib.AiModeOffError('form filling');
+  assertPageAi(t, 'form filling'); // a verification check that appeared meanwhile reports itself, not as "AI is off"
   const results = await bridge.fillPage(t.view.webContents, withState);
   if (store.getSettings().useTemplates !== false) {
     const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
@@ -1247,7 +1248,8 @@ function ds160Warn(text) {
 }
 
 // ---------------- IPC ----------------
-function handle(ch, fn) { ipcMain.handle(ch, async (e, ...args) => { if (!win || e.sender !== win.webContents) throw new Error('forbidden'); if (lock && !ch.startsWith('lock:')) lock.touch(); if (aiMode && aiModeLib.requiresAssisted(ch, args)) throw new aiModeLib.AiModeOffError(); return fn(...args); }); }
+// Sender check → lock activity → AI-mode gate (refuses AI channels only while the mode is Normal) → handler. See ipcGate.js.
+const handle = require('./ipcGate').createHandle({ ipcMain, getWin: () => win, getLock: () => lock, getAiMode: () => aiMode });
 
 function registerIpc() {
   ipcMain.on('layout:viewport', (e, r) => { if (!win || e.sender !== win.webContents || !r || typeof r !== 'object') return; viewport = dockLayout.toBounds(r, win.webContents.getZoomFactor()); layout(); });
@@ -1632,7 +1634,7 @@ function swipeConfigFor(wc) {
     isNoActHost: (u) => gacctLib.isNoActHost(u),
     isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
   });
-  return { enabled: s.enabled, allowed };
+  return { enabled: s.enabled, allowed, debug: process.env.JIV_DEBUG_SWIPE === '1' };
 }
 
 function runGestureAction(action, wc) {
