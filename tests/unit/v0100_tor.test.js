@@ -159,7 +159,9 @@ test('lifecycle (fake tor): torrc + cookie auth + TAKEOWNERSHIP, bootstrap progr
   const torrc = fs.readFileSync(path.join(f.dir, 'tor-data', 'torrc'), 'utf8');
   assert.match(torrc, new RegExp(`SocksPort 127\\.0\\.0\\.1:${f.socks} IsolateDestAddr`)); assert.match(torrc, /^CookieAuthentication 1$/m);
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(path.join(f.dir, 'tor-data', 'torrc')).mode & 0o077, 0, 'torrc is private');
-  const c = await f.mgr.circuit();
+  // 'ready' can come from tor's stdout before the control connection is attached: wait for it (no race)
+  let c = null; for (let i = 0; i < 200 && !(c = await f.mgr.circuit()); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(c, 'control connection attached');
   assert.deepStrictEqual(c.exit, { name: 'ExitOne', country: 'de' }); assert.strictEqual(c.hops, 3); assert.deepStrictEqual(c.path.map((h) => h.name), ['Guard', 'Middle', 'ExitOne']);
   assert.deepStrictEqual(await f.mgr.newIdentity(), { ok: true });
   assert.match(f.log(), /cmd SIGNAL NEWNYM/);
