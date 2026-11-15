@@ -80,6 +80,12 @@ body.dark .infobar.googleblock { background: #3a3320; }
 body.dark .infobar.botblock { background: #3a3320; }
 body.incognito { --bg: #35363a; --strip: #202124; }
 body.incognito #incog-badge { background: #5f6368; }
+/* v0.10 Tor windows: purple / onion */
+body.tor { --bg: #3a2352; --strip: #2b1740; --accent: #b07cf0; }
+body.tor #incog-badge { display: none; }
+#tor-badge { font-size: 12px; padding: 4px 10px; border-radius: 14px; border: 0; background: #7d4cdb; color: #fff; white-space: nowrap; cursor: pointer; }
+#tor-badge.connecting { background: #5b3a8c; } #tor-badge.error { background: #a33a5b; }
+#tor-badge:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 /* dark/incognito: dock chat readability */
 body.dark .msg.assistant { background: #35363a; color: #e8eaed; box-shadow: none; border: 1px solid #3c4043; }
 body.dark .msg.warn { background: #3d3418; color: #fdd663; }

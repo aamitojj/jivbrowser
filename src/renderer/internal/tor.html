@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tor window</title>
+<link rel="stylesheet" href="common.css"><link rel="stylesheet" href="tor.css"><link rel="icon" href="logo.png"></head>
+<body class="torpage">
+<main class="wide">
+  <header class="torhead"><div class="onion" aria-hidden="true">🧅</div><div><h1>Jiv Tor window</h1><p class="sub" id="lead">Pages in this window go through the Tor network.</p></div></header>
+  <section class="card" aria-labelledby="stH"><div class="pad">
+    <h2 id="stH">Connection</h2>
+    <p id="state" role="status" aria-live="polite">Starting Tor…</p>
+    <div class="bar" role="progressbar" aria-labelledby="stH" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar"><span id="fill"></span></div>
+    <p class="sub" id="phase"></p>
+    <div id="error" class="warnbox hidden" role="alert"></div>
+    <div class="row" id="actions">
+      <button id="newid" type="button" disabled>New identity</button>
+      <button id="circuit" type="button" disabled>Show circuit</button>
+      <button id="openTor" type="button" class="hidden">Open a Tor window</button>
+    </div>
+    <ol id="hops" class="hops hidden" aria-label="Tor circuit for this window"></ol>
+  </div></section>
+  <section class="card" aria-labelledby="goH"><div class="pad">
+    <h2 id="goH">Go somewhere</h2>
+    <form id="go" class="row"><input id="url" type="text" autocomplete="off" spellcheck="false" aria-label="Address or search" placeholder="Address, .onion address or DuckDuckGo search"><button type="submit" id="goBtn" disabled>Go</button></form>
+    <p class="sub">Searches use DuckDuckGo’s onion service. <a href="#" id="check">Check with check.torproject.org</a></p>
+  </div></section>
+  <section class="card note" id="note" aria-labelledby="noteH"><div class="pad">
+    <h2 id="noteH">Not as strong as Tor Browser</h2>
+    <p>Jiv sends this window through Tor and turns off things that leak who you are: no history, passwords, extensions, AI or Jiv Search; WebRTC only through Tor; camera, microphone, location and notifications denied; time zone UTC; window size rounded (letterboxing); HTTPS-first.</p>
+    <p>But Jiv is built on Chromium, not on Tor Browser. Sites can still fingerprint it more easily than Tor Browser, and it does not get Tor Browser’s security levels or review. <b>If your safety depends on staying anonymous, use Tor Browser from torproject.org.</b></p>
+    <button id="gotIt" type="button">Got it</button>
+  </div></section>
+</main>
+<script src="common.js"></script>
+<script src="tor.js"></script>
+</body></html>

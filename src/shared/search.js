@@ -64,7 +64,7 @@ function resolveInput(input, cfg, { httpsFirst = true } = {}) {
   if (/^javascript:/i.test(s)) return { url: 'about:blank', kind: 'blocked' };
   if (SCHEMES.test(s)) return { url: s, kind: 'url' };
   if (looksLikeUrl(s)) {
-    const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3}|\[)/i.test(s);
+    const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3}|\[)/i.test(s) || /^[^/?#]+\.onion(:\d+)?([/?#]|$)/i.test(s); // onion: plain http, Tor encrypts
     return { url: (local || !httpsFirst ? 'http://' : 'https://') + s, kind: 'url' };
   }
   const c = normalizeConfig(cfg);

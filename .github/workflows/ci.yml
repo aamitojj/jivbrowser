@@ -68,6 +68,8 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: ./.github/scripts/signing-key.ps1
+      - name: Fetch Tor expert bundle (pinned version + SHA-256, from dist.torproject.org)
+        run: node scripts/fetch-tor.js win-x64
       - name: Build portable + zip (electron-builder)
         run: npm run dist:win
       - name: Build NSIS installer + latest.yml (+ .sig.json if key)

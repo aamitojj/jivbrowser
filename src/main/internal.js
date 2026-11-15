@@ -11,12 +11,12 @@ const path = require('path');
 const { ipcMain } = require('electron');
 
 const DIR = path.join(__dirname, '..', 'renderer', 'internal');
-const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr', 'search'];
+const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr', 'search', 'tor'];
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 const ALLOW = {
-  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
+  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tor:(config|setConfig|open)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
   history: [/^history:/, /^tabs:open$/, /^bookmarks:toggle$/],
   bookmarks: [/^bookmarks:/, /^tabs:open$/],
   downloads: [/^downloads:/],
@@ -25,6 +25,7 @@ const ALLOW = {
   // Jiv ITR page: everything except itr:fill (filling acts on the active web tab and is started from the side panel only)
   // Jiv Search page: search jobs, opening a result in this tab, private history (no settings or keys from here)
   search: [/^jivsearch:(start|poll|cancel|open|config|history)$/],
+  tor: [/^tor:(status|circuit|newIdentity|open|config|setConfig)$/],
   itr: [/^itr:(status|schema|get|save|clear|compute|checkUpdates|setAutoCheck)$/, /^tabs:open$/],
 };
 

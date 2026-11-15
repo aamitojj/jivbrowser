@@ -12,6 +12,7 @@ const IS_MAC = false; // Windows-first product; Settings shows Ctrl. macOS would
 const CATALOG = [
   ['New tab', 'Ctrl+T', ['tab']],
   ['New Incognito window', 'Ctrl+Shift+N', ['incognito', 'private']],
+  ['New Tor window', 'Ctrl+Alt+N', ['tor', 'onion', 'private', 'anonymous']],
   ['New window', 'Ctrl+N (opens a new tab — Jiv uses one window)', ['window']],
   ['Reopen closed tab', 'Ctrl+Shift+T', ['tab', 'undo']],
   ['Close tab', 'Ctrl+W / Ctrl+F4', ['tab', 'close']],

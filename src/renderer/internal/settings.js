@@ -284,6 +284,30 @@ async function searchSection() {
   return section('search', 'Search engine', box);
 }
 
+// ---------------- Tor windows (v0.10) ----------------
+async function torSection() {
+  const box = h('div');
+  const LABEL = { none: 'Connect directly (no bridge)', obfs4: 'Built-in obfs4 bridges', snowflake: 'Built-in Snowflake', meek: 'Built-in meek (Azure)', custom: 'Bridges I enter' };
+  async function render(c) {
+    c = c || await safe(api('tor:config')) || { bridges: 'none', custom: [], modes: ['none'] };
+    box.textContent = '';
+    const sel = h('select', { 'aria-label': 'Tor bridges' }, (c.modes || ['none']).map((m) => h('option', { value: m, text: LABEL[m] || m })));
+    sel.value = c.bridges;
+    const ta = h('textarea', { rows: 4, spellcheck: false, 'aria-label': 'Bridge lines, one per line', placeholder: 'obfs4 192.0.2.1:443 FINGERPRINT cert=… iat-mode=0' });
+    ta.value = (c.custom || []).join('\n');
+    const save = async () => { const n = await safe(api('tor:setConfig', { bridges: sel.value, custom: ta.value }), 'Saved'); if (n) { if (n.note) window.jiv.toast(n.note); render({ ...c, ...n }); } };
+    sel.addEventListener('change', () => { if (sel.value !== 'custom') save(); else ta.focus(); });
+    box.append(
+      h('div', { class: 'note', text: 'A Tor window (Ctrl+Alt+N, or ⋮ → New Tor window) sends everything through the Tor network, with its own memory-only cookies, no history, no passwords, no extensions and no AI. Normal and Incognito windows never use Tor. It is not as strong as Tor Browser – if your safety depends on staying anonymous, use Tor Browser.' }),
+      card(row('Open a Tor window', c.bundled ? `Tor ${c.version || ''} is included with Jiv.` : 'Tor is not included in this build, so Tor windows cannot connect.', h('button', { text: 'New Tor window', onclick: () => safe(api('tor:open')) }))),
+      h('h2', { text: 'Bridges' }),
+      card(row('If Tor is blocked where you are', 'Bridges are hidden relays that help you connect. Changes apply to the next Tor window you open.', sel),
+        sel.value === 'custom' || (c.custom || []).length ? h('div', { class: 'pad' }, h('div', { class: 'sub', text: 'Get bridge lines from bridges.torproject.org or a friend; one per line.' }), ta, h('div', { class: 'row' }, h('button', { text: 'Save bridges', onclick: save }))) : null));
+  }
+  await render();
+  return section('tor', 'Tor windows', box);
+}
+
 // ---------------- Jiv Search (v0.10; no AI) ----------------
 async function jivSearchSection() {
   const box = h('div');
@@ -489,9 +513,10 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), torSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
   main.textContent = '';
-  if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
+  if (B.tor) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in a Tor window. Browser settings changed here last only until this Tor window closes, and some are locked for privacy (no passwords, extensions, history or AI). Tor bridge settings are saved for the next Tor window.' }));
+  else if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
   main.append(...parts);
   show((location.hash || '#you').slice(1));
   document.title = 'Settings';

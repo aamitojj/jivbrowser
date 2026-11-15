@@ -282,7 +282,7 @@ test('wiring: omnibox, Alt+Enter, new-tab toggle, panel "search:", jiv://search 
   const main = read('src/main/main.js'); const internal = require('../../src/main/internal');
   assert.match(main, /jivSearchLib\.routeQuery\(s, \{ defaultJiv: cfg\.jivDefault, keyword: r\.kind === 'search' && r\.query !== s \}\)/);
   assert.match(main, /type: 'jiv', text: route\.query, url: jivSearchLib\.jivUrl\(route\.query\)/);
-  assert.match(main, /Object\.assign\(H, itrHandlers\(\), jivSearchHandlers\(\)\)/);
+  assert.match(main, /Object\.assign\(H, itrHandlers\(\), jivSearchHandlers\(\)(, torHandlers\(\))?\)/);
   assert.match(main, /session\.fromPartition\('jiv-search'\)/, 'separate in-memory session: no browsing cookies');
   assert.match(main, /endpoint: process\.env\.JIV_SEARCH_ENDPOINT \|\| ''/);
   assert.ok(internal.PAGES.includes('search'));
