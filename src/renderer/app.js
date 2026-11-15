@@ -157,7 +157,15 @@ function renderTabs(list) {
 }
 function navigate(url) { aib.invoke('tabs:navigate', url); }
 $('#address').addEventListener('keydown', (e) => { if (window.jivChrome) return; if (e.key === 'Enter') { navigate(e.target.value); e.target.blur(); } });
-$('#ntp-search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim()) { navigate(e.target.value); e.target.value = ''; } });
+// v0.10 Jiv Search toggle: when pressed (or with Alt+Enter / a leading ?), search text opens jiv://search (no AI)
+function ntpJivOn() { return $('#ntp-jiv').getAttribute('aria-pressed') === 'true'; }
+function setNtpJiv(on) { $('#ntp-jiv').setAttribute('aria-pressed', String(!!on)); $('#ntp-jiv-hint').hidden = !on; }
+$('#ntp-jiv').addEventListener('click', () => { setNtpJiv(!ntpJivOn()); $('#ntp-search').focus(); });
+$('#ntp-search').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.target.value.trim()) return;
+  const v = e.target.value.trim(); const urlish = !/\s/.test(v) && (/^[a-z][\w+.-]*:/i.test(v) || /^[\w-]+(\.[\w-]+)+([/:?#]|$)/.test(v));
+  navigate((ntpJivOn() || e.altKey) && !urlish && !v.startsWith('?') ? '?' + v : v); e.target.value = '';
+});
 $('#back').onclick = () => aib.invoke('tabs:back');
 $('#fwd').onclick = () => aib.invoke('tabs:forward');
 $('#reload').onclick = () => aib.invoke('tabs:reload');
@@ -954,12 +962,51 @@ async function itrQuick() {
   if (onPortal) return startItrFill();
   addMsg('assistant', 'Jiv ITR prepares your income-tax return (AY 2026-27): guided questions, form recommendation and old-vs-new regime comparison. When your return is open on incometax.gov.in (you log in yourself), press 🧾 ITR or say “fill my ITR” to fill the open section. Jiv never submits, verifies or pays.', { actions: [el('button', { class: 'primary', text: 'Open Jiv ITR', onclick: openItrPage })] });
 }
+// ---------- Jiv Search in the panel ("search: …"): web search + summary made on this device; no AI, works in Normal mode ----------
+const JIV_SEARCH_RE = /^\s*(?:jiv\s+)?search\s*:\s*(\S[\s\S]{0,398})$/i;
+function citeLinks(item, sources) {
+  const p = el('p');
+  p.append(String(item.text || '') + ' ');
+  for (const n of item.cites || []) { const s = sources.find((x) => x.n === n); if (s) p.append(el('a', { href: '#', class: 'cite', title: `${s.title} – ${s.domain}`, text: `[${n}]`, onclick: (e) => { e.preventDefault(); navigate(s.url); } })); }
+  return p;
+}
+async function jivSearchChat(q) {
+  addMsg('user', `search: ${q}`); $('#input').value = '';
+  const m = addMsg('assistant', '🔎 Jiv Search: Searching…'); m.classList.add('jivsearch');
+  const setText = (t) => { m.textContent = ''; m.append(t); };
+  try {
+    const job = await aib.invoke('jivsearch:start', { q });
+    let p;
+    for (;;) {
+      p = await aib.invoke('jivsearch:poll', job.id);
+      if (p.done) break;
+      setText(`🔎 Jiv Search: ${p.status || 'Searching…'}`); await new Promise((r) => setTimeout(r, 200));
+    }
+    if (p.error) { setText(`Jiv Search: ${p.error.message}`); m.classList.add('warn'); return; }
+    const r = p.result; const src = r.sources || [];
+    m.textContent = '';
+    m.append(el('b', { text: r.ok ? `🔎 ${r.query}` : `Jiv Search: ${r.query}` }));
+    if (!r.ok) { m.classList.add('warn'); m.append(el('p', { text: r.message })); }
+    if (r.instant && r.instant.text) m.append(citeLinks({ text: r.instant.text, cites: r.instant.cite ? [r.instant.cite] : [] }, src));
+    for (const it of r.summary || []) m.append(citeLinks(it, src));
+    if (r.note) m.append(el('p', { text: r.note }));
+    if ((r.keyPoints || []).length) { const ul = el('ul'); for (const it of r.keyPoints) { const li = el('li'); li.append(...citeLinks(it, src).childNodes); ul.append(li); } m.append(el('div', { text: 'Key points:' }), ul); }
+    if (src.length) { const ol = el('ol', { class: 'jsrc' }); for (const s of src) ol.append(el('li', {}, el('a', { href: '#', text: s.title, onclick: (e) => { e.preventDefault(); navigate(s.url); } }), el('span', { class: 'dom', text: ` – ${s.domain}` }))); m.append(el('div', { text: 'Sources:' }), ol); }
+    m.append(el('div', { class: 'sub', text: 'Quoted from the sources and picked on this device (no AI). Check the sources.' }));
+    const acts = [el('button', { text: 'Open in Jiv Search', onclick: () => aib.invoke('tabs:new', { url: 'jiv://search?q=' + encodeURIComponent(r.query) }) })];
+    if (!r.ok && r.engineUrl) acts.push(el('button', { text: 'Search in your search engine', onclick: () => navigate(r.engineUrl) }));
+    for (const f of r.followUps || []) acts.push(el('button', { text: f, onclick: () => jivSearchChat(f) }));
+    m.append(el('div', { class: 'actions' }, acts));
+    $('#messages').scrollTop = 1e9;
+  } catch (e) { setText(`Jiv Search: ${cleanErr(e)}`); m.classList.add('warn'); }
+}
 async function sendChat(text, opts = {}) {
   text = String(text || '').trim(); if (!text) return;
   if (text === '__fill') return startFill();
   if (!state.interview || !state.interview.current || opts.force) {
     if (ITR_FILL_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return startItrFill(); }
     if (ITR_OPEN_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return itrQuick(); }
+    const js = JIV_SEARCH_RE.exec(text); if (js && !state.attached.length) return jivSearchChat(js[1].trim());
   }
   if (state.interview && state.interview.current && !opts.force) { $('#input').value = ''; return answerInterview(text); }
   if (!opts.resend) { addMsg('user', text); state.history.push({ role: 'user', content: text }); }
@@ -1009,6 +1056,7 @@ function renderQuick() {
   }
   q('✨ Fill this page', () => startFill());
   q('🧾 ITR', () => itrQuick());
+  q('🔎 Jiv Search', () => { const i = $('#input'); i.value = 'search: '; i.focus(); });
   q('Explain this page', () => sendChat('Explain this page and what each section asks for.'));
   q('Translate page', () => sendChat('Translate this page into English.', { translateTo: 'English' }));
   q('👁 Look at the page', () => sendChat('Look at this screenshot of the page and tell me what it shows and what I should do next.', { screenshot: true }));

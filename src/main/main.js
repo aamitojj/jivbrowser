@@ -72,6 +72,9 @@ const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
 const { createItr } = require('./itr');
+const jivSearchLib = require('../shared/jivSearch');
+const { createJivSearchService } = require('./jivSearchService');
+const { createJivSearchHandlers } = require('./jivSearchHandlers');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 // Incognito runs as its own process (own window, in-memory session, nothing written to history)
@@ -155,7 +158,12 @@ function pushTabs() { send('tabs:update', ordered().map(tabInfo)); send('groups:
 function normalizeUrl(input) {
   const s = String(input || '').trim();
   if (!s) return 'about:blank';
-  return searchLib.resolveInput(s, bset().search, { httpsFirst: bset().httpsFirst }).url;
+  const cfg = searchLib.normalizeConfig(bset().search);
+  const r = searchLib.resolveInput(s, cfg, { httpsFirst: bset().httpsFirst });
+  // v0.10 Jiv Search: "?query", or plain search text when Jiv Search is the default (keyword searches keep their engine)
+  const route = jivSearchLib.routeQuery(s, { defaultJiv: cfg.jivDefault, keyword: r.kind === 'search' && r.query !== s });
+  if (route.jiv) return jivSearchLib.jivUrl(route.query);
+  return r.url;
 }
 
 function layout() {
@@ -568,6 +576,37 @@ function itrService() {
   }
   return itrSvc;
 }
+/**
+ * Jiv Search (v0.10): web search + local extractive summary. No AI, no keys, not an AI channel (works in Normal mode).
+ * Requests go through a separate in-memory session (no cookies from your browsing) with the browser's own user agent.
+ * JIV_SEARCH_ENDPOINT (URL with %s) replaces every search source: for local fixtures / QA only.
+ */
+let jivSearchSvc = null;
+function jivSearchService() {
+  if (!jivSearchSvc) {
+    const ses = session.fromPartition('jiv-search');
+    try { ses.setUserAgent(session.fromPartition(PARTITION).getUserAgent()); } catch { /* keep default */ }
+    jivSearchSvc = createJivSearchService({
+      fetch: (url, init) => ses.fetch(url, init),
+      getConfig: () => (store.getSettings().jivSearch || {}),
+      getApiKey: (id) => { try { return store.getKey(`jivsearch:${id}`); } catch { return null; } },
+      endpoint: process.env.JIV_SEARCH_ENDPOINT || '',
+      engineUrl: (q) => searchLib.searchUrl(searchLib.engineById(bset().search), q),
+    });
+  }
+  return jivSearchSvc;
+}
+function jivSearchHandlers() {
+  return createJivSearchHandlers({
+    service: { start: (...a) => jivSearchService().start(...a), poll: (...a) => jivSearchService().poll(...a), cancel: (...a) => jivSearchService().cancel(...a), clearCache: () => jivSearchSvc && jivSearchSvc.clearCache() },
+    store, bset, saveBset, incognito: INCOGNITO,
+    openUrl: (url, { newTab, wc }) => {
+      const t = (wc && tabOfWc(wc)) || activeTab();
+      if (newTab || !t) return tabInfo(createTab(url, { afterId: t ? t.id : activeTabId, background: false }));
+      t.view.webContents.loadURL(url).catch(() => {}); return tabInfo(t);
+    },
+  });
+}
 function itrHandlers() {
   const out = {};
   for (const ch of ['itr:status', 'itr:schema', 'itr:get', 'itr:save', 'itr:clear', 'itr:compute', 'itr:checkUpdates', 'itr:setAutoCheck', 'itr:fill']) out[ch] = (a) => itrService().handlers[ch](a);
@@ -845,7 +884,15 @@ async function omniboxSuggest(text) {
       remote = searchLib.parseRemoteSuggestions(await res.text()).filter((s) => s.toLowerCase() !== q.toLowerCase()).slice(0, 4).map((s) => ({ type: 'remote', text: s, url: searchLib.searchUrl(eng, s), engine: eng.name }));
     } catch { remote = []; }
   }
-  return { items: [first, ...local.filter((x) => x.url !== first.url), ...remote].slice(0, 10), engine: eng.name };
+  // v0.10 Jiv Search row (no AI): first when the text starts with "?" or Jiv Search is the default, else second
+  const route = jivSearchLib.routeQuery(q, { defaultJiv: cfg.jivDefault, force: true, keyword: r.kind === 'search' && r.query !== q });
+  let head = [first];
+  if (route.jiv) {
+    const jiv = { type: 'jiv', text: route.query, url: jivSearchLib.jivUrl(route.query), engine: 'Jiv Search – summary of the top results' };
+    const explicit = /^\?/.test(q) || cfg.jivDefault;
+    if (/^\?/.test(q)) head = [jiv]; else head = explicit ? [jiv, first] : [first, jiv];
+  }
+  return { items: [...head, ...local.filter((x) => !head.some((h) => h.url === x.url)), ...remote].slice(0, 10), engine: eng.name };
 }
 
 // v0.7.3 AI backup list: every AI call goes through the failover router; it picks the next AI when one hits its limit.
@@ -1397,7 +1444,7 @@ function registerIpc() {
   handle('incognito:open', (url) => openIncognito(url));
   {
     const H = browserHandlers();
-    Object.assign(H, itrHandlers());
+    Object.assign(H, itrHandlers(), jivSearchHandlers());
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }

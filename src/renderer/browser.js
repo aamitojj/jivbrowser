@@ -176,10 +176,12 @@
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!items.length) return; e.preventDefault();
       selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      const it = items[selected]; addr.value = it.type === 'search' || it.type === 'remote' ? it.text : (it.url || typed);
+      const it = items[selected]; addr.value = it.type === 'jiv' ? '?' + it.text : it.type === 'search' || it.type === 'remote' ? it.text : (it.url || typed);
       inv('popup:update', { items, selected });
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      // Alt+Enter: Jiv Search (search + local summary of the top results; no AI)
+      if (e.altKey && !e.ctrlKey && addr.value.trim()) { hideSugg(); navigate('?' + addr.value.trim().replace(/^\?\s*/, '')); addr.blur(); return; }
       if (e.altKey || (e.ctrlKey && !/[./:]/.test(addr.value))) { // Ctrl+Enter: add www. .com like Chrome
         if (e.ctrlKey) { hideSugg(); navigate(`https://www.${addr.value.trim()}.com/`); addr.blur(); return; }
       }
@@ -279,6 +281,7 @@
     document.body.classList.toggle('incognito', !!s.incognito);
     $('#incog-badge').hidden = !s.incognito;
     if (s.engine) { addr.placeholder = `Search ${s.engine.name} or type a URL`; const ns = $('#ntp-search'); if (ns) ns.placeholder = `Search ${s.engine.name} or type a URL`; }
+    if (s.search && typeof setNtpJiv === 'function') setNtpJiv(!!s.search.jivDefault); // eslint-disable-line no-undef
     applyTheme(s.themeName || s.theme);
     renderBar();
   }

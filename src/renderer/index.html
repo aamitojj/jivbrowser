@@ -84,7 +84,8 @@
   <div id="blank">
     <div class="ntp-brand"><div id="ntp-logo"></div><div class="logo"><span>J</span>iv</div></div>
     <p class="tag">AI-guided browsing &amp; visa forms, specialised for US &amp; Canada. Nothing is submitted, paid or booked without you.</p>
-    <input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL">
+    <div class="ntp-searchrow"><input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL" aria-describedby="ntp-jiv-hint"><button id="ntp-jiv" type="button" aria-pressed="false" title="Jiv Search: searches the web, reads the top pages and summarizes them on this device with sources (no AI). Tip: start with ? or press Alt+Enter.">🔎 Jiv Search</button></div>
+    <p id="ntp-jiv-hint" class="ntp-hint" hidden>Jiv Search is on: Enter searches the web, reads the top pages and shows a short summary with sources (no AI).</p>
     <div id="tiles">
       <button data-t="usca" class="feature"><span>&#127482;&#127480; &#127464;&#127462;</span>US &amp; Canada</button>
       <button data-t="slots"><span>&#128197;</span>US slot finder</button>

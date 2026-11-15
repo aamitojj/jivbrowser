@@ -284,6 +284,35 @@ async function searchSection() {
   return section('search', 'Search engine', box);
 }
 
+// ---------------- Jiv Search (v0.10; no AI) ----------------
+async function jivSearchSection() {
+  const box = h('div');
+  async function render(c) {
+    c = c || await safe(api('jivsearch:config')) || { apis: [] };
+    box.textContent = '';
+    const keyRows = c.apis.map((a) => row(`${a.name} key`, a.key ? `Saved: ${a.key}` : 'Not saved',
+      h('button', { text: a.key ? 'Replace key' : 'Add key', onclick: async () => {
+        const r = await dialog(`${a.name} key`, [{ name: 'key', label: 'Paste the API key (stored encrypted on this device; never shown again)' }], 'Save');
+        if (!r) return; const n = await safe(api('jivsearch:setKey', { api: a.id, key: r.key }), 'Key saved'); if (n) render(n);
+      } }),
+      a.key ? h('button', { class: 'danger', text: 'Remove', onclick: async () => { const n = await safe(api('jivsearch:setKey', { api: a.id, key: '' }), 'Key removed'); if (n) render(n); } }) : null));
+    const sel = h('select', { 'aria-label': 'Search source' }, [h('option', { value: 'none', text: 'Free sources, no key (DuckDuckGo, then Bing, then Wikipedia)' }), ...c.apis.map((a) => h('option', { value: a.id, text: `${a.name} (your key), then the free sources` }))]);
+    sel.value = c.api; sel.addEventListener('change', async () => { const n = await safe(api('jivsearch:setConfig', { api: sel.value }), 'Saved'); if (n) render(n); });
+    box.append(
+      h('div', { class: 'note', text: 'Jiv Search searches the web, reads the top pages and writes a short summary from their own sentences, with numbered links to every source. It runs on this device: no AI and no key needed, and it works in Normal mode. Start with ? in the address bar or press Alt+Enter, or use the Jiv Search button on the new-tab page. In the Jiv panel, type “search: …”.' }),
+      card(
+        h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'jsdef', checked: !c.defaultJiv, onchange: async () => { const n = await safe(api('jivsearch:setConfig', { defaultJiv: false }), 'Saved'); if (n) render(n); } }), h('div', {}, h('div', { text: 'Address bar searches with your search engine (default)' }), h('div', { class: 'sub', text: 'A “Jiv Search” suggestion is offered under what you type; ? or Alt+Enter uses Jiv Search.' }))),
+        h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'jsdef', checked: !!c.defaultJiv, onchange: async () => { const n = await safe(api('jivsearch:setConfig', { defaultJiv: true }), 'Saved'); if (n) render(n); } }), h('div', {}, h('div', { text: 'Address bar uses Jiv Search' }), h('div', { class: 'sub', text: 'Typed searches open a Jiv Search summary. Web addresses and site shortcuts (“wiki …”) still go to the site or engine.' })))),
+      h('h2', { text: 'Search source' }),
+      card(row('Where results come from', 'The free sources may ask for a human check or limit requests; Jiv never bypasses that. It tries the next source or offers your normal search engine. A search API key is optional.', sel), ...keyRows),
+      h('h2', { text: 'Privacy' }),
+      card(toggleRow('Remember my Jiv searches on this device', 'Off by default. When on, your last 50 Jiv searches are stored encrypted and shown on an empty Jiv Search page. Never in Incognito.', () => c.history, async (v) => { const n = await safe(api('jivsearch:setConfig', { history: v }), v ? 'Jiv Search history on' : 'Jiv Search history off and cleared'); if (n) render(n); }),
+        row('Clear Jiv Search history and answers kept for this session', 'Answers are cached in memory for 30 minutes so going back is instant.', h('button', { text: 'Clear', onclick: async () => { await safe(api('jivsearch:clearHistory')); await safe(api('jivsearch:clearCache'), 'Cleared'); } }))));
+  }
+  await render();
+  return section('jivsearch', 'Jiv Search', box);
+}
+
 // ---------------- Default browser ----------------
 async function defaultSection() {
   const st = await safe(api('default:status')) || {};
@@ -460,7 +489,7 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
   main.textContent = '';
   if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));
   main.append(...parts);

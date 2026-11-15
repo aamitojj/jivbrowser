@@ -1,3 +1,28 @@
+## 0.10.0 — unreleased (local build for QA)
+
+### Added: Jiv Search (no AI)
+- **Where to find it:**
+  - `jiv://search?q=…`
+  - address bar: `?` prefix, **Alt+Enter**, and a "🔎 Jiv Search" suggestion row
+  - new-tab page: a **🔎 Jiv Search** toggle
+  - Jiv panel: `search: …` and a **🔎 Jiv Search** quick button
+  - Settings: a **Jiv Search** section. The default is the normal engine; the setting "Address bar uses Jiv Search" keeps keyword engines and URLs as they are.
+- **Pipeline** (`src/main/jivSearchService.js`, pure parts in `src/shared/jivSearch.js`):
+  - search sources: DuckDuckGo HTML → DuckDuckGo Lite → Bing → Wikipedia API, plus DuckDuckGo Instant Answer. Optional keys for Brave, Tavily or Serper.
+  - fetches up to 8 readable pages, in parallel. Limits: 8 s per page, 1.5 MB per page. GET only, `credentials: 'omit'`, and an in-memory `jiv-search` session.
+  - regex readability extraction
+  - BM25 + TextRank sentence scoring with number, definition and position bonuses
+  - cross-source near-duplicate merge (Jaccard ≥ 0.6) with several citations
+  - output: a summary of 4–6 sentences (at most 2 per source), key points, sources, related searches and the plain results list
+- **Not an AI channel:** it works in Normal mode through the existing IPC wrapper and never calls an AI provider.
+- **Network safety:**
+  - Private, loopback and link-local hosts are refused, unless the `JIV_SEARCH_ENDPOINT` fixture override itself points to loopback.
+  - A human-check or rate-limit page is detected and never solved or retried; Jiv moves on to the next source.
+  - Answers are cached per query for 30 minutes (memory only).
+  - Optional private history: encrypted, last 50 searches, off by default, never in Incognito.
+- **Test hook:** `JIV_SEARCH_ENDPOINT=http://127.0.0.1:<port>/search?q=%s` replaces every source. It takes JSON `{results, instant, related}` or DuckDuckGo/Bing HTML.
+- **Tests:** `tests/unit/v0100_jiv_search.test.js` covers routing, parsers on fixtures, extraction, scoring and de-duplication, citation mapping, the fallback chain, blocked/offline errors, cache, the IPC gate in Normal mode, settings, keys and history, and the wiring.
+
 ## 0.9.0 — unreleased (local build for QA)
 Includes everything listed under 0.8.2 below (never released on its own).
 

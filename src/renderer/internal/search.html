@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Jiv Search</title>
+<link rel="stylesheet" href="common.css"><link rel="stylesheet" href="search.css"><link rel="icon" href="logo.png"></head>
+<body>
+<header class="top"><h1><img class="logo" src="logo.png" alt="">Jiv Search</h1>
+  <form class="search" id="form" role="search"><input id="q" type="search" name="q" autocomplete="off" spellcheck="false" placeholder="Search the web – Jiv reads the top pages and summarizes them" aria-label="Search"><button type="submit" class="icon" title="Search" aria-label="Search">🔎</button></form>
+</header>
+<main class="wide">
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <div id="error" class="warnbox hidden" role="alert"></div>
+  <section class="card hidden" id="instantCard" aria-labelledby="instantH"><div class="pad"><h2 id="instantH">Quick answer</h2><p id="instant"></p></div></section>
+  <section class="card hidden" id="summaryCard" aria-labelledby="sumH"><div class="pad">
+    <h2 id="sumH">Summary</h2>
+    <div id="summary"></div>
+    <h2 id="kpH" class="hidden">Key points</h2><ul id="keyPoints" class="kp"></ul>
+    <p class="sub" id="method">Sentences are quoted from the sources below and picked on this device by how well they match your search and how many sources agree. No AI is used. Check the sources before relying on it.</p>
+  </div></section>
+  <section class="card hidden" id="sourcesCard" aria-labelledby="srcH"><div class="pad"><h2 id="srcH">Sources</h2><ol id="sources" class="sources"></ol></div></section>
+  <section class="hidden" id="followCard" aria-labelledby="fuH"><h2 id="fuH">Related searches</h2><div id="followUps" class="chips"></div></section>
+  <section class="hidden" id="resultsCard" aria-labelledby="resH"><h2 id="resH">Web results</h2><div id="results" class="card"></div></section>
+  <section class="hidden" id="recentCard" aria-labelledby="recH"><h2 id="recH">Your recent Jiv searches</h2><div id="recent" class="chips"></div><p class="sub">Kept only on this device because you turned it on in Settings → Jiv Search.</p></section>
+  <div id="intro" class="empty hidden">Type a question or topic. Jiv searches the web, reads the top pages and writes a short summary from them, with numbered links to every source.<br>Tip: in the address bar, start with <b>?</b> or press <b>Alt+Enter</b>.</div>
+</main>
+<script src="common.js"></script>
+<script src="search-view.js"></script>
+<script src="search.js"></script>
+</body></html>
