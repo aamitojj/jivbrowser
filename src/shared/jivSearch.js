@@ -52,7 +52,7 @@ function decodeEntities(s) {
   });
 }
 const stripTags = (s) => String(s || '').replace(/<[^>]*>/g, ' ');
-const clean = (s) => decodeEntities(stripTags(s)).replace(/[\p{Cc}\u200b-\u200f\u2028\u2029\ufeff]/gu, ' ').replace(/\s+/g, ' ').trim();
+const clean = (s) => decodeEntities(stripTags(s)).replace(/[\p{Cc}\u200b-\u200f\u2028\u2029\ufeff]/gu, ' ').replace(/\s+/g, ' ').replace(/\s+([,.;:!?%)\]])/g, '$1').replace(/([([])\s+/g, '$1').trim();
 function attr(tag, name) { const m = new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag); return m ? decodeEntities(m[2] ?? m[3] ?? m[4] ?? '') : ''; }
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } }
 /** Only http(s) results with a host; tracking redirects unwrapped. */
@@ -189,6 +189,7 @@ function extractReadable(html, { maxChars = 20000 } = {}) {
   const pick = (re) => { const m = re.exec(s); return m && clean(m[1]).length > 400 ? m[1] : null; };
   const main = pick(/<article\b[^>]*>([\s\S]*)<\/article>/i) || pick(/<main\b[^>]*>([\s\S]*)<\/main>/i) || pick(/<[^>]+role=["']main["'][^>]*>([\s\S]*)/i) || ((/<body\b[^>]*>([\s\S]*)<\/body>/i.exec(s) || [])[1]) || s;
   const blocks = main
+    .replace(/<(h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi, '\n') // headings are titles, not sentences
     .replace(/<(br|hr)\b[^>]*>/gi, '\n')
     .replace(/<\/?(p|div|section|article|li|ul|ol|h[1-6]|tr|table|blockquote|pre|dd|dt|dl|main|td|th|caption)\b[^>]*>/gi, '\n')
     .split(/\n+/).map(clean).filter(Boolean);
@@ -206,7 +207,7 @@ function extractReadable(html, { maxChars = 20000 } = {}) {
 
 // ---------------------------------------------------------------- text analysis
 const STOP = new Set(('a an and are as at be been but by can could did do does for from had has have he her his how i if in into is it its just me more most my no not of on or our she so some such than that the their them then there these they this those to too up us was we were what when where which who whom why will with would you your about after also any because before being between both during each few further here once only other over own same should through under until very while within without vs versus please tell explain define meaning made make makes use used uses get gets got one two new many much like well around rough roughly about typical typically usual usually often also may might must every really thing things way ways lot lots').split(' '));
-const TERM_SKIP = new Set('percent year years month months day days time times people number numbers part parts kind kinds level levels amount include includ according first last least most'.split(' ').map((w) => w.replace(/([^s])s$/, '$1')));
+const TERM_SKIP = new Set('learn know check find see read help work need want look percent year years month months day days time times people number numbers part parts kind kinds level levels amount include includ according first last least most'.split(' ').map((w) => w.replace(/([^s])s$/, '$1')));
 const ABBR = /(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|inc|ltd|co|corp|no|fig|approx|e\.g|i\.e|u\.s|u\.k|a\.m|p\.m|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|rs)\.)$/i;
 function stem(w) {
   if (w.length <= 4) return w;
@@ -230,6 +231,8 @@ function splitSentences(p) {
 const INJECTION = /\b(ignore (all |any )?(previous|prior|above) (instructions|prompts)|disregard (the )?(previous|above)|you are (now )?(an? )?(ai|assistant|chatgpt|language model)|system prompt|as an ai|jailbreak|developer mode|do anything now)\b/i;
 function usableSentence(t) {
   if (t.length < 40 || t.length > 420) return false;
+  if (!/[.!…]["”’)\]]?$/.test(t)) return false; // no full stop: a heading, menu item or teaser
+  const caps = t.split(' ').filter((w) => /^[\p{Lu}]/u.test(w)).length; if (caps / t.split(' ').length > 0.6) return false; // Title Case Heading
   const words = t.split(' ').length; if (words < 7) return false;
   if (/\?$/.test(t)) return false;
   if (INJECTION.test(t) || BOILER.test(t)) return false;
@@ -343,8 +346,8 @@ function withCitations(it) { return `${it.text} ${it.cites.map((n) => `[${n}]`).
 function followUps(query, { related = [], terms = [] } = {}) {
   const q = String(query || '').trim().replace(/[?.!]+$/, ''); const out = [];
   // the topic of the question: its content words as typed ("how do solar panels work" → "solar panels")
-  const VERBS = /^(work|works|working|do|does|did|mean|means|happen|happens|use|used|made|make|get|cost|costs)$/i;
-  const topic = q.split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()) && !VERBS.test(w)).join(' ') || q;
+  const topic = q.replace(/^(how (do|does|did|to|can|is|are)|what (is|are|was|were|does)|who (is|was|are)|why (do|does|is|are|did)|when (did|was|is|does)|where (is|are|does)|which( is| are)?|is|are|can|does|do)\s+/i, '')
+    .replace(/\s+(work|works|mean|means|happen|happens|cost|costs)$/i, '').trim() || q;
   const add = (s) => { s = String(s || '').trim(); if (s && s.toLowerCase() !== q.toLowerCase() && !out.some((x) => x.toLowerCase() === s.toLowerCase()) && s.length <= 90) out.push(s); };
   for (const r of related) add(r);
   for (const t of terms.slice(0, 3)) if (!topic.toLowerCase().split(' ').includes(t)) add(`${topic} ${t}`);
