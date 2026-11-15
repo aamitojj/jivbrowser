@@ -12,6 +12,7 @@ function appShortcuts(A) {
       { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: A.newTab },
       { label: 'New window', accelerator: 'CmdOrCtrl+N', click: A.newWindow },
       { label: 'New Incognito window', accelerator: 'CmdOrCtrl+Shift+N', click: A.newIncognito },
+      { label: 'New Tor window', accelerator: 'CmdOrCtrl+Alt+N', click: () => A.newTor() },
       { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: A.reopenClosed },
       { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: A.closeTab },
       { label: 'Close tab ', accelerator: 'CmdOrCtrl+F4', click: A.closeTab, visible: false },
@@ -77,6 +78,8 @@ function appMenu(A, st) {
   return Menu.buildFromTemplate([
     { label: 'New tab', accelerator: 'Ctrl+T', click: A.newTab },
     { label: 'New Incognito window', accelerator: 'Ctrl+Shift+N', click: A.newIncognito },
+    { label: 'New Tor window', accelerator: 'Ctrl+Alt+N', click: () => A.newTor() },
+    ...(st.tor ? [{ label: 'New identity (Tor)', click: () => A.torNewIdentity() }] : []),
     { type: 'separator' },
     st.googleSignedIn
       ? { label: 'Google account', submenu: [{ label: 'Signed in to Google', enabled: false }, { label: 'Google account settings', click: () => A.openPage('settings', '#google') }] }
@@ -154,6 +157,7 @@ function pageMenu(A, wc, p, st) {
   if (p.linkURL) {
     items.push({ label: 'Open link in new tab', click: () => A.openTab(p.linkURL, { background: true, opener: wc }) });
     if (!st.incognito) items.push({ label: 'Open link in Incognito window', click: () => A.newIncognito(p.linkURL) });
+    if (!st.tor) items.push({ label: 'Open link in Tor window', click: () => A.newTor(p.linkURL) });
     items.push({ label: 'Save link as…', click: () => wc.downloadURL(p.linkURL) });
     items.push({ label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) });
     sep();

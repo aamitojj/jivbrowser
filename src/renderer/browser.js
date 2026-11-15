@@ -176,10 +176,12 @@
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!items.length) return; e.preventDefault();
       selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      const it = items[selected]; addr.value = it.type === 'search' || it.type === 'remote' ? it.text : (it.url || typed);
+      const it = items[selected]; addr.value = it.type === 'jiv' ? '?' + it.text : it.type === 'search' || it.type === 'remote' ? it.text : (it.url || typed);
       inv('popup:update', { items, selected });
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      // Alt+Enter: Jiv Search (search + local summary of the top results; no AI)
+      if (e.altKey && !e.ctrlKey && addr.value.trim()) { hideSugg(); navigate('?' + addr.value.trim().replace(/^\?\s*/, '')); addr.blur(); return; }
       if (e.altKey || (e.ctrlKey && !/[./:]/.test(addr.value))) { // Ctrl+Enter: add www. .com like Chrome
         if (e.ctrlKey) { hideSugg(); navigate(`https://www.${addr.value.trim()}.com/`); addr.blur(); return; }
       }
@@ -260,6 +262,7 @@
       else if (ib.kind === 'botblock') { text = `${ib.title || 'This site thinks you might be a bot'}. ${ib.text || ''}`; btns = [['Reload', 'reload', 'primary'], ...(ib.adblock ? [['Turn off ad blocker for this site', 'adblock', '']] : []), ['Open this page in Chrome/Edge', 'external', '']]; }
       else if (ib.kind === 'googleblock') { text = `${ib.title || 'Google didn’t let this sign-in finish'}. ${ib.text || ''}`; btns = [['Try again', 'retry', 'primary'], ['Sign in with a passkey', 'passkey', ''], ['Use “Sign in with Google” on sites', 'sites', '']]; }
       else continue;
+      if (B.settings && B.settings.tor) btns = btns.filter((b) => b[1] !== 'external'); // a Tor window never hands pages to another browser
       box.append(el('div', { class: 'infobar ' + ib.kind, 'data-kind': ib.kind, 'data-id': ib.id || '' }, el('span', { class: 'ii', text: ib.kind === 'password' ? '🔑' : ib.kind === 'popup' ? '⧉' : ib.kind === 'googleblock' ? 'G' : (ib.kind === 'botblock' || ib.kind === 'challenge') ? '🛡' : ib.kind === 'loaderror' ? '⚠' : '🛈' }), el('span', { class: 'it', text }),
         ...btns.map(([l, v, c]) => el('button', { class: 'pill ' + c, text: l, onclick: () => reply(v) })), el('button', { class: 'icon x', title: 'Close', text: '✕', onclick: () => reply('dismiss') })));
     }
@@ -277,14 +280,28 @@
     B.settings = s;
     $('#home').hidden = !s.showHome;
     document.body.classList.toggle('incognito', !!s.incognito);
-    $('#incog-badge').hidden = !s.incognito;
+    $('#incog-badge').hidden = !s.incognito || !!s.tor;
+    document.body.classList.toggle('tor', !!s.tor);
+    $('#tor-badge').hidden = !s.tor; $('#btn-newid').hidden = !s.tor;
     if (s.engine) { addr.placeholder = `Search ${s.engine.name} or type a URL`; const ns = $('#ntp-search'); if (ns) ns.placeholder = `Search ${s.engine.name} or type a URL`; }
+    if (s.search && typeof setNtpJiv === 'function') setNtpJiv(!!s.search.jivDefault); // eslint-disable-line no-undef
     applyTheme(s.themeName || s.theme);
     renderBar();
   }
   function applyTheme(name) { document.body.classList.toggle('dark', name === 'dark'); }
   aib.on('theme', applyTheme);
   aib.on('browser:settings', applySettings);
+  // v0.10 Tor windows: badge with bootstrap progress, New identity
+  function paintTor(st) {
+    if (!st) return; const b = $('#tor-badge'); const p = Math.max(0, Math.min(100, Number(st.progress) || 0));
+    b.classList.toggle('connecting', st.state === 'connecting'); b.classList.toggle('error', st.state === 'error');
+    $('#tor-pct').textContent = st.state === 'ready' ? '' : st.state === 'error' ? '· not connected' : `· Connecting… ${p}%`;
+    b.title = st.state === 'ready' ? 'Connected to Tor – open status' : st.state === 'error' ? (st.summary || 'Tor is not connected') : `Connecting to Tor… ${p}%`;
+  }
+  aib.on('tor:status', paintTor);
+  $('#tor-badge').addEventListener('click', () => aib.invoke('tabs:new', 'jiv://tor').catch(() => {}));
+  $('#btn-newid').addEventListener('click', () => aib.invoke('tor:newIdentity').catch(() => {}));
+  aib.invoke('tor:status').then((st) => { if (st && st.tor) paintTor(st); }).catch(() => {});
   let fs = { html: false, window: false };
   aib.on('fullscreen', (p) => { fs = { ...fs, ...(p || {}) }; document.body.classList.toggle('fullscreen', !!(fs.html || fs.window)); setTimeout(() => window.dispatchEvent(new Event('resize')), 50); });
   aib.on('menu:route', ({ route, arg } = {}) => {

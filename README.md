@@ -1,4 +1,4 @@
-# Jiv Browser (v0.9.0)
+# Jiv Browser (v0.10.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,39 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.10.0: Jiv Search (search + summary, no AI)
+Jiv Search searches the web, reads the top pages and shows a short **summary** made from the pages' own sentences. Each sentence has a numbered link (**[1]**, **[2]**…) to its source. Below that are **key points**, the **sources**, **related searches** and the normal list of results. It runs on your PC with **no AI and no key**, and it works in Normal mode.
+
+- **How to use it:** type **`?` + your question** in the address bar, or press **Alt+Enter**, or pick the **🔎 Jiv Search** suggestion row. On the new-tab page, press the **🔎 Jiv Search** button next to the search box. In the Jiv panel, type **`search: …`** or press **🔎 Jiv Search**. Or open `jiv://search?q=…`.
+- **Default search:** stays your normal search engine. To make typed searches use Jiv Search, go to **Settings → Jiv Search**.
+- **How the summary is made:** sentences are scored on this device. A sentence scores higher when it matches your words well (BM25), when it is central among the sources (TextRank), and when it contains numbers, dates or a definition. Near-identical sentences from different sources are merged into one line that cites every source. If the search source gives a quick answer, it is shown first.
+- **Where results come from:** free sources, tried in this order: DuckDuckGo, DuckDuckGo Lite, Bing, then Wikipedia's search. If you prefer, you can add a Brave Search, Tavily or Serper API key in **Settings → Jiv Search**. Keys are stored encrypted and are never shown again.
+- **Safety and privacy:**
+  - Searches use a separate, in-memory session, so none of your browsing cookies are sent.
+  - Requests are GET only, with timeouts and size limits, and at most 8 pages are read.
+  - Private and local network addresses are never fetched.
+  - Page text is treated as untrusted. It is shown as plain text only, and sentences that look like instructions to a bot are dropped.
+  - A source that asks for a human check is never solved or retried. Jiv moves on to the next source, or offers your normal search engine.
+  - Answers are cached in memory for 30 minutes. Search history is **off** by default; when on, it is stored encrypted, and it is never kept in Incognito.
+- **Limits:**
+  - The summary is extractive: it quotes sentences and does not reason or combine facts. Check the sources.
+  - Pages that need JavaScript to show their text, or sit behind a login, give little or no text.
+  - The free sources can limit automated requests from some networks, such as data-centre IPs. On those networks Jiv falls back to Wikipedia or your normal engine.
+  - Results are in English.
+
+## Also new in v0.10.0: Tor windows
+Press **Ctrl+Alt+N** (or ⋮ → **New Tor window**) to open a purple **Tor window**. Everything in it goes through the Tor network using the official Tor program that ships with Jiv, so sites see a Tor exit relay instead of your IP address, and `.onion` sites work.
+
+- The 🧅 badge shows "Connecting to Tor… n%" until Tor is ready. Click it for the status page (circuit and exit country).
+- **New identity** (toolbar ⟳ or the status page) closes all tabs, clears cookies and site data and asks Tor for new circuits.
+- Tor windows keep no history, passwords or downloads list; extensions, AI and Jiv Search are off; camera, microphone, location and notifications are denied; WebRTC can't bypass Tor; the clock says UTC and the page size is rounded (letterboxing).
+- If Tor is blocked where you are, pick a bridge in **Settings → Tor windows** (obfs4, Snowflake, meek, or your own bridge lines).
+- Normal and Incognito windows never use Tor.
+
+**Not as strong as Tor Browser.** Jiv is built on Chromium, not Tor Browser, so sites can fingerprint it more easily and it lacks Tor Browser's security levels and review. If your safety depends on staying anonymous, use Tor Browser from torproject.org.
+
+Bundled Tor: Tor expert bundle 16.0.1 (tor 0.4.9.x) from https://dist.torproject.org/torbrowser/16.0.1/, SHA-256-pinned in `src/shared/torConfig.js` and fetched at build time by `scripts/fetch-tor.js`.
 
 ## What's new in v0.9.0: Jiv ITR (Indian income-tax return assistant)
 

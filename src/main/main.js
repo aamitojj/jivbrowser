@@ -72,11 +72,33 @@ const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
 const { createItr } = require('./itr');
+const jivSearchLib = require('../shared/jivSearch');
+const { createJivSearchService } = require('./jivSearchService');
+const { createJivSearchHandlers } = require('./jivSearchHandlers');
+const torLib = require('../shared/torConfig');
+const torMgrLib = require('./torManager');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
 // Incognito runs as its own process (own window, in-memory session, nothing written to history)
-const INCOGNITO = process.argv.includes('--jiv-incognito') || process.env.AIB_INCOGNITO === '1';
-const PARTITION = INCOGNITO ? 'jiv-incognito' : 'persist:browse';
+// v0.10 Tor windows run as their own process too: Incognito rules + everything through the local Tor SOCKS5 port.
+const TOR = process.argv.includes('--jiv-tor') || process.env.AIB_TOR === '1';
+const INCOGNITO = TOR || process.argv.includes('--jiv-incognito') || process.env.AIB_INCOGNITO === '1';
+const PARTITION = TOR ? torLib.TOR_PARTITION : INCOGNITO ? 'jiv-incognito' : 'persist:browse';
+const TOR_PORTS = TOR ? (() => {
+  const n = (v) => { const x = Number(v); return Number.isInteger(x) && x > 1024 && x < 65536 ? x : null; };
+  const r = () => 20000 + require('crypto').randomInt(0, 40000);
+  const socks = n(process.env.AIB_TOR_SOCKS) || r(); let control = n(process.env.AIB_TOR_CONTROL) || r(); if (control === socks) control += 1;
+  return { socks, control };
+})() : null;
+if (TOR) {
+  // Before 'ready': every request of this process (all sessions, main-process fetches) goes to Tor's SOCKS5 port with
+  // remote DNS (local name resolution is mapped to NOTFOUND), WebRTC may not use non-proxied UDP, and the clock is UTC.
+  for (const [k, v] of torLib.chromiumSwitches(TOR_PORTS.socks)) app.commandLine.appendSwitch(k, v);
+  process.env.TZ = 'UTC';
+  // Node's own fetch does not use Chromium's proxy: refuse it here so nothing in this process can bypass Tor.
+  const nodeFetch = globalThis.fetch;
+  globalThis.fetch = (u, init) => { const h = (() => { try { return new URL(String(u && u.url ? u.url : u)).hostname; } catch { return ''; } })(); if (/^(127\.0\.0\.1|localhost|\[::1\])$/.test(h)) return nodeFetch(u, init); return Promise.reject(new Error('Direct network access is off in Tor windows.')); };
+}
 protocol.registerSchemesAsPrivileged([{ scheme: 'jiv', privileges: { standard: true, secure: true, supportFetchAPI: false } }]);
 app.setName('Jiv Browser');
 if (process.platform === 'win32') app.setAppUserModelId('com.jivbrowser.app');
@@ -97,6 +119,7 @@ if (SMOKE) {
 // Chromium feature flags must be set before ready. ParallelDownloading is opt-in (desktop Chromium default is off).
 (function applyEarlyChromiumFeatures() {
   let parallel = false; let connections = chromiumFeatures.DEFAULT_CONNECTIONS;
+  if (TOR) { global.__jivChromiumFeatures = chromiumFeatures.planEarlyFlags({ existingEnable: app.commandLine.getSwitchValue('enable-features'), parallelAccelerated: false, connections }); return; } // Tor: one connection per download
   try {
     const settingsPath = path.join(app.getPath('userData'), 'settings.json');
     if (fs.existsSync(settingsPath)) {
@@ -138,7 +161,11 @@ function activeTab() { return tabs.get(activeTabId) || null; }
 function ordered() { return [...tabs.values()]; }
 function tabOfWc(wc) { for (const t of tabs.values()) if (t.view.webContents === wc) return t; return null; }
 function isTabWc(wc) { return !!tabOfWc(wc); }
-function bset() { if (!bsCache) bsCache = BS.merge(BS.defaults(), (store && store.getSettings().browser) || {}); return bsCache; }
+let torBrowserOverlay = null; // Tor windows: settings changes stay in this window's memory
+function bset() {
+  if (!bsCache) { bsCache = BS.merge(BS.defaults(), torBrowserOverlay || (store && store.getSettings().browser) || {}); if (TOR) bsCache = torLib.forcedSettings(bsCache); }
+  return bsCache;
+}
 function themeName() { return INCOGNITO ? 'dark' : (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
 function tabInfo(t) {
   const wc = t.view.webContents; const url = wc.getURL();
@@ -155,7 +182,12 @@ function pushTabs() { send('tabs:update', ordered().map(tabInfo)); send('groups:
 function normalizeUrl(input) {
   const s = String(input || '').trim();
   if (!s) return 'about:blank';
-  return searchLib.resolveInput(s, bset().search, { httpsFirst: bset().httpsFirst }).url;
+  const cfg = searchLib.normalizeConfig(bset().search);
+  const r = searchLib.resolveInput(s, cfg, { httpsFirst: bset().httpsFirst });
+  // v0.10 Jiv Search: "?query", or plain search text when Jiv Search is the default (keyword searches keep their engine)
+  const route = jivSearchLib.routeQuery(s, { defaultJiv: cfg.jivDefault, keyword: r.kind === 'search' && r.query !== s });
+  if (route.jiv && !TOR) return jivSearchLib.jivUrl(route.query); // Jiv Search is off in Tor windows
+  return r.url;
 }
 
 function layout() {
@@ -164,14 +196,15 @@ function layout() {
     const u = t.view.webContents.getURL();
     const show = t.id === activeTabId && !overlay && !!u && u !== 'about:blank';
     t.view.setVisible(show);
-    if (show) t.view.setBounds({ x: Math.round(viewport.x), y: Math.round(viewport.y), width: Math.max(0, Math.round(viewport.width)), height: Math.max(0, Math.round(viewport.height)) });
+    if (show && TOR && !htmlFullscreen) { const lb = torLib.letterbox(viewport.width, viewport.height); t.view.setBounds({ x: Math.round(viewport.x + lb.x), y: Math.round(viewport.y + lb.y), width: lb.width, height: lb.height }); } // letterboxing: common page sizes
+    else if (show) t.view.setBounds({ x: Math.round(viewport.x), y: Math.round(viewport.y), width: Math.max(0, Math.round(viewport.width)), height: Math.max(0, Math.round(viewport.height)) });
   }
   placeMascot();
 }
 
 // ---------------- Jiv mascot (separate transparent view, always above the tab) ----------------
 const MASCOT_W = 92; const MASCOT_H = 104;
-function mascotEnabled() { const m = store.getSettings().mascot; return !m || m.enabled !== false; }
+function mascotEnabled() { if (TOR) return false; /* no sidebot in Tor windows */ const m = store.getSettings().mascot; return !m || m.enabled !== false; }
 function createMascot() {
   if (mascot || !mascotEnabled()) return;
   mascot = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'mascot-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false } }); // overlay: never take keyboard focus on load
@@ -263,13 +296,21 @@ function popupAllowed(t, url) {
 
 function createTab(url, opts = {}) {
   const st = bset();
+  // A blank new tab must not grab keyboard focus when its about:blank commits (electron#42339): the user is already
+  // typing in the address bar / new-tab search box and the first character was lost. Its first real page gets focus below.
+  const blankStart = !opts.restore && (!url || url === 'about:blank');
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'page-preload.bundle.js'), // bundled: sandboxed preloads cannot require local files (scripts/build-preload.js)
       contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
       partition: PARTITION, spellcheck: st.spellcheck && !SMOKE, plugins: true, // plugins: Chromium's built-in PDF viewer
+      focusOnNavigation: !blankStart,
     },
   });
+  if (blankStart) {
+    const onNav = (_e, u) => { if (/^about:blank/i.test(String(u || ''))) return; view.webContents.removeListener('did-navigate', onNav); if (!view.webContents.isDestroyed() && activeTabId === id) view.webContents.focus(); };
+    view.webContents.on('did-navigate', onNav);
+  }
   const id = nextTabId++;
   const t = { id, view, pinned: !!opts.pinned, groupId: opts.groupId && groups.has(opts.groupId) ? opts.groupId : null, openerId: opts.openerId || null, favicon: null, audible: false, lastGesture: 0, created: Date.now() };
   tabs.set(id, t);
@@ -296,10 +337,13 @@ function createTab(url, opts = {}) {
     createTab(u, { background: disposition === 'background-tab', afterId: id, openerId: id, groupId: t.groupId });
     return { action: 'deny' };
   });
+  if (TOR) torHardenWc(wc);
   wc.on('did-create-window', (child) => {
+    if (TOR) torHardenWc(child.webContents);
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     child.webContents.on('will-navigate', (e, u) => { if (internal.isJiv(u)) e.preventDefault(); });
   });
+  if (!TOR) wc.on('will-navigate', (e, u) => { if (torLib.isOnionUrl(u)) { e.preventDefault(); offerTor(u); } });
   wc.on('will-navigate', (e, u) => { if (internal.isJiv(u) && !internal.isJiv(wc.getURL())) { e.preventDefault(); send('notice', { level: 'warn', text: 'A web page tried to open a Jiv settings page. Blocked.' }); } });
   wc.on('will-frame-navigate', (e) => { if (!e.isMainFrame && internal.isJiv(e.url)) e.preventDefault(); });
   const upd = () => { pushTabs(); if (id === activeTabId) layout(); };
@@ -327,7 +371,7 @@ function createTab(url, opts = {}) {
   wc.on('page-favicon-updated', (_e, favs) => { const f = (favs || []).find((x) => /^(https?|data):/.test(x)); t.favicon = f ? String(f).slice(0, 4096) : null; pushTabs(); });
   wc.on('audio-state-changed', (e) => { t.audible = !!e.audible; pushTabs(); });
   wc.on('found-in-page', (_e, r) => { if (findState.tabId === id) send('find:result', { active: r.activeMatchOrdinal, matches: r.matches, final: r.finalUpdate }); });
-  wc.on('context-menu', (_e, p) => menus.pageMenu(A, wc, p, { incognito: INCOGNITO, engineName: searchLib.engineById(bset().search).name }).popup({ window: win }));
+  wc.on('context-menu', (_e, p) => menus.pageMenu(A, wc, p, { incognito: INCOGNITO, tor: TOR, engineName: searchLib.engineById(bset().search).name }).popup({ window: win }));
   wc.on('enter-html-full-screen', () => { htmlFullscreen = true; send('fullscreen', { html: true }); });
   wc.on('leave-html-full-screen', () => { htmlFullscreen = false; send('fullscreen', { html: false }); });
   wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') { t.crashed = true; pushTabs(); send('notice', { level: 'warn', text: `A tab crashed (${d.reason}). Reload it to try again.` }); } });
@@ -353,10 +397,22 @@ function createTab(url, opts = {}) {
     if (!isMain || code === -3) return;
     const http = policy && policy.failedUpgrade(wc.id, u);
     if (http) { wc.loadURL(`jiv://warning/?type=https&url=${encodeURIComponent(http)}`).catch(() => {}); return; }
+    if (TOR && torLib.shouldRetryOnion(t.onionRetry || (t.onionRetry = new Map()), u, code)) {
+      send('notice', { level: 'info', text: `${netutil.hostOf(u)} is slow to answer (onion sites can take up to a minute the first time). Waiting for Tor to reach it, then trying once more.` });
+      const pu = new URL(u); const port = Number(pu.port) || (pu.protocol === 'https:' ? 443 : 80);
+      send('infobar', { tabId: t.id, kind: 'loaderror', title: 'Connecting to the onion site', text: 'Tor is building a path to this onion service (up to 2 minutes). The page opens by itself when it answers.', errKind: 'timeout', url: u });
+      torMgrLib.warmSocks({ socksPort: TOR_PORTS.socks, host: pu.hostname, port }).then((ok) => {
+        if (wc.isDestroyed()) return;
+        if (ok) { wc.loadURL(u).catch(() => {}); return; }
+        send('infobar', { tabId: t.id, kind: 'loaderror', title: 'The onion site did not answer', text: `It may be offline, or the address may be wrong. Reload to try again. (${netutil.hostOf(u)})`, errKind: 'timeout', url: u });
+      });
+      return;
+    }
     if (!netErrors.shouldShow({ isMain, code, downloadAt: t.downloadAt })) return;
     const e = netErrors.describe(code, desc);
     t.loadError = { url: u, code };
-    send('infobar', { tabId: t.id, kind: 'loaderror', title: e.title, text: `${e.help} (${e.name}, ${netutil.hostOf(u) || 'this page'})`, errKind: e.kind, url: u });
+    const help = TOR && torLib.isOnionUrl(u) ? 'Onion sites can take up to a minute to answer the first time. Reload to try again.' : TOR ? `${e.help} Tor connections are slower; Reload once or try New identity.` : e.help;
+    send('infobar', { tabId: t.id, kind: 'loaderror', title: e.title, text: `${help} (${e.name}, ${netutil.hostOf(u) || 'this page'})`, errKind: e.kind, url: u });
   });
   wc.on('did-navigate', () => { if (t.loadError) { t.loadError = null; send('infobar:close', { tabId: t.id, kind: 'loaderror' }); } });
   if (!opts.background) activate(id); else pushTabs();
@@ -460,11 +516,11 @@ const sbAllowed = new Set(); // hosts the user chose to visit despite a Safe Bro
 const pendingPerm = new Map(); let permSeq = 1;
 let htmlFullscreen = false;
 function saveBset(partial) {
-  const s = store.getSettings(); s.browser = BS.merge(bset(), partial || {}); store.saveSettings(s); bsCache = null;
+  if (TOR) { torBrowserOverlay = BS.merge(bset(), partial || {}); bsCache = null; } else { const s = store.getSettings(); s.browser = BS.merge(bset(), partial || {}); store.saveSettings(s); bsCache = null; }
   applyLiveSettings(); pushTabs(); send('browser:settings', publicBset());
   return bset();
 }
-function publicBset() { const b = bset(); return { ...b, engine: searchLib.engineById(b.search), theme: b.theme, themeName: themeName(), incognito: INCOGNITO }; }
+function publicBset() { const b = bset(); return { ...b, engine: searchLib.engineById(b.search), theme: b.theme, themeName: themeName(), incognito: INCOGNITO, tor: TOR }; }
 function applyLiveSettings() {
   const b = bset();
   try { nativeTheme.themeSource = INCOGNITO ? 'dark' : (b.theme === 'system' ? 'system' : b.theme); } catch { /* ignore */ }
@@ -509,9 +565,89 @@ function openIncognito(url) {
   args.push('--jiv-incognito');
   if (typeof url === 'string' && /^(https?|file):/i.test(url)) args.push(url);
   if (SMOKE) { global.__incognitoSpawn = args; return null; } // the smoke runner starts incognito as its own pass
-  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', env: { ...process.env, AIB_INCOGNITO: '1' } });
+  const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore', env: { ...process.env, AIB_INCOGNITO: '1', AIB_TOR: '', AIB_TOR_SOCKS: '', AIB_TOR_CONTROL: '' } }); // an Incognito window opened from a Tor window is a normal Incognito window
   child.unref();
   return null;
+}
+/** Hand a page to Chrome/Edge – never from a Tor window (the other browser would not use Tor). */
+function openExternalBrowser(url, o) {
+  if (TOR) return Promise.resolve({ ok: false, error: 'Tor windows never hand pages to another browser – it would not use Tor.' });
+  return openBrowser.openInChromeOrEdge(url, o);
+}
+/**
+ * "New Tor window" (Ctrl+Alt+N): a separate Jiv process whose sessions all use Tor. Normal windows never use Tor.
+ * Ports are chosen here (free localhost ports) and handed to the Tor process, which starts tor itself.
+ */
+let torChild = null;
+async function openTor(url) {
+  if (TOR) return tabInfo(createTab(typeof url === 'string' && url ? url : 'jiv://tor', { afterId: activeTabId }));
+  if (torChild && torChild.exitCode === null && !torChild.killed) { send('notice', { level: 'info', text: 'A Tor window is already open. Open new tabs in it (Ctrl+T there).' }); return null; }
+  const [socks, control] = await torMgrLib.freePorts(2);
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  args.push('--jiv-tor');
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) args.push(url);
+  if (SMOKE) { global.__torSpawn = { args, socks, control }; return null; }
+  const env = { ...process.env, AIB_TOR: '1', AIB_INCOGNITO: '', AIB_TOR_SOCKS: String(socks), AIB_TOR_CONTROL: String(control), TZ: 'UTC' };
+  torChild = spawn(process.execPath, args, { detached: true, stdio: 'ignore', env });
+  torChild.on('exit', () => { torChild = null; });
+  torChild.unref();
+  return null;
+}
+function offerTor(url) {
+  send('notice', { level: 'info', text: `${netutil.hostOf(url)} is an onion site. It only opens in a Tor window – opening one now.` });
+  openTor(url).catch((e) => send('notice', { level: 'warn', text: `Could not open a Tor window: ${e.message}` }));
+}
+// ---- inside the Tor process ----
+let torMgr = null; let torLast = { state: 'stopped', progress: 0 };
+function torStart() {
+  if (!TOR || torMgr) return;
+  const tor = torMgrLib.findTor({ resourcesPath: app.isPackaged ? process.resourcesPath : '', appPath: app.getAppPath() });
+  const cfg = torLib.sanitizeTorSettings(store.getSettings().tor);
+  torMgr = torMgrLib.createTorManager({
+    tor, dataDir: path.join(app.getPath('userData'), 'tor-data'), socksPort: TOR_PORTS.socks, controlPort: TOR_PORTS.control, settings: cfg,
+    onStatus: (st) => { torLast = st; send('tor:status', st); sendInternal('tor', 'tor:status', st); },
+  });
+  torMgr.start();
+}
+function torStatus() { return { ...(torMgr ? torMgr.status() : torLast), tor: TOR, firstRunSeen: torLib.sanitizeTorSettings(store.getSettings().tor).firstRunSeen }; }
+function torHardenSession(ses) {
+  ses.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {});
+  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(torLib.permissionAllowed(perm)));
+  ses.setPermissionCheckHandler((_wc, perm) => torLib.permissionAllowed(perm));
+  try { ses.setDevicePermissionHandler(() => false); } catch { /* older Electron */ }
+  try { ses.setSpellCheckerEnabled(false); } catch { /* ignore */ }
+}
+function torHardenWc(wc) {
+  try { wc.setWebRTCIPHandlingPolicy(torLib.WEBRTC_POLICY); } catch { /* ignore */ }
+  // Report UTC to pages on every OS (TZ=UTC alone is not honoured by Chromium on Windows).
+  try { if (!wc.debugger.isAttached()) wc.debugger.attach('1.3'); wc.debugger.sendCommand('Emulation.setTimezoneOverride', { timezoneId: 'UTC' }).catch(() => {}); } catch { /* DevTools open: TZ env still applies */ }
+}
+async function torNewIdentity() {
+  if (!TOR || !torMgr) throw new Error('New identity works in a Tor window.');
+  await torMgr.newIdentity();
+  const ses = session.fromPartition(PARTITION);
+  for (const id of [...tabs.keys()]) closeTab(id, { noRestore: true });
+  if (data) data.closed = [];
+  await Promise.all([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache(), ses.clearHostResolverCache()].map((p) => Promise.resolve(p).catch(() => {})));
+  createTab('jiv://tor?newid=1');
+  send('notice', { level: 'info', text: 'New identity: tabs closed, cookies and site data cleared, new Tor circuits for new connections.' });
+  return { ok: true };
+}
+function torHandlers() {
+  return {
+    'tor:status': () => torStatus(),
+    'tor:circuit': async () => (torMgr ? torMgr.circuit() : null),
+    'tor:newIdentity': () => torNewIdentity(),
+    'tor:log': () => (torMgr ? torMgr.log() : []),
+    'tor:open': (url) => openTor(typeof url === 'string' ? url : (url && url.url) || null),
+    'tor:config': () => ({ ...torLib.sanitizeTorSettings(store.getSettings().tor), modes: torLib.BRIDGE_MODES, tor: TOR, bundled: !!torMgrLib.findTor({ resourcesPath: app.isPackaged ? process.resourcesPath : '', appPath: app.getAppPath() }), version: torLib.TOR_VERSION }),
+    'tor:setConfig': (p = {}) => {
+      const s = store.getSettings(); const cur = torLib.sanitizeTorSettings(s.tor);
+      const next = torLib.sanitizeTorSettings({ ...cur, ...(p.bridges !== undefined ? { bridges: p.bridges } : {}), ...(p.custom !== undefined ? { custom: p.custom } : {}), ...(p.firstRunSeen ? { firstRunSeen: true } : {}) });
+      if (next.bridges === 'custom' && !next.custom.length) throw new Error('Paste at least one bridge line (from bridges.torproject.org or a friend).');
+      s.tor = next; store.saveSettings(s); return { ...next, note: TOR && p.bridges !== undefined ? 'Bridge settings apply the next time you open a Tor window.' : '' };
+    },
+  };
 }
 async function openReader() {
   const t = activeTab(); if (!t) return { error: 'No tab' };
@@ -567,6 +703,38 @@ function itrService() {
     });
   }
   return itrSvc;
+}
+/**
+ * Jiv Search (v0.10): web search + local extractive summary. No AI, no keys, not an AI channel (works in Normal mode).
+ * Requests go through a separate in-memory session (no cookies from your browsing) with the browser's own user agent.
+ * JIV_SEARCH_ENDPOINT (URL with %s) replaces every search source: for local fixtures / QA only.
+ */
+let jivSearchSvc = null;
+function jivSearchService() {
+  if (!jivSearchSvc) {
+    const ses = session.fromPartition('jiv-search');
+    try { ses.setUserAgent(session.fromPartition(PARTITION).getUserAgent()); } catch { /* keep default */ }
+    jivSearchSvc = createJivSearchService({
+      fetch: (url, init) => ses.fetch(url, init),
+      getConfig: () => (store.getSettings().jivSearch || {}),
+      getApiKey: (id) => { try { return store.getKey(`jivsearch:${id}`); } catch { return null; } },
+      endpoint: process.env.JIV_SEARCH_ENDPOINT || '',
+      engineUrl: (q) => searchLib.searchUrl(searchLib.engineById(bset().search), q),
+    });
+  }
+  return jivSearchSvc;
+}
+function jivSearchHandlers() {
+  if (TOR) { const off = () => { throw new Error('Jiv Search is off in Tor windows (it would read pages for you). Use the search engine in the address bar.'); }; return Object.fromEntries(['jivsearch:start', 'jivsearch:poll', 'jivsearch:cancel', 'jivsearch:open', 'jivsearch:config', 'jivsearch:setConfig', 'jivsearch:setKey', 'jivsearch:history', 'jivsearch:clearHistory', 'jivsearch:clearCache'].map((c) => [c, off])); }
+  return createJivSearchHandlers({
+    service: { start: (...a) => jivSearchService().start(...a), poll: (...a) => jivSearchService().poll(...a), cancel: (...a) => jivSearchService().cancel(...a), clearCache: () => jivSearchSvc && jivSearchSvc.clearCache() },
+    store, bset, saveBset, incognito: INCOGNITO,
+    openUrl: (url, { newTab, wc }) => {
+      const t = (wc && tabOfWc(wc)) || activeTab();
+      if (newTab || !t) return tabInfo(createTab(url, { afterId: t ? t.id : activeTabId, background: false }));
+      t.view.webContents.loadURL(url).catch(() => {}); return tabInfo(t);
+    },
+  });
 }
 function itrHandlers() {
   const out = {};
@@ -744,9 +912,11 @@ function makeActions() {
   const step = (d) => { const all = ordered().filter((t) => { const g = t.groupId && groups.get(t.groupId); return !(g && g.collapsed) || t.id === activeTabId; }); if (!all.length) return; const i = all.findIndex((t) => t.id === activeTabId); activate(all[(i + d + all.length) % all.length].id); };
   const X = {
     newTab: () => { createTab('about:blank'); focusUi(); send('omnibox:focus', {}); },
-    toggleDock: () => send('dock:toggle', { from: 'shortcut' }),
+    toggleDock: () => { if (!TOR) send('dock:toggle', { from: 'shortcut' }); },
     newWindow: () => X.newTab(),
     newIncognito: (url) => openIncognito(typeof url === 'string' ? url : null),
+    newTor: (url) => { openTor(typeof url === 'string' ? url : null).catch((e) => send('notice', { level: 'warn', text: `Could not open a Tor window: ${e.message}` })); },
+    torNewIdentity: () => { torNewIdentity().catch((e) => send('notice', { level: 'warn', text: e.message })); },
     reopenClosed: (i) => reopenClosed(typeof i === 'number' ? i : undefined),
     closeTab: () => { if (activeTabId) closeTab(activeTabId); },
     closeWindow: () => win.close(),
@@ -845,7 +1015,15 @@ async function omniboxSuggest(text) {
       remote = searchLib.parseRemoteSuggestions(await res.text()).filter((s) => s.toLowerCase() !== q.toLowerCase()).slice(0, 4).map((s) => ({ type: 'remote', text: s, url: searchLib.searchUrl(eng, s), engine: eng.name }));
     } catch { remote = []; }
   }
-  return { items: [first, ...local.filter((x) => x.url !== first.url), ...remote].slice(0, 10), engine: eng.name };
+  // v0.10 Jiv Search row (no AI): first when the text starts with "?" or Jiv Search is the default, else second
+  const route = jivSearchLib.routeQuery(q, { defaultJiv: cfg.jivDefault, force: true, keyword: r.kind === 'search' && r.query !== q });
+  let head = [first];
+  if (route.jiv && !TOR) {
+    const jiv = { type: 'jiv', text: route.query, url: jivSearchLib.jivUrl(route.query), engine: 'Jiv Search – summary of the top results' };
+    const explicit = /^\?/.test(q) || cfg.jivDefault;
+    if (/^\?/.test(q)) head = [jiv]; else head = explicit ? [jiv, first] : [first, jiv];
+  }
+  return { items: [...head, ...local.filter((x) => !head.some((h) => h.url === x.url)), ...remote].slice(0, 10), engine: eng.name };
 }
 
 // v0.7.3 AI backup list: every AI call goes through the failover router; it picks the next AI when one hits its limit.
@@ -1319,7 +1497,7 @@ function registerIpc() {
   handle('tabs:new', (o) => { const x = typeof o === 'string' || o == null ? { url: o } : o; return tabInfo(createTab(x.url || 'about:blank', { background: !!x.background, groupId: x.groupId })); });
   handle('tabs:close', (id) => closeTab(id));
   handle('tabs:activate', (id) => activate(id));
-  handle('tabs:navigate', (url) => { const t = activeTab() || createTab(); const target = normalizeUrl(url); t.typedNav = target; t.view.webContents.loadURL(target).catch(() => {}); return target; });
+  handle('tabs:navigate', (url) => { if (!TOR && torLib.isOnionUrl(normalizeUrl(url))) { offerTor(normalizeUrl(url)); return null; } const t = activeTab() || createTab(); const target = normalizeUrl(url); t.typedNav = target; t.view.webContents.loadURL(target).catch(() => {}); return target; });
   handle('tabs:back', () => A.back());
   handle('tabs:forward', () => A.forward());
   handle('tabs:reload', (hard) => (hard ? A.hardReload() : A.reload()));
@@ -1340,9 +1518,9 @@ function registerIpc() {
   handle('menu:app', async ({ x, y } = {}) => {
     let googleSignedIn = false; try { googleSignedIn = !!(google && (await google.status()).signedIn); } catch { googleSignedIn = false; }
     const t = activeTab();
-    menus.appMenu(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, extensions: extList(), googleSignedIn, http: !!(t && /^https?:/.test(t.view.webContents.getURL())) }).popup({ window: win, x: Math.round(x), y: Math.round(y) });
+    menus.appMenu(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, tor: TOR, extensions: extList(), googleSignedIn, http: !!(t && /^https?:/.test(t.view.webContents.getURL())) }).popup({ window: win, x: Math.round(x), y: Math.round(y) });
   });
-  const PAGE_ACTIONS = ['print', 'savePage', 'savePdf', 'find', 'reader', 'viewSource', 'fullscreen', 'bookmarkAll', 'newIncognito', 'reopenClosed', 'zoomIn', 'zoomOut', 'zoomReset', 'tabSearch', 'toggleBookmarksBar', 'copyLink'];
+  const PAGE_ACTIONS = ['print', 'savePage', 'savePdf', 'find', 'reader', 'viewSource', 'fullscreen', 'bookmarkAll', 'newIncognito', 'newTor', 'torNewIdentity', 'reopenClosed', 'zoomIn', 'zoomOut', 'zoomReset', 'tabSearch', 'toggleBookmarksBar', 'copyLink'];
   handle('page:action', (name) => { if (!PAGE_ACTIONS.includes(name)) throw new Error('unknown action'); return A[name](); });
   handle('page:openInternal', ({ name, hash } = {}) => { const t = openInternal(String(name), hash ? String(hash).replace(/[^#\w-]/g, '') : ''); return t ? t.id : null; });
   handle('find:start', (o) => { startFind(o || {}); return true; });
@@ -1365,7 +1543,7 @@ function registerIpc() {
       if (answer === 'back') { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); return true; }
       if (answer === 'external') {
         // openInChromeOrEdge only hands over https pages; say what actually happened instead of failing silently
-        openBrowser.openInChromeOrEdge(url, { shell }).then((r) => send('notice', r && r.ok
+        openExternalBrowser(url, { shell }).then((r) => send('notice', r && r.ok
           ? { level: 'info', text: `Opened in ${r.browser}.` }
           : { level: 'warn', text: (r && r.error) || 'Could not find Chrome or Edge to open this page.' })).catch(() => {});
         return true;
@@ -1375,7 +1553,7 @@ function registerIpc() {
     if (kind === 'challenge') {
       const t = tabs.get(tabId); const wc = t && t.view.webContents; if (!wc || wc.isDestroyed()) return false;
       if (answer === 'recheck') { refreshChallenge(t, { explicit: true }); return true; }
-      if (answer === 'external') { openBrowser.openInChromeOrEdge(wc.getURL(), { shell }).catch(() => {}); return true; }
+      if (answer === 'external') { openExternalBrowser(wc.getURL(), { shell }).catch(() => {}); return true; }
       return true;
     }
     if (kind === 'botblock') {
@@ -1383,7 +1561,7 @@ function registerIpc() {
       const url = wc.getURL();
       if (answer === 'reload') { t.botBlockShown = null; wc.reload(); return true; }
       if (answer === 'adblock') { const origin = BrowserData.originOf(url); if (origin && !INCOGNITO) data.setPerm(origin, 'ads', 'allow'); t.botBlockShown = null; wc.reload(); send('notice', { level: 'info', text: `Ad blocker turned off for ${netutil.hostOf(url)}. Turn it back on in Settings → Site settings.` }); return true; }
-      if (answer === 'external') { openBrowser.openInChromeOrEdge(url, { shell }).then((r) => send('notice', { level: r.ok ? 'info' : 'warn', text: r.ok ? `Opened in ${r.browser}. Finish this step there; your Jiv data stays in Jiv.` : 'Could not find Chrome or Edge. Copy the address and open it in another browser.' })).catch(() => {}); return true; }
+      if (answer === 'external') { openExternalBrowser(url, { shell }).then((r) => send('notice', { level: r.ok ? 'info' : 'warn', text: r.ok ? `Opened in ${r.browser}. Finish this step there; your Jiv data stays in Jiv.` : 'Could not find Chrome or Edge. Copy the address and open it in another browser.' })).catch(() => {}); return true; }
       return true;
     }
     if (kind === 'googleblock') {
@@ -1397,7 +1575,7 @@ function registerIpc() {
   handle('incognito:open', (url) => openIncognito(url));
   {
     const H = browserHandlers();
-    Object.assign(H, itrHandlers());
+    Object.assign(H, itrHandlers(), jivSearchHandlers(), torHandlers());
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }
@@ -1444,7 +1622,7 @@ function registerIpc() {
     const s = store.getSettings();
     if ('animatedTaskbarIcon' in partial) { s.animatedTaskbarIcon = !!partial.animatedTaskbarIcon; if (taskbarAnim) taskbarAnim.apply(s.animatedTaskbarIcon); }
     const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'useTemplates', 'dockCollapsed', 'continueAfterNext', 'dockLayout', 'dockSideW'];
-    for (const k of allowed) if (k in partial) s[k] = partial[k];
+    for (const k of allowed) if (k in partial && !(TOR && /^dock/.test(k))) s[k] = partial[k]; // Tor windows have no Jiv panel
     if ('ocrLangs' in partial) { s.ocrLangs = normLangs(partial.ocrLangs); files.configure({ langs: s.ocrLangs }); }
     if (partial.update && typeof partial.update === 'object') {
       const u = partial.update;
@@ -1557,7 +1735,7 @@ function registerIpc() {
   handle('trading:chatConfirm', (o) => trading.dock.confirm({ id: o && o.id, nonce: o && o.nonce, isTrusted: !!(o && o.isTrusted), parent: win }));
   handle('trading:chatCancel', (o) => trading.dock.cancel({ id: o && o.id }));
   handle('research:run', () => runStartupResearch(true));
-  handle('open:external', (url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
+  handle('open:external', (url) => { if (TOR) return; if (/^https:\/\//.test(url)) shell.openExternal(url); });
 
   // files (chat attachments)
   const fileProgress = (token, name) => (p) => send('files:progress', { token: String(token || name || '').slice(0, 80), name, ...p });
@@ -1653,12 +1831,13 @@ function runGestureAction(action, wc) {
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: INCOGNITO ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
+    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: TOR ? 'Jiv Browser (Tor)' : INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: TOR ? '#2b1740' : INCOGNITO ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
     icon: branding.iconPath(),
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  if (INCOGNITO) win.on('page-title-updated', (e) => e.preventDefault()); // keep "(Tor)" / "(Incognito)" in the window title
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.on('resize', layout);
   win.on('enter-full-screen', () => send('fullscreen', { window: true }));
@@ -1677,16 +1856,16 @@ function createWindow() {
     if (splash) setTimeout(() => splash && splash.close(), SMOKE ? 1500 : 250);
     createMascot();
     send('browser:settings', publicBset()); send('theme', themeName());
-    if (!SMOKE) startupTabs(argvUrls(process.argv));
+    if (TOR) { torStart(); createTab(`jiv://tor${argvUrls(process.argv)[0] ? '?next=' + encodeURIComponent(argvUrls(process.argv)[0]) : ''}`); } else if (!SMOKE) startupTabs(argvUrls(process.argv));
     startup().catch((e) => send('notice', { level: 'warn', text: `Startup task failed: ${e.message}` }));
   });
 }
 
 async function startup() {
   const s = store.getSettings();
-  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !s.startupResearch.asked, profileEmpty: (() => { try { return !Object.keys(store.getProfile()).length; } catch { return false; } })(), locked: lock.status(), kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
+  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !TOR && !s.startupResearch.asked, profileEmpty: (() => { try { return !Object.keys(store.getProfile()).length; } catch { return false; } })(), locked: lock.status(), kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
   setTimeout(() => checkAlerts(true), 3000);
-  if (SMOKE) return;
+  if (SMOKE || TOR) return; // Tor windows: no update checks, AI detection or research requests
   setInterval(() => checkAlerts(true), 3600 * 1000);
   if (s.update.checkOnLaunch && updater.feedOptions()) setTimeout(() => updater.check({ silent: true }).catch(() => {}), 8000);
   if (s.startupDetect) detectLocalAI().then((d) => send('detect:done', d)).catch(() => {});
@@ -1716,6 +1895,7 @@ function setupSession() {
   const ses = session.fromPartition(PARTITION);
   internal.registerProtocol(ses);
   policy = netPolicy.applyPolicy(ses, { getSettings: bset, data, incognito: INCOGNITO, smoke: SMOKE, onPermissionPrompt: permissionPrompt });
+  if (TOR) { torHardenSession(ses); session.defaultSession.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {}); }
   downloads = createDownloads({
     data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard,
     getDir: () => (SMOKE ? path.join(app.getPath('userData'), 'Downloads') : (bset().downloads.dir || app.getPath('downloads'))),
@@ -1764,8 +1944,9 @@ app.whenReady().then(async () => {
   store = INCOGNITO ? new IncognitoStore(app.getPath('userData'), safeStorage) : new Store(app.getPath('userData'), safeStorage);
   data = new BrowserData(store, { ephemeral: INCOGNITO });
   if (!SMOKE && !INCOGNITO) { const s0 = store.getSettings(); if (!s0.aiMode) { s0.autoScanOnNavigate = false; s0.aiMode = aiModeLib.migrate(null); store.saveSettings(s0); } } // upgrade: start in Normal, no automatic page scans
-  aiMode = aiModeLib.createAiMode({ load: () => (SMOKE ? { mode: 'assisted', consentAt: '2026-01-01T00:00:00.000Z' } : store.getSettings().aiMode), save: (m) => { if (SMOKE) return; const s = store.getSettings(); s.aiMode = m; store.saveSettings(s); } });
+  aiMode = aiModeLib.createAiMode({ load: () => (TOR ? { mode: 'normal' } : SMOKE ? { mode: 'assisted', consentAt: '2026-01-01T00:00:00.000Z' } : store.getSettings().aiMode), save: (m) => { if (SMOKE || TOR) return; const s = store.getSettings(); s.aiMode = m; store.saveSettings(s); } });
   aiMode.onNormal(() => onAiOff());
+  if (TOR) { const set0 = aiMode.set; aiMode.set = (m, o) => { if (m === 'assisted') throw new Error('AI is not available in Tor windows. Use a normal window for Jiv’s AI features.'); return set0(m, o); }; }
   mascotState.aiMode = aiMode.get().mode;
   aiMode.onChange((m) => { send('aimode:changed', m); setMascot({ aiMode: m.mode }); if (trading && trading.aiModeChanged) { try { trading.aiModeChanged(m); } catch { /* ignore */ } } });
   A = makeActions();
@@ -1802,8 +1983,8 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => { if (isQuiting || !(downloadTray && downloadTray.get())) app.quit(); });
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
 app.on('before-quit', () => { isQuiting = true; try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
-app.on('will-quit', () => { files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
-process.on('exit', () => { if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
+app.on('will-quit', () => { if (torMgr) torMgr.killNow(); files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
+process.on('exit', () => { if (torMgr) torMgr.killNow(); if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', (e) => e.preventDefault());
 });

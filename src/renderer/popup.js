@@ -11,12 +11,12 @@ const h = (tag, attrs = {}, ...kids) => {
 // rAF does not run while the popover is hidden, so also measure on a timer
 const fit = () => { const go = () => jp.resize(root.getBoundingClientRect().height + 10); requestAnimationFrame(go); setTimeout(go, 60); };
 const fav = (u) => { const s = h('span', { class: 'ic' }); if (u && /^(https?|data):/.test(u)) s.append(h('img', { src: u, alt: '' })); else s.textContent = '◌'; return s; };
-const ICON = { search: '⌕', history: '🕘', bookmark: '☆', url: '🌐', remote: '⌕', tab: '▭' };
+const ICON = { jiv: '🔎', search: '⌕', history: '🕘', bookmark: '☆', url: '🌐', remote: '⌕', tab: '▭' };
 const size = (n) => (n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n > 1e3 ? Math.round(n / 1e3) + ' KB' : (n || 0) + ' B');
 
 function renderSuggest(d) {
   root.replaceChildren(...(d.items || []).map((it, i) => h('div', { class: 'row' + (i === d.selected ? ' sel' : ''), onmousedown: (e) => { e.preventDefault(); jp.action({ type: 'pick', index: i }); } },
-    h('span', { class: 'ic' }, ICON[it.type] || '•'), h('span', { class: 't' }, it.title || it.text || it.url), it.url && it.type !== 'search' && it.type !== 'remote' ? h('span', { class: 'u' }, '– ' + it.url) : (it.type === 'search' || it.type === 'remote' ? h('span', { class: 'm' }, '– ' + (it.engine || 'Search')) : null))));
+    h('span', { class: 'ic' }, ICON[it.type] || '•'), h('span', { class: 't' }, it.title || it.text || it.url), it.url && it.type !== 'search' && it.type !== 'remote' && it.type !== 'jiv' ? h('span', { class: 'u' }, '– ' + it.url) : (it.type === 'search' || it.type === 'remote' || it.type === 'jiv' ? h('span', { class: 'm' }, '– ' + (it.engine || 'Search')) : null))));
 }
 function dlRow(x) {
   const pct = x.total ? Math.round((x.received / x.total) * 100) : 0;

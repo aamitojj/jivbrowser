@@ -30,6 +30,7 @@ function shouldUpgrade(url, { enabled = true, allowed = () => false, anyPort = f
   let u; try { u = new URL(url); } catch { return false; }
   if (u.protocol !== 'http:') return false;
   if (isPrivateHost(u.hostname)) return false;
+  if (/\.onion$/i.test(u.hostname)) return false; // onion services are end-to-end encrypted by Tor; most have no certificate
   if (u.port && u.port !== '80' && !anyPort) return false;
   return !allowed(u.hostname);
 }

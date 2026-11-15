@@ -1,7 +1,7 @@
 {
   "name": "jiv-browser",
   "productName": "Jiv Browser",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Jiv Browser: an AI-guided Windows browser that helps fill visa application forms with any local or cloud LLM, analyses your documents and keeps your profile encrypted. Never submits or pays on its own.",
   "main": "src/main/main.js",
   "author": "Jiv Browser project",
@@ -14,6 +14,7 @@
     "smoke": "node scripts/run-smoke.js",
     "build:kb": "python3 scripts/build_kb.py",
     "build:preload": "node scripts/build-preload.js",
+    "fetch:tor": "node scripts/fetch-tor.js win-x64",
     "dist:win": "electron-builder --win --x64 --publish never",
     "smoke:packaged": "node scripts/run-smoke.js --packaged",
     "dist:installer": "node scripts/build-installer.js",
@@ -111,7 +112,17 @@
     "extraMetadata": {
       "name": "jiv-browser"
     },
-    "afterPack": "./scripts/after-pack.js"
+    "afterPack": "./scripts/after-pack.js",
+    "extraResources": [
+      {
+        "from": "vendor/tor/win-x64",
+        "to": "tor",
+        "filter": [
+          "**/*",
+          "!.jiv-tor-version"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "@ghostery/adblocker": "^2.20.1",

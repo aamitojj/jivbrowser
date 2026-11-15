@@ -1,3 +1,46 @@
+## 0.10.0 — unreleased (local build for QA)
+
+### Added: Jiv Search (no AI)
+- **Where to find it:**
+  - `jiv://search?q=…`
+  - address bar: `?` prefix, **Alt+Enter**, and a "🔎 Jiv Search" suggestion row
+  - new-tab page: a **🔎 Jiv Search** toggle
+  - Jiv panel: `search: …` and a **🔎 Jiv Search** quick button
+  - Settings: a **Jiv Search** section. The default is the normal engine; the setting "Address bar uses Jiv Search" keeps keyword engines and URLs as they are.
+- **Pipeline** (`src/main/jivSearchService.js`, pure parts in `src/shared/jivSearch.js`):
+  - search sources: DuckDuckGo HTML → DuckDuckGo Lite → Bing → Wikipedia API, plus DuckDuckGo Instant Answer. Optional keys for Brave, Tavily or Serper.
+  - fetches up to 8 readable pages, in parallel. Limits: 8 s per page, 1.5 MB per page. GET only, `credentials: 'omit'`, and an in-memory `jiv-search` session.
+  - regex readability extraction
+  - BM25 + TextRank sentence scoring with number, definition and position bonuses
+  - cross-source near-duplicate merge (Jaccard ≥ 0.6) with several citations
+  - output: a summary of 4–6 sentences (at most 2 per source), key points, sources, related searches and the plain results list
+- **Not an AI channel:** it works in Normal mode through the existing IPC wrapper and never calls an AI provider.
+- **Network safety:**
+  - Private, loopback and link-local hosts are refused, unless the `JIV_SEARCH_ENDPOINT` fixture override itself points to loopback.
+  - A human-check or rate-limit page is detected and never solved or retried; Jiv moves on to the next source.
+  - Answers are cached per query for 30 minutes (memory only).
+  - Optional private history: encrypted, last 50 searches, off by default, never in Incognito.
+- **Test hook:** `JIV_SEARCH_ENDPOINT=http://127.0.0.1:<port>/search?q=%s` replaces every source. It takes JSON `{results, instant, related}` or DuckDuckGo/Bing HTML.
+- **Tests:** `tests/unit/v0100_jiv_search.test.js` covers routing, parsers on fixtures, extraction, scoring and de-duplication, citation mapping, the fallback chain, blocked/offline errors, cache, the IPC gate in Normal mode, settings, keys and history, and the wiring.
+
+### Fixed
+- A new blank tab no longer takes keyboard focus when its `about:blank` loads, so the first character typed into the address bar or new-tab search box is not lost (the tab's first real page still gets focus).
+
+### Added: Tor windows (like Tor Browser, but not as strong)
+- **Open one:** **Ctrl+Alt+N**, ⋮ → **New Tor window**, link menu → **Open link in Tor window**, or Settings → **Tor windows**. A `.onion` link or address typed in a normal window opens a Tor window instead (normal windows never use Tor).
+- **How it works:**
+  - A Tor window is its own Jiv process (`--jiv-tor`) with every Incognito rule plus an in-memory partition `jiv-tor`.
+  - The whole process is proxied through `socks5://127.0.0.1:<random port>`, with `host-resolver-rules MAP * ~NOTFOUND` so host names are only resolved by Tor (no DNS leaks). DoH, prefetch and network prediction are off, and Node's own `fetch` is refused in that process.
+  - Main starts the bundled **tor** (official Tor expert bundle) with its own `DataDirectory` in userData (`tor-data`), random SocksPort/ControlPort on 127.0.0.1, cookie auth, `__OwningControllerProcess` + `TAKEOWNERSHIP` (tor exits with Jiv), and `IsolateDestAddr`. tor is killed on quit.
+- **UI:** purple window with a 🧅 **Tor** badge ("Connecting… n%"), `jiv://tor` status page (bootstrap progress, circuit with exit country, New identity, first-run note "Not as strong as Tor Browser"), toolbar **New identity** button, window title "Jiv Browser (Tor)".
+- **New identity:** `SIGNAL NEWNYM`, then all tabs closed, cookies/storage/cache/auth/host cache of the Tor partition cleared, fresh status tab.
+- **Bridges:** Settings → Tor windows: none / built-in obfs4 / Snowflake / meek (from the bundle's `pt_config.json`, lyrebird + snowflake included) / your own bridge lines (sanitized).
+- **Hardening in Tor windows:** WebRTC `disable_non_proxied_udp`; no extensions, AI (forced Normal mode, AI cannot be turned on), sidebot data, Jiv Search, history, password save/autofill, address autofill, spellcheck, remote suggestions, update checks; downloads always ask, never auto-open, one connection (no parallel downloader); standard UA; letterboxing (200×100 steps); time zone UTC (env + DevTools emulation); third-party cookies blocked; HTTPS-first (onion sites use plain http, Tor encrypts them); every permission denied except fullscreen/pointer lock/sanitized clipboard write; never hands a page to another browser. Browser settings changed in a Tor window stay in memory.
+- **No AI sidebot in Tor windows:** the Jiv panel, its toggle (Alt+J), the mascot and the AI mode / Fill form / Agent buttons are hidden, and panel layout changes are not saved from a Tor window.
+- **Onion timeouts:** Chromium gives a SOCKS connect 30 s; onion services can take longer the first time, so Jiv waits for Tor to reach the service (a SOCKS CONNECT without data, up to 2 minutes) and then reloads once (GET only, once per URL per 3 minutes).
+- **Build:** `node scripts/fetch-tor.js win-x64` (CI + release workflows, before `dist:win`) downloads `tor-expert-bundle-windows-x86_64-16.0.1.tar.gz` from `https://dist.torproject.org/torbrowser/16.0.1/` (fallback archive.torproject.org), checks the pinned SHA-256 `9eed3c3f…dea27b`, and extracts to `vendor/tor/win-x64` (git-ignored); electron-builder copies it to `resources/tor` (`build.extraResources`). The pinned hashes come from that release's `sha256sums-signed-build.txt`, GPG-verified (Tor Browser Developers, EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290). `JIV_TOR_BINARY` overrides the binary for QA.
+- **Tests:** `tests/unit/v0100_tor.test.js` – proxy/DNS/WebRTC config, partition non-persistence, permission denial, forced settings, letterboxing, onion handling, torrc + bridge sanitizing, control protocol (mock socket: AUTHENTICATE/NEWNYM/GETINFO/events), tor lifecycle with a fake tor binary (`tests/fixtures/fake-tor.js`), SOCKS warm-up, wiring.
+
 ## 0.9.0 — unreleased (local build for QA)
 Includes everything listed under 0.8.2 below (never released on its own).
 

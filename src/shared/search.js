@@ -13,7 +13,7 @@ const BUILTIN = [
 const DEFAULT_ENGINE = 'duckduckgo';
 const DDG_HTML = 'https://html.duckduckgo.com/html/?q=%s'; // stable, script-free results page used as the agent fallback
 
-function defaults() { return { engines: BUILTIN.map((e) => ({ ...e, builtin: true })), defaultId: DEFAULT_ENGINE, remoteSuggest: false }; }
+function defaults() { return { engines: BUILTIN.map((e) => ({ ...e, builtin: true })), defaultId: DEFAULT_ENGINE, remoteSuggest: false, jivDefault: false }; }
 
 /** Merge stored config with the built-ins (built-ins can't be lost, custom ones are kept). */
 function normalizeConfig(cfg) {
@@ -23,7 +23,7 @@ function normalizeConfig(cfg) {
   const kw = new Map((Array.isArray(cfg.engines) ? cfg.engines : []).filter((e) => e && e.builtin).map((e) => [e.id, e.keyword]));
   const engines = [...d.engines.map((e) => ({ ...e, keyword: cleanKeyword(kw.get(e.id)) || e.keyword })), ...custom];
   const defaultId = engines.some((e) => e.id === cfg.defaultId) ? cfg.defaultId : DEFAULT_ENGINE;
-  return { engines, defaultId, remoteSuggest: !!cfg.remoteSuggest };
+  return { engines, defaultId, remoteSuggest: !!cfg.remoteSuggest, jivDefault: cfg.jivDefault === true };
 }
 function cleanKeyword(k) { const s = String(k || '').trim().toLowerCase(); return /^[\w.@:-]{1,40}$/.test(s) ? s : ''; }
 
@@ -64,7 +64,7 @@ function resolveInput(input, cfg, { httpsFirst = true } = {}) {
   if (/^javascript:/i.test(s)) return { url: 'about:blank', kind: 'blocked' };
   if (SCHEMES.test(s)) return { url: s, kind: 'url' };
   if (looksLikeUrl(s)) {
-    const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3}|\[)/i.test(s);
+    const local = /^(localhost|127\.|\d{1,3}(\.\d{1,3}){3}|\[)/i.test(s) || /^[^/?#]+\.onion(:\d+)?([/?#]|$)/i.test(s); // onion: plain http, Tor encrypts
     return { url: (local || !httpsFirst ? 'http://' : 'https://') + s, kind: 'url' };
   }
   const c = normalizeConfig(cfg);

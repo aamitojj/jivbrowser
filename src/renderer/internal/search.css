@@ -1,0 +1,20 @@
+/* jiv://search — Jiv Search (no inline styles: CSP) */
+.pad { padding: 4px 20px 14px; }
+.status { min-height: 22px; color: var(--muted); font-size: 13px; margin: 14px 4px 10px; display: flex; align-items: center; gap: 8px; }
+.status.busy::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .status.busy::before { animation: none; } }
+#summary p { margin: 0 0 8px; font-size: 15px; line-height: 1.6; }
+#instant { font-size: 15px; line-height: 1.55; margin: 0 0 6px; }
+a.cite { font-size: 11.5px; vertical-align: super; line-height: 0; padding: 0 1px; margin-left: 1px; font-weight: 600; }
+ul.kp { margin: 0 0 10px; padding-left: 20px; } ul.kp li { margin: 4px 0; line-height: 1.5; }
+ol.sources { margin: 0; padding: 0; list-style: none; }
+ol.sources li { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+ol.sources li:first-child { border-top: 0; }
+ol.sources li.flash { background: var(--accent-bg); }
+.num { flex: none; min-width: 26px; color: var(--accent); font-weight: 600; }
+.dom { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.chips button { border-radius: 16px; }
+.res { padding: 10px 20px; border-top: 1px solid var(--line); } .res:first-child { border-top: 0; }
+.res a.t { font-size: 15px; } .res .snip { color: var(--fg); opacity: .85; font-size: 13px; margin-top: 2px; } .res .dom { margin-left: 0; display: block; }

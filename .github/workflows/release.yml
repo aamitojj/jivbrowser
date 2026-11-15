@@ -53,6 +53,8 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: ./.github/scripts/signing-key.ps1
+      - name: Fetch Tor expert bundle (pinned version + SHA-256, from dist.torproject.org)
+        run: node scripts/fetch-tor.js win-x64
       - run: npm run dist:win
       - run: npm run dist:installer
       - name: Remove signing key
