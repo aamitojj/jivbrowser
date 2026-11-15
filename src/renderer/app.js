@@ -68,6 +68,7 @@ new ResizeObserver(reportViewport).observe($('#viewport'));
 window.addEventListener('resize', () => { applyDock(); reportViewport(); });
 $('#dock').addEventListener('transitionend', reportViewport);
 function setCollapsed(v, { save = true, focus = true } = {}) {
+  if (document.body.classList.contains('tor')) return; // Tor windows: no Jiv panel (no AI, no sidebot)
   const was = DOCK.open; DOCK.open = !v;
   if (DOCK.open && !was) DOCK.lastFocus = document.activeElement;
   applyDock();

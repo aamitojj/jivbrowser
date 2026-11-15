@@ -23,6 +23,9 @@
 - **Test hook:** `JIV_SEARCH_ENDPOINT=http://127.0.0.1:<port>/search?q=%s` replaces every source. It takes JSON `{results, instant, related}` or DuckDuckGo/Bing HTML.
 - **Tests:** `tests/unit/v0100_jiv_search.test.js` covers routing, parsers on fixtures, extraction, scoring and de-duplication, citation mapping, the fallback chain, blocked/offline errors, cache, the IPC gate in Normal mode, settings, keys and history, and the wiring.
 
+### Fixed
+- A new blank tab no longer takes keyboard focus when its `about:blank` loads, so the first character typed into the address bar or new-tab search box is not lost (the tab's first real page still gets focus).
+
 ### Added: Tor windows (like Tor Browser, but not as strong)
 - **Open one:** **Ctrl+Alt+N**, ⋮ → **New Tor window**, link menu → **Open link in Tor window**, or Settings → **Tor windows**. A `.onion` link or address typed in a normal window opens a Tor window instead (normal windows never use Tor).
 - **How it works:**
@@ -33,6 +36,7 @@
 - **New identity:** `SIGNAL NEWNYM`, then all tabs closed, cookies/storage/cache/auth/host cache of the Tor partition cleared, fresh status tab.
 - **Bridges:** Settings → Tor windows: none / built-in obfs4 / Snowflake / meek (from the bundle's `pt_config.json`, lyrebird + snowflake included) / your own bridge lines (sanitized).
 - **Hardening in Tor windows:** WebRTC `disable_non_proxied_udp`; no extensions, AI (forced Normal mode, AI cannot be turned on), sidebot data, Jiv Search, history, password save/autofill, address autofill, spellcheck, remote suggestions, update checks; downloads always ask, never auto-open, one connection (no parallel downloader); standard UA; letterboxing (200×100 steps); time zone UTC (env + DevTools emulation); third-party cookies blocked; HTTPS-first (onion sites use plain http, Tor encrypts them); every permission denied except fullscreen/pointer lock/sanitized clipboard write; never hands a page to another browser. Browser settings changed in a Tor window stay in memory.
+- **No AI sidebot in Tor windows:** the Jiv panel, its toggle (Alt+J), the mascot and the AI mode / Fill form / Agent buttons are hidden, and panel layout changes are not saved from a Tor window.
 - **Onion timeouts:** Chromium gives a SOCKS connect 30 s; onion services can take longer the first time, so Jiv waits for Tor to reach the service (a SOCKS CONNECT without data, up to 2 minutes) and then reloads once (GET only, once per URL per 3 minutes).
 - **Build:** `node scripts/fetch-tor.js win-x64` (CI + release workflows, before `dist:win`) downloads `tor-expert-bundle-windows-x86_64-16.0.1.tar.gz` from `https://dist.torproject.org/torbrowser/16.0.1/` (fallback archive.torproject.org), checks the pinned SHA-256 `9eed3c3f…dea27b`, and extracts to `vendor/tor/win-x64` (git-ignored); electron-builder copies it to `resources/tor` (`build.extraResources`). The pinned hashes come from that release's `sha256sums-signed-build.txt`, GPG-verified (Tor Browser Developers, EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290). `JIV_TOR_BINARY` overrides the binary for QA.
 - **Tests:** `tests/unit/v0100_tor.test.js` – proxy/DNS/WebRTC config, partition non-persistence, permission denial, forced settings, letterboxing, onion handling, torrc + bridge sanitizing, control protocol (mock socket: AUTHENTICATE/NEWNYM/GETINFO/events), tor lifecycle with a fake tor binary (`tests/fixtures/fake-tor.js`), SOCKS warm-up, wiring.

@@ -204,7 +204,7 @@ function layout() {
 
 // ---------------- Jiv mascot (separate transparent view, always above the tab) ----------------
 const MASCOT_W = 92; const MASCOT_H = 104;
-function mascotEnabled() { const m = store.getSettings().mascot; return !m || m.enabled !== false; }
+function mascotEnabled() { if (TOR) return false; /* no sidebot in Tor windows */ const m = store.getSettings().mascot; return !m || m.enabled !== false; }
 function createMascot() {
   if (mascot || !mascotEnabled()) return;
   mascot = new WebContentsView({ webPreferences: { preload: path.join(__dirname, '..', 'preload', 'mascot-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, focusOnNavigation: false } }); // overlay: never take keyboard focus on load
@@ -296,13 +296,21 @@ function popupAllowed(t, url) {
 
 function createTab(url, opts = {}) {
   const st = bset();
+  // A blank new tab must not grab keyboard focus when its about:blank commits (electron#42339): the user is already
+  // typing in the address bar / new-tab search box and the first character was lost. Its first real page gets focus below.
+  const blankStart = !opts.restore && (!url || url === 'about:blank');
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'page-preload.bundle.js'), // bundled: sandboxed preloads cannot require local files (scripts/build-preload.js)
       contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
       partition: PARTITION, spellcheck: st.spellcheck && !SMOKE, plugins: true, // plugins: Chromium's built-in PDF viewer
+      focusOnNavigation: !blankStart,
     },
   });
+  if (blankStart) {
+    const onNav = (_e, u) => { if (/^about:blank/i.test(String(u || ''))) return; view.webContents.removeListener('did-navigate', onNav); if (!view.webContents.isDestroyed() && activeTabId === id) view.webContents.focus(); };
+    view.webContents.on('did-navigate', onNav);
+  }
   const id = nextTabId++;
   const t = { id, view, pinned: !!opts.pinned, groupId: opts.groupId && groups.has(opts.groupId) ? opts.groupId : null, openerId: opts.openerId || null, favicon: null, audible: false, lastGesture: 0, created: Date.now() };
   tabs.set(id, t);
@@ -904,7 +912,7 @@ function makeActions() {
   const step = (d) => { const all = ordered().filter((t) => { const g = t.groupId && groups.get(t.groupId); return !(g && g.collapsed) || t.id === activeTabId; }); if (!all.length) return; const i = all.findIndex((t) => t.id === activeTabId); activate(all[(i + d + all.length) % all.length].id); };
   const X = {
     newTab: () => { createTab('about:blank'); focusUi(); send('omnibox:focus', {}); },
-    toggleDock: () => send('dock:toggle', { from: 'shortcut' }),
+    toggleDock: () => { if (!TOR) send('dock:toggle', { from: 'shortcut' }); },
     newWindow: () => X.newTab(),
     newIncognito: (url) => openIncognito(typeof url === 'string' ? url : null),
     newTor: (url) => { openTor(typeof url === 'string' ? url : null).catch((e) => send('notice', { level: 'warn', text: `Could not open a Tor window: ${e.message}` })); },
@@ -1614,7 +1622,7 @@ function registerIpc() {
     const s = store.getSettings();
     if ('animatedTaskbarIcon' in partial) { s.animatedTaskbarIcon = !!partial.animatedTaskbarIcon; if (taskbarAnim) taskbarAnim.apply(s.animatedTaskbarIcon); }
     const allowed = ['shareProfileWithCloud', 'captureFolder', 'startupResearch', 'startupDetect', 'autoScanOnNavigate', 'useTemplates', 'dockCollapsed', 'continueAfterNext', 'dockLayout', 'dockSideW'];
-    for (const k of allowed) if (k in partial) s[k] = partial[k];
+    for (const k of allowed) if (k in partial && !(TOR && /^dock/.test(k))) s[k] = partial[k]; // Tor windows have no Jiv panel
     if ('ocrLangs' in partial) { s.ocrLangs = normLangs(partial.ocrLangs); files.configure({ langs: s.ocrLangs }); }
     if (partial.update && typeof partial.update === 'object') {
       const u = partial.update;

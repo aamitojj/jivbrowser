@@ -83,6 +83,8 @@ body.incognito #incog-badge { background: #5f6368; }
 /* v0.10 Tor windows: purple / onion */
 body.tor { --bg: #3a2352; --strip: #2b1740; --accent: #b07cf0; }
 body.tor #incog-badge { display: none; }
+/* Tor windows: no AI sidebot – the Jiv panel, its toggle, the mascot and the AI buttons are gone */
+body.tor #dock, body.tor #resizer, body.tor #btn-bot, body.tor #btn-mode, body.tor #btn-fill, body.tor #btn-agent { display: none !important; }
 #tor-badge { font-size: 12px; padding: 4px 10px; border-radius: 14px; border: 0; background: #7d4cdb; color: #fff; white-space: nowrap; cursor: pointer; }
 #tor-badge.connecting { background: #5b3a8c; } #tor-badge.error { background: #a33a5b; }
 #tor-badge:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }

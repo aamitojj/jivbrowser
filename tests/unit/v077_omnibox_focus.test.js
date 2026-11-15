@@ -79,7 +79,7 @@ test('popup: a suggestion popover that grabs focus on show hands it straight bac
 
 test('shortcuts: Alt+J is a menu accelerator (works with the address bar or a page focused)', () => {
   assert.match(read('src/main/menus.js'), /accelerator: 'Alt\+J', click: \(\) => A\.toggleDock/);
-  assert.match(read('src/main/main.js'), /toggleDock: \(\) => send\('dock:toggle'/);
+  assert.match(read('src/main/main.js'), /toggleDock: \(\) => (\{ if \(!TOR\) )?send\('dock:toggle'/);
   assert.doesNotMatch(read('src/renderer/app.js'), /e\.altKey && !e\.ctrlKey && !e\.shiftKey && \(e\.key === 'j'/, 'no double toggle from a second renderer handler');
   assert.match(read('src/shared/shortcuts.js'), /'Show \/ hide Jiv panel', 'Alt\+J'/);
 });

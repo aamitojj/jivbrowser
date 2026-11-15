@@ -279,3 +279,25 @@ test('warmSocks: SOCKS5 no-auth CONNECT by host name (remote DNS), no applicatio
   assert.strictEqual(await M.warmSocks({ socksPort: dead, host: onion, port: 443, timeoutMs: 2000 }), false);
   assert.match(read('src/main/main.js'), /torMgrLib\.warmSocks\(\{ socksPort: TOR_PORTS\.socks, host: pu\.hostname, port \}\)/);
 });
+
+test('Tor windows have no AI sidebot: Jiv panel, toggle, mascot and AI buttons hidden; Alt+J and dock settings ignored', () => {
+  const css = read('src/renderer/browser.css');
+  const rule = /body\.tor #dock, body\.tor #resizer, body\.tor #btn-bot, body\.tor #btn-mode, body\.tor #btn-fill, body\.tor #btn-agent \{ display: none !important; \}/;
+  assert.match(css, rule);
+  const html = read('src/renderer/index.html');
+  for (const id of ['dock', 'resizer', 'btn-bot', 'btn-mode', 'btn-fill', 'btn-agent']) assert.match(html, new RegExp(`id="${id}"`), `${id} still exists, so the CSS rule targets it`);
+  assert.match(read('src/renderer/browser.js'), /document\.body\.classList\.toggle\('tor', !!s\.tor\);/);
+  assert.match(read('src/renderer/app.js'), /function setCollapsed\(v, \{ save = true, focus = true \} = \{\}\) \{\n {2}if \(document\.body\.classList\.contains\('tor'\)\) return;/);
+  const main = read('src/main/main.js');
+  assert.match(main, /function mascotEnabled\(\) \{ if \(TOR\) return false;/);
+  assert.match(main, /toggleDock: \(\) => \{ if \(!TOR\) send\('dock:toggle'/);
+  assert.match(main, /if \(k in partial && !\(TOR && \/\^dock\/\.test\(k\)\)\) s\[k\] = partial\[k\];/);
+  assert.match(main, /publicBset\(\) \{[^\n]*tor: TOR \}/, 'the UI learns it is a Tor window');
+});
+
+test('new blank tab does not steal the first typed character (focusOnNavigation off until its first real page)', () => {
+  const main = read('src/main/main.js');
+  assert.match(main, /const blankStart = !opts\.restore && \(!url \|\| url === 'about:blank'\);/);
+  assert.match(main, /focusOnNavigation: !blankStart,/);
+  assert.match(main, /if \(\/\^about:blank\/i\.test\(String\(u \|\| ''\)\)\) return; view\.webContents\.removeListener\('did-navigate', onNav\);/);
+});
