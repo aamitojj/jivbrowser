@@ -145,8 +145,9 @@ async function startFake(env = {}) {
   const mgr = M.createTorManager({ tor: { bin: process.execPath, torDir, source: 'test' }, prefixArgs: [FAKE], dataDir: path.join(dir, 'tor-data'), socksPort: socks, controlPort: control, settings: { bridges: 'none' }, onStatus: (s) => statuses.push(s), env, controlTimeoutMs: 5000, platform: 'linux' });
   return { dir, mgr, statuses, socks, control, log: () => { try { return fs.readFileSync(path.join(dir, 'tor-data', 'fake-tor.log'), 'utf8'); } catch { return ''; } } };
 }
-test('lifecycle (fake tor): torrc + cookie auth + TAKEOWNERSHIP, bootstrap progress to 100%, circuit with exit country, NEWNYM, HALT on stop', async () => {
+test('lifecycle (fake tor): torrc + cookie auth + TAKEOWNERSHIP, bootstrap progress to 100%, circuit with exit country, NEWNYM, HALT on stop', async (t) => {
   const f = await startFake();
+  t.after(() => { f.mgr.killNow(); }); // never leave a (fake) tor running if an assertion fails
   const s0 = f.mgr.start(); assert.strictEqual(s0.state, 'connecting');
   await waitFor(() => f.mgr.status().state === 'ready');
   const prog = f.statuses.map((s) => s.progress); assert.ok(prog.includes(10) && prog.includes(100), prog.join(','));
@@ -154,7 +155,7 @@ test('lifecycle (fake tor): torrc + cookie auth + TAKEOWNERSHIP, bootstrap progr
   await waitFor(() => /SETEVENTS STATUS_CLIENT/.test(f.log()));
   const log = f.log();
   assert.match(log, /cmd AUTHENTICATE 0{0}(07){32}/); assert.match(log, /cmd TAKEOWNERSHIP/); assert.match(log, /cmd RESETCONF __OwningControllerProcess/);
-  assert.match(log, new RegExp(`cwd ${f.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/bin`), 'tor runs in its own folder (relative PT paths)');
+  assert.ok(log.split(/\r?\n/).includes(`cwd ${path.join(f.dir, 'bin')}`), 'tor runs in its own folder (relative PT paths)');
   const torrc = fs.readFileSync(path.join(f.dir, 'tor-data', 'torrc'), 'utf8');
   assert.match(torrc, new RegExp(`SocksPort 127\\.0\\.0\\.1:${f.socks} IsolateDestAddr`)); assert.match(torrc, /^CookieAuthentication 1$/m);
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(path.join(f.dir, 'tor-data', 'torrc')).mode & 0o077, 0, 'torrc is private');
@@ -168,13 +169,14 @@ test('lifecycle (fake tor): torrc + cookie auth + TAKEOWNERSHIP, bootstrap progr
   fs.rmSync(f.dir, { recursive: true, force: true });
 });
 
-test('lifecycle (fake tor): crash → error status; killNow kills; missing tor → clear error; New identity before connect refuses', async () => {
+test('lifecycle (fake tor): crash → error status; killNow kills; missing tor → clear error; New identity before connect refuses', async (t) => {
   const f = await startFake({ FAKE_TOR_CRASH: '1' });
+  const g = await startFake({ FAKE_TOR_STEP_MS: '100000' });
+  t.after(() => { f.mgr.killNow(); g.mgr.killNow(); });
   f.mgr.start();
   const st = await waitFor(() => (f.mgr.status().state === 'error' ? f.mgr.status() : null));
   assert.match(st.summary, /exited unexpectedly/);
   await assert.rejects(f.mgr.newIdentity(), /not connected/);
-  const g = await startFake({ FAKE_TOR_STEP_MS: '100000' });
   g.mgr.start(); await waitFor(() => g.mgr.running);
   g.mgr.killNow(); await waitFor(() => !g.mgr.running);
   const none = M.createTorManager({ tor: null, dataDir: path.join(f.dir, 'x'), socksPort: 1, controlPort: 2 });
