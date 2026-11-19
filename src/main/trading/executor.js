@@ -6,6 +6,15 @@
  */
 const market = require('../../shared/trading/market');
 const { form } = require('./kite');
+const { plainError } = require('../../shared/trading/orderPrep');
+const MAX_MODS = 25; // Kite: max 25 modifications per order
+/** Did a failed request reach Kite? notSent = provably not (connection never opened); ambiguous = maybe (timeout / reset). */
+function netFate(e) {
+  if (e && e.status) return { status: e.status };
+  const c = String((e && (e.code || e.message)) || '');
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|Not logged in/i.test(c)) return { notSent: true };
+  return { ambiguous: true };
+}
 const OPEN = new Set(['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED', 'OPEN PENDING', 'VALIDATION PENDING', 'PUT ORDER REQ RECEIVED', 'MODIFY PENDING', 'MODIFIED']);
 
 class Executor {
@@ -40,7 +49,7 @@ class Executor {
       return { ok: true, order_id: orderId, latency, live };
     } catch (e) {
       this.audit({ kind: 'order', action: 'error', live, variety, source, order: redact(order), error: e.message });
-      return { ok: false, code: 'broker', reason: e.message, tokenExpired: !!e.tokenExpired };
+      return { ok: false, code: 'broker', reason: e.message, plain: plainError(e.message), tokenExpired: !!e.tokenExpired, ...netFate(e) };
     }
   }
   /** Modify an open order (trailing SL, SL→MARKET guard). Rate-limited with orders (≤maxOps/s). Not blocked by kill/discipline: it only protects. */
@@ -48,7 +57,8 @@ class Executor {
     const id = String(orderId); const t = this.tracked.get(id); const clean = {};
     for (const k of ['trigger_price', 'price', 'quantity', 'order_type', 'market_protection']) if (patch && patch[k] != null) clean[k] = patch[k];
     if (!Object.keys(clean).length) return { ok: false, reason: 'Nothing to modify.' };
-    if (!this.guard.rateOk()) return { ok: false, code: 'rate', reason: 'Rate limit – modify retried on the next tick.' };
+    if (t && (t.mods || 0) >= MAX_MODS) return { ok: false, code: 'mods', reason: `Kite allows ${MAX_MODS} modifications per order – cancel and place a new order.` };
+    if (!this.guard.rateOk({ exit: source === 'exit' || source === 'manual' })) return { ok: false, code: 'rate', reason: 'Rate limit – modify retried on the next tick.' };
     this.guard.recordOp();
     if (/^PAPER/.test(id)) {
       const r = this.paper.modify(id, clean); this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: r.ok });
@@ -62,7 +72,7 @@ class Executor {
       await k.modifyOrder(variety || (t && t.variety) || 'regular', id, body);
       if (t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }
       this.audit({ kind: 'order', action: 'modify', live: true, source, order_id: id, patch: clean, ok: true }); return { ok: true };
-    } catch (e) { this.audit({ kind: 'order', action: 'modify', live: true, source, order_id: id, patch: clean, ok: false, error: e.message }); return { ok: false, reason: e.message }; }
+    } catch (e) { this.audit({ kind: 'order', action: 'modify', live: true, source, order_id: id, patch: clean, ok: false, error: e.message }); return { ok: false, reason: e.message, plain: plainError(e.message) }; }
   }
   openTracked() { return [...this.tracked.entries()].filter(([, t]) => OPEN.has(t.status)).map(([id, t]) => ({ id, ...t })); }
   blocked(order, source, g) { this.audit({ kind: 'order', action: 'blocked', live: this.isLive(), source, order: redact(order), code: g.code, reason: g.reason }); return { ok: false, code: g.code, reason: g.reason }; }
@@ -143,4 +153,4 @@ class Executor {
 }
 /** Never put secrets into the audit (orders have none, but be defensive). */
 function redact(o) { const c = { ...o }; for (const k of Object.keys(c)) if (/secret|token|password/i.test(k)) c[k] = '[redacted]'; return c; }
-module.exports = { Executor, OPEN, redact };
+module.exports = { Executor, OPEN, redact, netFate, MAX_MODS };

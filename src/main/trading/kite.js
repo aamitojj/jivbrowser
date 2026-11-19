@@ -44,19 +44,48 @@ function makeTransport(agent) {
   });
 }
 
+/**
+ * Local QA only: point the client at a loopback mock Kite (scripts/mock-kite.js). Honoured only for
+ * 127.0.0.1 / localhost / ::1 over https with an explicit CA file for that mock – TLS verification stays ON,
+ * real hosts are never affected, and packaged builds ignore it (the caller passes allow=false).
+ */
+function mockConfig(env = process.env, { allow = true } = {}) {
+  const root = env.JIV_KITE_MOCK_ROOT; if (!allow || !root) return null;
+  let u; try { u = new URL(root); } catch { return null; }
+  if (u.protocol !== 'https:' || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) return null;
+  const ws = env.JIV_KITE_MOCK_WS ? (() => { try { const w = new URL(env.JIV_KITE_MOCK_WS); return ['127.0.0.1', 'localhost', '[::1]'].includes(w.hostname) && /^wss?:$/.test(w.protocol) ? w.toString().replace(/\/$/, '') : null; } catch { return null; } })() : null;
+  const login = env.JIV_KITE_MOCK_LOGIN ? (() => { try { const l = new URL(env.JIV_KITE_MOCK_LOGIN); return ['127.0.0.1', 'localhost', '[::1]'].includes(l.hostname) ? l.toString() : null; } catch { return null; } })() : null;
+  let ca = null; if (env.JIV_KITE_MOCK_CA) { try { ca = require('fs').readFileSync(env.JIV_KITE_MOCK_CA, 'utf8'); } catch { return null; } }
+  if (!ca) return null;
+  return { root: u.origin, ws, login, ca };
+}
+
 class Kite {
-  constructor({ apiKey, accessToken = null, transport, root = ROOT, now = () => Date.now() } = {}) {
+  constructor({ apiKey, accessToken = null, transport, root = ROOT, ca, now = () => Date.now() } = {}) {
     this.apiKey = apiKey; this.accessToken = accessToken; this.root = root; this.now = now;
-    this.agent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15000, maxSockets: 6, maxFreeSockets: 4, scheduling: 'lifo' });
+    this.agent = new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 10, maxFreeSockets: 10, scheduling: 'lifo', ...(ca ? { ca } : {}) });
+    // count new TLS connections (each one costs extra round trips) – shown as "socket warm" and used by the benchmark
+    this.netStats = { connects: 0, lastConnectAt: 0 };
+    const cc = this.agent.createConnection.bind(this.agent);
+    this.agent.createConnection = (...a) => { this.netStats.connects++; this.netStats.lastConnectAt = this.now(); const sock = cc(...a); try { sock.setNoDelay(true); } catch { /* ignore */ } return sock; };
     this.transport = transport || makeTransport(this.agent);
     this.lastCall = {}; // per-bucket throttle
     this.onTokenError = null;
   }
   headers(extra = {}) { const h = { 'X-Kite-Version': '3', 'User-Agent': 'JivBrowser', ...extra }; if (this.accessToken) h.Authorization = `token ${this.apiKey}:${this.accessToken}`; return h; }
+  /**
+   * Per-bucket rate limit as a sliding window of floor(1000/minGapMs) requests per rolling second (Kite: 10/s for
+   * "other" endpoints, 1/s quote, 3/s historical). v0.10.0 spaced every request ≥ minGapMs apart, which made two
+   * reads fired together (orders + positions) wait 100 ms for no reason; bursts within the limit now go at once.
+   */
   async throttle(bucket, minGapMs) {
-    if (!minGapMs) return; const last = this.lastCall[bucket] || 0; const wait = last + minGapMs - this.now();
-    this.lastCall[bucket] = Math.max(this.now(), last + minGapMs);
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (!minGapMs) return; const per = Math.max(1, Math.floor(1000 / minGapMs));
+    const log = this.lastCall[bucket] || (this.lastCall[bucket] = []);
+    for (;;) {
+      const t = this.now(); while (log.length && t - log[0] >= 1000) log.shift();
+      if (log.length < per) { log.push(t); return; }
+      await new Promise((r) => setTimeout(r, Math.max(1, log[0] + 1000 - t)));
+    }
   }
   async call(method, path, { params, body: prebuilt, query, bucket, gap, raw, json } = {}) {
     if (bucket) await this.throttle(bucket, gap);
@@ -75,6 +104,11 @@ class Kite {
   }
   /** Open TLS socket(s) ahead of time so the first order does not pay the handshake. */
   async warm() { const t = this.now(); try { await this.transport('HEAD', this.root + '/', { headers: { 'User-Agent': 'JivBrowser' }, timeoutMs: 5000 }); } catch { /* ignore */ } return this.now() - t; }
+  /** Open n sockets in parallel (exit-all fires several orders at once; each should find a warm socket). */
+  async warmMany(n = 2) { const t = this.now(); await Promise.all(Array.from({ length: Math.max(1, Math.min(8, n)) }, () => this.warm())); return this.now() - t; }
+  /** Free (idle, already-connected) sockets right now. */
+  warmSockets() { let n = 0; for (const l of Object.values(this.agent.freeSockets || {})) n += l.length; return n; }
+  destroy() { try { this.agent.destroy(); } catch { /* ignore */ } }
 
   async exchangeToken(requestToken, apiSecret) {
     const params = { api_key: this.apiKey, request_token: requestToken, checksum: checksum(this.apiKey, requestToken, apiSecret) };
@@ -127,4 +161,4 @@ function gttOco({ exchange, tradingsymbol, ltp, qty, product, side, target, stop
   return { type: 'two-leg', condition: { exchange, tradingsymbol, trigger_values: [lower, upper], last_price: ltp },
     orders: [lower, upper].map((p) => ({ exchange, tradingsymbol, transaction_type: exitSide, quantity: qty, order_type: 'LIMIT', product, price: lim(p) })) };
 }
-module.exports = { Kite, KiteError, loginUrl, checksum, parseRedirect, parseInstruments, gttOco, form, ROOT };
+module.exports = { Kite, KiteError, loginUrl, checksum, parseRedirect, parseInstruments, gttOco, form, ROOT, mockConfig };

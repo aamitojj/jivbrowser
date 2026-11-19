@@ -6,13 +6,14 @@
  */
 const market = require('./market');
 const HARD = { maxOps: 8, maxPerMin: 300, maxPerDay: 4000 }; // never exceed regardless of settings
-const DEFAULTS = { maxOrderValue: 25000, maxQty: 100, maxOrdersPerDay: 20, maxDailyLoss: 2000, allowedSymbols: [], marketHoursOnly: true, dupWindowMs: 3000, maxOps: 3, maxPerMin: 60 };
+const DEFAULTS = { maxOrderValue: 25000, maxQty: 100, maxOrdersPerDay: 20, maxDailyLoss: 2000, allowedSymbols: [], marketHoursOnly: true, dupWindowMs: 3000, maxOps: 3, maxPerMin: 60, exitMaxOps: 8 };
 
 class RiskGuard {
   constructor(limits = {}, { now = () => Date.now() } = {}) { this.now = now; this.setLimits(limits); this.killed = false; this.halted = null; this.day = null; this.count = 0; this.recent = []; this.sigs = new Map(); }
   setLimits(l) {
     const x = { ...DEFAULTS, ...(this.limits || {}), ...(l || {}) };
     x.maxOps = Math.max(1, Math.min(HARD.maxOps, Number(x.maxOps) || 1));
+    x.exitMaxOps = Math.max(1, Math.min(HARD.maxOps, Number(x.exitMaxOps) || 1));
     x.maxPerMin = Math.max(1, Math.min(HARD.maxPerMin, Number(x.maxPerMin) || 1));
     x.maxOrdersPerDay = Math.max(0, Math.min(HARD.maxPerDay, Number(x.maxOrdersPerDay) || 0));
     x.allowedSymbols = (Array.isArray(x.allowedSymbols) ? x.allowedSymbols : String(x.allowedSymbols || '').split(/[\s,]+/)).map((s) => String(s).trim().toUpperCase()).filter(Boolean);
@@ -24,7 +25,7 @@ class RiskGuard {
   /** Call with the current day P&L (realised + MTM). Halts when the loss limit is breached. */
   updatePnl(pnl) { this.rollDay(); if (this.limits.maxDailyLoss > 0 && pnl <= -Math.abs(this.limits.maxDailyLoss) && !this.halted) { this.halted = { kind: 'loss', reason: `Daily loss limit ₹${this.limits.maxDailyLoss} reached (P&L ₹${pnl.toFixed(2)})`, at: this.now() }; return true; } return false; }
   sig(o) { return [o.exchange, o.tradingsymbol, o.transaction_type, o.quantity, o.order_type, o.price || 0, o.trigger_price || 0].join('|'); }
-  /** Returns {ok:true} or {ok:false, reason, code}. Does not record. `exit` orders (closing a position) skip daily-count & value limits but not the kill switch rate limit. */
+  /** Returns {ok:true} or {ok:false, reason, code}. Does not record. `exit` orders (closing a position) skip daily-count & value limits but not the kill switch or rate limits; they are paced at exitMaxOps (≤ HARD 8/s) instead of maxOps. */
   check(o, { ltp, exit = false, allowAfterHours = false } = {}) {
     this.rollDay(); const L = this.limits; const t = this.now();
     if (this.killed) return { ok: false, code: 'killed', reason: 'Kill switch is ON. Resume trading first.' };
@@ -42,12 +43,13 @@ class RiskGuard {
     const s = this.sig(o); const last = this.sigs.get(s);
     if (last && t - last < L.dupWindowMs) return { ok: false, code: 'duplicate', reason: `Duplicate order blocked (same order ${Math.round((t - last) / 100) / 10}s ago).` };
     this.recent = this.recent.filter((x) => t - x < 60000);
-    if (this.recent.filter((x) => t - x < 1000).length >= L.maxOps) return { ok: false, code: 'rate', reason: `Rate limit: max ${L.maxOps} orders/second.` };
+    const lastSec = this.recent.filter((x) => t - x < 1000).length; const cap = exit ? L.exitMaxOps : L.maxOps;
+    if (lastSec >= HARD.maxOps || lastSec >= cap) return { ok: false, code: 'rate', reason: `Rate limit: max ${Math.min(cap, HARD.maxOps)} ${exit ? 'exit ' : ''}orders/second.` };
     if (this.recent.length >= L.maxPerMin) return { ok: false, code: 'rate', reason: `Rate limit: max ${L.maxPerMin} orders/minute.` };
     return { ok: true };
   }
-  /** Shared ops/second budget for modifies & cancels (same ≤maxOps/s as orders). */
-  rateOk() { const t = this.now(); this.recent = this.recent.filter((x) => t - x < 60000); return this.recent.filter((x) => t - x < 1000).length < this.limits.maxOps; }
+  /** Shared ops/second budget for modifies & cancels (same ≤maxOps/s as orders; protective ops use exitMaxOps; never above HARD.maxOps). */
+  rateOk({ exit = false } = {}) { const t = this.now(); this.recent = this.recent.filter((x) => t - x < 60000); const n = this.recent.filter((x) => t - x < 1000).length; return n < HARD.maxOps && n < (exit ? this.limits.exitMaxOps : this.limits.maxOps) && this.recent.length < this.limits.maxPerMin; }
   recordOp() { this.recent.push(this.now()); }
   record(o) { const t = this.now(); this.rollDay(); this.count++; this.recent.push(t); this.sigs.set(this.sig(o), t); if (this.sigs.size > 500) this.sigs.delete(this.sigs.keys().next().value); }
   status() { this.rollDay(); return { killed: this.killed, halted: this.halted, ordersToday: this.count, limits: this.limits }; }

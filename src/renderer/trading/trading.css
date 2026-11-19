@@ -158,3 +158,18 @@ button.big { padding:8px 16px; font-size:14px; }
 .kc-banner-t { display:flex; flex-direction:column; gap:3px; flex:1; } .kc-banner-t b { font-size:15px; color:var(--strong); }
 
 #aiBtn { cursor:pointer; font-weight:600; } #aiBtn.ok { color:var(--up); } #aiBtn.warn { border-color:var(--accent, #1a73e8); color:var(--accent, #1a73e8); }
+/* v0.11 fast trading */
+.blotter { position:fixed; left:16px; bottom:40px; width:340px; display:flex; flex-direction:column; gap:6px; z-index:99; }
+.blotter .brow { position:relative; background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--up); border-radius:6px; padding:6px 26px 6px 10px; box-shadow:var(--shadow); font-size:12px; }
+.blotter .brow.sell { border-left-color:var(--dn); }
+.blotter .l1 { display:flex; gap:4px; align-items:baseline; } .blotter .l1 .st { margin-left:auto; }
+.blotter .st { padding:1px 6px; border-radius:10px; font-size:11px; white-space:nowrap; background:var(--line); }
+.blotter .st.pend { animation:blot 0.8s ease-in-out infinite alternate; } .blotter .st.sent { background:#e3f0ff; color:#1d5fb4; } .blotter .st.ok { background:#e2f6ea; color:#127a3c; } .blotter .st.bad { background:#fde4e4; color:#b42318; } .blotter .st.cx { background:var(--line); }
+.blotter .msg { color:var(--mut); font-size:11px; } .blotter .msg:empty { display:none; }
+.blotter .x { position:absolute; top:3px; right:4px; border:0; background:none; cursor:pointer; color:var(--mut); padding:0 4px; }
+@keyframes blot { from { opacity:.45 } to { opacity:1 } }
+.ow .qp { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin:2px 0 8px; } .ow .qp button { padding:2px 8px; font-size:12px; } .ow .qp .mut { margin-left:6px; font-size:11px; }
+.ow .ft .queue { margin-right:auto; }
+td.acts { white-space:nowrap; } td.acts button { margin-right:4px; }
+tr.closedpos td { opacity:.7; }
+body.mockkite #modePill::after { content:' · MOCK KITE'; }

@@ -26,7 +26,6 @@ const { ddmmyyyy } = require('./nse');
 
 const PRO_DEFAULTS = { exitNoConfirm: false, squareOffOnLock: true, slGuard: { on: true, afterSec: 3 }, radar: { cats: radar.CATEGORIES.slice(), notify: true, ai: false }, telegram: { on: false, chatId: '', events: { lock: true, radar: true, gtt: true, sl: true, oi: false } }, oiAlerts: { on: true, pct: 15, minAbs: 50000 }, hotkeys: true, autoLayout: true, lowRam: false };
 const HOTKEYS = [['CommandOrControl+Alt+T', 'main'], ['CommandOrControl+Alt+C', 'chart'], ['CommandOrControl+Alt+O', 'options'], ['CommandOrControl+Alt+P', 'positions'], ['CommandOrControl+Alt+D', 'depth'], ['CommandOrControl+Alt+X', 'exitAll'], ['CommandOrControl+Alt+K', 'kill']];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const seed = (s) => { let x = 0; for (const c of String(s)) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x; };
 
 function createPro(ctx) {
@@ -84,32 +83,18 @@ function createPro(ctx) {
   }
 
   // ================= 2. Reliable exits =================
-  async function cancelAllOpen(source) {
-    const out = [];
-    const ids = new Set(exec.openTracked().map((t) => t.id));
-    if (!live()) for (const o of paper.openOrders()) ids.add(o.order_id);
-    for (const a of exec.paperAmo) if (a.status === 'AMO REQ RECEIVED') ids.add(a.order_id);
-    if (live() && kite()) { try { for (const o of (await kite().orders()) || []) if (['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED'].includes(o.status)) ids.add(String(o.order_id)); } catch { /* ignore */ } }
-    for (const id of ids) {
-      while (!guard.rateOk()) await sleep(120); guard.recordOp();
-      try { const ok = await exec.cancel(id); out.push({ id, ok: ok !== false }); } catch (e) { out.push({ id, ok: false, error: e.message }); }
-    }
-    audit({ kind: 'exit', action: 'cancel_all', source, count: out.length }); return out;
-  }
-  /** square off every open position at MARKET (protected), paced ≤3 orders/s (guard rate limit). */
+  let ownDesk = null; // host passes its desk; standalone (tests) get their own
+  const desk = () => ctx.desk || ownDesk || (ownDesk = require('./desk').createDesk({ exec, guard, paper, kite, live, now, audit, push, marketProtection: () => S.marketProtection }));
+  /** cancel every open order (Jiv's, paper, AMO and – live – the whole Kite order book). v0.11: parallel through the desk's 8/s gate. */
+  async function cancelAllOpen(source = 'exitAll') { return (await desk().cancelAll({ source })).cancelled; }
+  /**
+   * square off every open position at MARKET (protected). v0.11: orders + positions read in parallel, cancels and exits
+   * fired in parallel through the shared ≤8/s gate (v0.10 was sequential with 340 ms sleeps at ≤3/s).
+   */
   async function exitAllNow(source = 'exitAll') {
-    const cancelled = await cancelAllOpen(source); await refreshPositions(); const exits = [];
-    for (const p of posCache) {
-      const q = Number(p.quantity); if (!q) continue;
-      const o = { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: q > 0 ? 'SELL' : 'BUY', quantity: Math.abs(q), product: p.product, order_type: 'MARKET', validity: 'DAY', tag: 'jivexitall', market_protection: S.marketProtection };
-      const v = market.varietyNow(now(), p.exchange, { orderType: 'MARKET' });
-      let r = null; for (let i = 0; i < 12; i++) { r = await exec.place(o, { variety: v.variety || 'regular', source, exit: true, ltp: p.last_price, meta: { protective: true } }); if (r.ok || r.code !== 'rate') break; await sleep(350); }
-      exits.push({ symbol: p.tradingsymbol, qty: o.quantity, side: o.transaction_type, ok: r.ok, reason: r.reason, order_id: r.order_id });
-      await sleep(SMOKE ? 50 : 340);
-    }
-    audit({ kind: 'exit', action: 'exit_all', source, exits: exits.length, failed: exits.filter((x) => !x.ok).length });
-    if (exits.some((x) => !x.ok)) notify('Exit All: some exits failed', exits.filter((x) => !x.ok).map((x) => `${x.symbol}: ${x.reason}`).join('; ').slice(0, 300), true);
-    return { cancelled, exits };
+    const r = await desk().exitAll({ source, how: 'market', marketProtection: S.marketProtection });
+    if (r.exits.some((x) => !x.ok)) notify('Exit All: some exits failed', r.exits.filter((x) => !x.ok).map((x) => `${x.symbol}: ${x.plain || x.reason}`).join('; ').slice(0, 300), true);
+    return r;
   }
   const tm = new TrailManager({ now });
   const slg = new SlGuard({ now, afterMs: S.pro.slGuard.afterSec * 1000 });
