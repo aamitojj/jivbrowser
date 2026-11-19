@@ -8,6 +8,7 @@ const https = require('https');
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
+const NSE_HOSTS = /(^|\.)(nseindia\.com|nseindia\.in|niftyindices\.com|nsearchives\.nseindia\.com)$/i;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 
 function defaultTransport(url, headers) {
@@ -38,6 +39,14 @@ class NseClient {
     if (api && this.cookie) headers.Cookie = this.cookie;
     let r = await this.transport(url, headers);
     if (api && (r.status === 401 || r.status === 403)) { this.cookie = ''; await this.prime(); headers.Cookie = this.cookie; r = await this.transport(url, headers); }
+    // NSE moved some API paths (2026: www.nseindia.com/api/* → 301 www.nseindia.in/api/*). Follow up to 3 redirects, NSE hosts only.
+    for (let hop = 0; hop < 3 && [301, 302, 303, 307, 308].includes(r.status); hop++) {
+      const loc = r.headers && (r.headers.location || r.headers.Location); if (!loc) break;
+      let next; try { next = new URL(loc, url); } catch { break; }
+      if (next.protocol !== 'https:' || !NSE_HOSTS.test(next.hostname)) break;
+      const h2 = { ...headers }; if (next.hostname !== new URL(url).hostname) delete h2.Cookie;
+      url = next.toString(); r = await this.transport(url, h2);
+    }
     if (r.status !== 200) {
       if (file) { try { const t = fs.readFileSync(file, 'utf8'); return json ? JSON.parse(t) : t; } catch { /* no stale copy */ } }
       throw new Error(`NSE returned HTTP ${r.status} for ${url.replace(/\?.*/, '')}`);

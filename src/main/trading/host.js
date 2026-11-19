@@ -7,7 +7,10 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { Kite, loginUrl, parseRedirect, parseInstruments, gttOco } = require('./kite');
+const { Kite, loginUrl, parseRedirect, parseInstruments, gttOco, mockConfig, mockAllowed } = require('./kite');
+const { describeSecretStore } = require('../../shared/secretStore');
+const { createDesk } = require('./desk');
+const prep = require('../../shared/trading/orderPrep');
 const { TickerConn } = require('./tickerConn');
 const { Executor } = require('./executor');
 const { NseClient, ddmmyyyy } = require('./nse');
@@ -94,6 +97,28 @@ function createTrading(deps) {
   const planner = new Planner({ now, marketProtection: S.marketProtection });
   planner.load((S.plans || []).map((p) => (p.state === 'armed' ? { ...p, state: 'draft' } : p))); // armed plans need re-confirmation after restart
   const exec = new Executor({ guard, paper, kite: () => kite, mode: () => S.mode, audit, now, onUpdate: (u, t) => onOrderUpdate(u, t), onLatency: (l) => push('trd:latency', l) });
+  // v0.11 fast desk: instrument meta cache, one-click exits, parallel Exit/Cancel All, market-open queue, keep-warm
+  // Local QA only: loopback mock Kite (scripts/mock-kite.js) – ignored in packaged builds, TLS stays verified.
+  // deps.isPackaged comes from main.js (app.isPackaged). v0.11 QA fix: the old check read an electron app object that main never passed,
+  // so the mock was silently off even in QA. Missing/undefined still means "packaged" (fail closed).
+  const MOCK_KITE = mockConfig(process.env, { allow: mockAllowed({ isPackaged: deps.isPackaged }) });
+  // QA switches: only with the local mock (so never in a packaged build). JIV_QA_MARKET_OPEN=1 → NSE treated as open;
+  // JIV_QA_SEED=1 → PAPER gets 3 open positions (one with a stop-loss order) and a watchlist with INFY/SBIN/TCS.
+  const QA = Object.freeze({ marketOpen: !!MOCK_KITE && process.env.JIV_QA_MARKET_OPEN === '1', seed: !!MOCK_KITE && process.env.JIV_QA_SEED === '1' });
+  market.setQaMarketOpen(QA.marketOpen);
+  if (QA.marketOpen || QA.seed) console.warn(`[jiv-trade] QA switches: market-open override ${QA.marketOpen ? 'ON' : 'off'} · paper seed ${QA.seed ? 'ON' : 'off'}`);
+  if (MOCK_KITE) console.warn(`[jiv-trade] MOCK Kite active (unpackaged QA build): REST ${MOCK_KITE.root} · WS ${MOCK_KITE.ws || '-'} · login ${MOCK_KITE.login || '-'}`);
+  const kiteOpts = () => (MOCK_KITE ? { root: MOCK_KITE.root, ca: MOCK_KITE.ca } : {});
+  if (MOCK_KITE && process.env.JIV_KITE_MOCK_APIKEY && process.env.JIV_KITE_MOCK_SECRET && !secrets().apiKey) setSecrets({ apiKey: process.env.JIV_KITE_MOCK_APIKEY, apiSecret: process.env.JIV_KITE_MOCK_SECRET });
+  const instCache = new prep.InstrumentCache();
+  const posSubs = new Set(); // instrument tokens of live positions (subscribed for live P&L)
+  S.fast = { exitHow: 'market', exitLimitPct: 0.5, ...(S.fast || {}) };
+  let oneClick = false; // one-click trading: opt-in per session, never saved – Jiv always starts with confirmations on
+  const desk = createDesk({ exec, guard, paper, kite: () => kite, live: () => S.mode === 'live', now, audit, push, marketProtection: () => S.marketProtection, meta: (ex, sym) => instCache.get(ex, sym), ltpOf: (ex, sym) => { const i = findSym(ex, sym); const t = i && lastTick.get(i.instrument_token); return t ? t.last_price : undefined; }, clockOffset: () => (timeSync && Number.isFinite(timeSync.offset) ? timeSync.offset : 0) });
+  desk.queue.onChange = (l) => { S.openQueue = desk.queue.toJSON(); save(); push('trd:queue', l); };
+  desk.queue.restore(S.openQueue || []);
+  /** one-click applies only with the setting on AND a real click/key press in the trading window in the last 5 s */
+  const fastOk = (isTrusted) => oneClick && !!isTrusted && recentInput('trading');
 
   function push(ch, payload) { if (twin && !twin.isDestroyed()) twin.webContents.send(ch, payload); if (pro) for (const w of pro.popWins()) { try { w.webContents.send(ch, payload); } catch { /* closing */ } } } // one feed in main, fanned out to every window
   function notify(title, body, urgent = false) { push('trd:alert', { title, body, urgent }); if (!SMOKE && Notification && Notification.isSupported()) { try { new Notification({ title, body, urgency: urgent ? 'critical' : 'normal' }).show(); } catch { /* ignore */ } } }
@@ -103,7 +128,7 @@ function createTrading(deps) {
   function session_() { return kc.status(secrets(), now()); }
   function makeKite() {
     const s = secrets(); if (!(s.apiKey && s.accessToken && s.expiresAt > now())) { kite = null; return null; }
-    kite = new Kite({ apiKey: s.apiKey, accessToken: s.accessToken, now });
+    kite = new Kite({ apiKey: s.apiKey, accessToken: s.accessToken, now, ...kiteOpts() });
     kite.onTokenError = () => { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); notify('Kite session expired', 'Log in to Kite again (Trading → Settings). Rules are paused.', true); engine.stopAll(); pushState(); };
     return kite;
   }
@@ -113,29 +138,60 @@ function createTrading(deps) {
     const ses = session.fromPartition('persist:kite');
     return new Promise((resolve, reject) => {
       let done = false;
-      loginWin = new BrowserWindow({ width: 520, height: 760, parent: twin || undefined, title: 'Kite login – Zerodha', icon, autoHideMenuBar: true, webPreferences: { partition: 'persist:kite', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+      loginWin = new BrowserWindow({ width: 520, height: 760, parent: twin || undefined, title: MOCK_KITE ? 'MOCK Kite login (local test server)' : 'Kite login – Zerodha', icon, autoHideMenuBar: true, webPreferences: { partition: 'persist:kite', sandbox: true, contextIsolation: true, nodeIntegration: false } });
       loginWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      if (MOCK_KITE && loginWin.on) loginWin.on('page-title-updated', (e) => e.preventDefault()); // QA: the title always says it is the LOCAL mock
       const finish = async (u) => {
         const r = parseRedirect(u); if (!r || done) return false; done = true;
         try { if (loginWin && !loginWin.isDestroyed()) loginWin.close(); } catch { /* ignore */ }
         if (r.error) { reject(new Error('Kite login was not completed (' + r.error + ').')); return true; }
         try {
-          const k = new Kite({ apiKey: s.apiKey, now }); const d = await k.exchangeToken(r.requestToken, secrets().apiSecret);
+          const k = new Kite({ apiKey: s.apiKey, now, ...kiteOpts() }); const d = await k.exchangeToken(r.requestToken, secrets().apiSecret);
           setSecrets({ accessToken: d.access_token, userId: d.user_id, userName: d.user_name || d.user_shortname, loginAt: now(), expiresAt: market.nextKiteExpiry(now()), expiredAt: null });
           audit({ kind: 'session', action: 'login', userId: d.user_id });
-          makeKite(); kite.warm().catch(() => {}); startTicker(); loadInstruments(false).catch(() => {}); pushState(); resolve(session_());
+          makeKite(); kite.warmMany(2).catch(() => {}); if (S.mode === 'live') startWarm(); startTicker(); loadInstruments(false).catch(() => {}); pushState(); resolve(session_());
         } catch (e) { reject(new Error('Token exchange failed: ' + e.message)); }
         return true;
       };
       ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (det, cb) => { if (/[?&]request_token=/.test(det.url) && !/kite\.zerodha\.com\/connect\/login/.test(det.url)) { finish(det.url); cb({ cancel: true }); } else cb({}); });
       loginWin.webContents.on('will-redirect', (e, u) => { if (/[?&]request_token=/.test(u)) { e.preventDefault(); finish(u); } });
       loginWin.on('closed', () => { loginWin = null; ses.webRequest.onBeforeRequest(null); if (!done) reject(new Error('Login window closed.')); });
-      loginWin.loadURL(loginUrl(s.apiKey));
+      loginWin.loadURL(MOCK_KITE && MOCK_KITE.login ? `${MOCK_KITE.login}?v=3&api_key=${encodeURIComponent(s.apiKey)}` : loginUrl(s.apiKey));
     });
   }
   async function logout() { try { if (kite) await kite.logout(); } catch { /* ignore */ } setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('logout'); audit({ kind: 'session', action: 'logout' }); pushState(); return session_(); }
 
   // ---------- instruments ----------
+  /** Paper positions carry the instrument token (live LTP/P&L in Positions) and keep those tokens subscribed. */
+  function paperPositions() {
+    let added = false;
+    const out = paper.positions().map((p) => { const i = findSym(p.exchange, p.tradingsymbol); if (!i) return p; const tok = Number(i.instrument_token); if (p.quantity && !posSubs.has(tok)) { posSubs.add(tok); added = true; } return { ...p, instrument_token: tok }; });
+    if (added) resubscribe(); return out;
+  }
+  let qaSeeded = false;
+  /** QA seed (see QA above): runs once per launch, after the instruments are known; positions only if PAPER has none open. */
+  function qaSeed() {
+    if (!QA.seed || qaSeeded || S.mode !== 'paper') return null;
+    const inst = ['INFY', 'SBIN', 'TCS'].map((s) => findSym('NSE', s)); if (inst.some((x) => !x)) return null; // instruments not loaded yet
+    qaSeeded = true;
+    const wl = S.watchlists[0] || (S.watchlists[0] = { name: 'Watchlist', items: [] });
+    for (const i of inst) if (!wl.items.some((x) => Number(x.instrument_token) === Number(i.instrument_token))) wl.items.push({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token });
+    // top up whatever is missing, so a QA pass that exited some positions gets them back on the next launch
+    const FALLBACK = { INFY: 1525.3, SBIN: 812.35, TCS: 3120.4 }; // mock prices if no tick yet
+    const px = (i) => { const t = lastTick.get(i.instrument_token); return (t && t.last_price) || Number(i.last_price) || FALLBACK[i.tradingsymbol]; };
+    const mk = (i, o) => { paper.setTick(`${i.exchange}:${i.tradingsymbol}`, { last_price: px(i) }); return paper.place({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, tag: 'qaseed', ...o }); };
+    const openPos = (sym) => paper.positions().some((p) => p.tradingsymbol === sym && p.quantity);
+    const want = [[inst[0], 'BUY', 10, 'CNC'], [inst[1], 'BUY', 25, 'MIS'], [inst[2], 'SELL', 5, 'MIS']];
+    const added = [];
+    for (const [i, side, q, product] of want) if (!openPos(i.tradingsymbol)) { mk(i, { transaction_type: side, quantity: q, product, order_type: 'MARKET' }); added.push(i.tradingsymbol); }
+    const sbin = paper.positions().find((p) => p.tradingsymbol === 'SBIN' && p.quantity > 0);
+    if (sbin && !paper.openOrders().some((o) => o.tradingsymbol === 'SBIN' && /^SL/.test(o.order_type))) { mk(inst[1], { transaction_type: 'SELL', quantity: sbin.quantity, product: sbin.product, order_type: 'SL-M', trigger_price: prep.roundTick(px(inst[1]) * 0.98, Number(inst[1].tick_size) || 0.05, 'down') }); added.push('SBIN SL-M'); } // protective stop on SBIN
+    const seeded = added.length > 0;
+    for (const i of inst) posSubs.add(Number(i.instrument_token));
+    save(); resubscribe(); pushState(); audit({ kind: 'qa', action: 'seed', positions: seeded });
+    console.warn(`[jiv-trade] QA seed: watchlist INFY/SBIN/TCS · ${seeded ? 'added ' + added.join(', ') : 'PAPER positions + SBIN stop already present'}`);
+    return { seeded, added };
+  }
   async function loadInstruments(force) {
     const day = market.ist(now()).date; const file = path.join(userData, 'trading-instruments.json'); let cached = null;
     try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { cached = null; }
@@ -146,6 +202,8 @@ function createTrading(deps) {
       if (out.length) { instruments = out; fs.writeFileSync(file, JSON.stringify({ day, list: out })); }
     } else if (cached) instruments = cached.list;
     for (const i of instruments) tokenMap.set(i.instrument_token, i);
+    instCache.load(instruments);
+    try { qaSeed(); } catch (e) { audit({ kind: 'qa', action: 'seed', error: e.message }); }
     return { count: instruments.length, day: cached && !force ? cached.day : day };
   }
   function search(q, { exchange, limit = 30 } = {}) {
@@ -158,10 +216,10 @@ function createTrading(deps) {
   const findSym = (exchange, ts) => sim.DEMO.find((d) => d.tradingsymbol === ts) || instruments.find((i) => i.exchange === (exchange || 'NSE') && i.tradingsymbol === ts) || null;
 
   // ---------- ticker ----------
-  const wanted = () => { const set = new Set(); for (const w of S.watchlists) for (const it of w.items) set.add(Number(it.instrument_token)); for (const r of engine.list()) set.add(Number(r.instrument_token)); for (const p of planner.list()) if (p.instrument_token) set.add(Number(p.instrument_token)); for (const a of S.alerts) set.add(Number(a.instrument_token)); return [...set].filter(Boolean); };
+  const wanted = () => { const set = new Set(posSubs); for (const w of S.watchlists) for (const it of w.items) set.add(Number(it.instrument_token)); for (const r of engine.list()) set.add(Number(r.instrument_token)); for (const p of planner.list()) if (p.instrument_token) set.add(Number(p.instrument_token)); for (const a of S.alerts) set.add(Number(a.instrument_token)); return [...set].filter(Boolean); };
   function startTicker() {
     if (!kite || ticker) return; const s = secrets();
-    ticker = new TickerConn({ apiKey: s.apiKey, accessToken: s.accessToken, onTicks: (ts) => onTicks(ts), onText: (m) => { if (m.type === 'order') exec.onKiteOrder(m.data); else if (m.type === 'error') push('trd:notice', { level: 'warn', text: 'Kite: ' + m.data }); }, onStatus: (st) => { tickerStatus = st; push('trd:ticker', st); if (st.state === 'auth-failed') { notify('Kite WebSocket refused the session', 'WebSocket needs the paid Kite Connect plan and a valid login.', true); } } });
+    ticker = new TickerConn({ apiKey: s.apiKey, accessToken: s.accessToken, ...(MOCK_KITE && MOCK_KITE.ws ? { url: MOCK_KITE.ws } : {}), onTicks: (ts) => onTicks(ts), onText: (m) => { if (m.type === 'order') exec.onKiteOrder(m.data); else if (m.type === 'error') push('trd:notice', { level: 'warn', text: 'Kite: ' + m.data }); }, onStatus: (st) => { tickerStatus = st; push('trd:ticker', st); if (st.state === 'auth-failed') { notify('Kite WebSocket refused the session', 'WebSocket needs the paid Kite Connect plan and a valid login.', true); } } });
     ticker.subscribe(wanted(), 'full'); ticker.connect();
   }
   function stopTicker() { if (ticker) ticker.close(); ticker = null; tickerStatus = { state: 'off' }; push('trd:ticker', tickerStatus); }
@@ -207,7 +265,7 @@ function createTrading(deps) {
     push('trd:rule', engine.get(r.id));
   }
   async function onOrderUpdate(u, t) {
-    push('trd:order', u);
+    push('trd:order', u.status === 'REJECTED' && u.status_message ? { ...u, plain: prep.plainError(u.status_message) } : u);
     if (pro && !u.gtt) { try { pro.onOrderUpdate(u); } catch { /* ignore */ } }
     if (goal && !u.gtt) { try { goal.onOrderUpdate(u); } catch { /* ignore */ } }
     if (u.gtt) { for (const p of planner.list()) if (p.gttId === u.gtt) planner.onGttStatus(p.id, u.status); return; }
@@ -270,9 +328,10 @@ function createTrading(deps) {
     S.mode = 'live'; for (const r of engine.list()) { r.liveConfirmed = false; if (r.enabled) engine.setEnabled(r.id, false); }
     audit({ kind: 'mode', mode: 'live' }); startWarm(); save(); pushState(); return true;
   }
-  function setPaper(why = 'user') { S.mode = 'paper'; for (const r of engine.list()) r.liveConfirmed = false; audit({ kind: 'mode', mode: 'paper', why }); save(); pushState(); return true; }
+  function setPaper(why = 'user') { desk.stopWarm(); S.mode = 'paper'; for (const r of engine.list()) r.liveConfirmed = false; audit({ kind: 'mode', mode: 'paper', why }); save(); pushState(); return true; }
   async function confirmLive(title, detail, parent) { if (S.mode !== 'live' || SMOKE) return true; const win = parent && !parent.isDestroyed() ? parent : twin && !twin.isDestroyed() ? twin : null; const opts = { type: 'warning', buttons: ['Cancel', 'Send LIVE'], defaultId: 0, cancelId: 0, title, message: title, detail }; const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts); return r.response === 1; }
-  function startWarm() { if (warmTimer) return; warmTimer = setInterval(() => { if (kite && S.mode === 'live') kite.warm().then((ms) => push('trd:warm', { ms, at: now() })).catch(() => {}); }, 20000); if (warmTimer.unref) warmTimer.unref(); if (kite) kite.warm().catch(() => {}); }
+  /** v0.11: keep ≥2 TLS sockets to Kite warm (ping every 8 s) while LIVE – v0.10 pinged every 20 s, longer than many servers keep idle sockets. */
+  function startWarm() { desk.keepWarm(8000); }
   function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); } catch { /* ignore */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state))) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
 
   // ---------- data helpers ----------
@@ -625,8 +684,20 @@ function createTrading(deps) {
   function nextSessionDate() { const x0 = market.ist(now()); const started = x0.dow !== 0 && x0.dow !== 6 && !market.isHoliday(x0.date) && x0.min >= 9 * 60 + 15; /* before 09:15 the next session is today; once it has started, it is the next trading day */ let t = now() + (started ? 86400e3 : 0); for (let i = 0; i < 10; i++, t += 86400e3) { const x = market.ist(t); if (x.dow !== 0 && x.dow !== 6 && !market.isHoliday(x.date)) return x.date; } return null; }
   function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (tomorrowCache && tomorrowCache.session === x.date) return; buildTomorrow({}).catch(() => {}); }
 
+  function fastStatus() {
+    const k = kite; return { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, exitMaxOps: guard.limits.exitMaxOps, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps, marketProtection: S.marketProtection, mock: !!MOCK_KITE, mode: S.mode, loggedIn: !!k, desk: desk.status(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null,
+      compliance: ['From 1 Apr 2026 Zerodha accepts API orders only from your whitelisted static IP (Kite Connect developer dashboard → Profile → IP Whitelist; one change per week).', 'Kite/SEBI: at most 10 orders per second per client (place, modify and cancel all count) and 400 per minute; Jiv never exceeds 8/s and 300/min.', 'Market and SL-M orders must carry market protection; Jiv always sends it (automatic unless you set a %). Protection 0 is not allowed.', 'Max 25 modifications per order; then cancel and place a new one.'] };
+  }
+  // Paper order book. A released paper AMO (status SENT) and the paper order it became are one order: the paper order
+  // row carries variety 'amo' + amo_id and the SENT row is dropped (v0.11 QA polish: no duplicate rows).
+  function paperOrderList() {
+    const sent = new Map(); const held = [];
+    for (const a of exec.paperAmo) { if (a.status === 'SENT' && a.paperId) sent.set(a.paperId, a); else held.push(a); }
+    const rows = paper.orders().map((o) => { const a = sent.get(o.order_id); return a ? { ...o, variety: 'amo', amo_id: a.order_id } : o; });
+    return rows.concat(held.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })));
+  }
   function state() {
-    return { demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { qa: QA.marketOpen || QA.seed ? { ...QA } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -634,12 +705,16 @@ function createTrading(deps) {
 
   function getText(u) { return new Promise((resolve, reject) => { const req = require('https').get(u, { timeout: 6000, headers: { 'User-Agent': 'JivBrowser' } }, (res) => { let d = ''; res.on('data', (c) => { d += c; if (d.length > 2000) req.destroy(); }); res.on('end', () => (res.statusCode === 200 ? resolve(d) : reject(new Error('HTTP ' + res.statusCode)))); }); req.on('timeout', () => req.destroy(new Error('timed out'))); req.on('error', reject); }); }
 
+  function secretStoreInfo() {
+    let backend = ''; try { const ss = store && store.safe; if (process.platform === 'linux' && ss && ss.getSelectedStorageBackend) backend = ss.getSelectedStorageBackend(); } catch { /* ignore */ }
+    return describeSecretStore({ platform: process.platform, mode: store ? store.encryptionMode : 'fallback', backend });
+  }
   // ---------- IPC ----------
   const H = {
     state: () => state(),
     acceptDisclaimer: () => { S.disclaimerAccepted = true; save(); return true; },
     saveKeys: ({ apiKey, apiSecret, redirectUrl } = {}) => { const v = kc.validateKeys({ apiKey, apiSecret }, secrets()); if (!v.ok) throw new Error(v.errs.join(' ')); const keyChanged = secrets().apiKey !== v.patch.apiKey; setSecrets(v.patch); if (keyChanged) { kite = null; stopTicker(); } if (redirectUrl) S.redirectUrl = String(redirectUrl).slice(0, 200); save(); audit({ kind: 'keys', action: 'save' }); pushState(); return session_(); },
-    connStatus: () => ({ ...session_(), guide: kc.GUIDE }),
+    connStatus: () => ({ ...session_(), guide: kc.GUIDE, secretStore: secretStoreInfo(), mock: !!MOCK_KITE }),
     // v0.7.2: which AI the chatbot uses (name/model only – keys never leave main) and a hook that opens the main window's Connect AI card
     aiStatus: () => {
       const p = activeProvider && activeProvider(); if (!p) return { connected: false };
@@ -654,7 +729,7 @@ function createTrading(deps) {
     login: () => login(), logout: () => logout(),
     setLive: ({ phrase }) => setLive(phrase), setPaper: () => setPaper(),
     setLimits: (l) => { S.limits = guard.setLimits(l); save(); return guard.status(); },
-    setPrefs: (o) => { if (o.marketProtection != null) { const mp = Number(o.marketProtection); S.marketProtection = mp === -1 ? -1 : Math.max(0, Math.min(100, mp)); planner.mp = S.marketProtection; } if (o.filters) S.filters = { ...S.filters, ...o.filters }; if (o.thin) S.thin = { ...S.thin, ...o.thin }; if (o.capital) S.capital = Number(o.capital) || S.capital; save(); return state(); },
+    setPrefs: (o) => { if (o.marketProtection != null) { const mp = Number(o.marketProtection); S.marketProtection = prep.normProtection(mp); /* Kite rejects 0 since Apr 2026 → automatic (-1) */ planner.mp = S.marketProtection; } if (o.filters) S.filters = { ...S.filters, ...o.filters }; if (o.thin) S.thin = { ...S.thin, ...o.thin }; if (o.capital) S.capital = Number(o.capital) || S.capital; save(); return state(); },
     kill: () => kill(), resume: () => { guard.resume(); engine.resume(); audit({ kind: 'kill', action: 'resume' }); pushState(); return guard.status(); },
     search: ({ q, exchange }) => search(q, { exchange }),
     refreshInstruments: () => loadInstruments(true),
@@ -664,10 +739,68 @@ function createTrading(deps) {
     saveRule: (r) => { const inst = findSym(r.exchange, r.tradingsymbol); const rule = engine.upsert({ ...r, id: r.id || 'rule' + now(), instrument_token: inst ? inst.instrument_token : r.instrument_token, enabled: false, liveConfirmed: false }); save(); resubscribe(); return rule; },
     removeRule: ({ id }) => { engine.remove(id); save(); return true; },
     enableRule: async ({ id, on }) => { const r = engine.get(id); if (!r) throw new Error('No such rule'); if (on) { if (guard.killed) throw new Error('Kill switch is ON. Resume first.'); if (S.mode === 'live') { if (!(await confirmLive('Arm rule LIVE?', `${r.name || r.id}: ${r.side} ${r.qty} ${r.tradingsymbol} ${r.orderType} when ${r.logic} of ${r.conditions.length} condition(s). Orders go to Zerodha automatically within your limits.`))) throw new Error('Cancelled.'); r.liveConfirmed = true; startWarm(); } } const x = engine.setEnabled(id, on); audit({ kind: 'rule', action: on ? 'arm' : 'disarm', id, live: S.mode === 'live' }); save(); return x; },
-    placeOrder: async ({ order, variety }) => { const o = { validity: 'DAY', ...order, quantity: Math.floor(Number(order.quantity)), tag: 'jivmanual' }; if (o.order_type === 'MARKET' || o.order_type === 'SL-M') o.market_protection = S.marketProtection; const v = variety || (market.varietyNow(now(), o.exchange, { orderType: o.order_type }).variety); if (!v) throw new Error('Orders cannot be placed right now (outside market & AMO windows).'); if (!(await confirmLive('Send LIVE order?', `${o.transaction_type} ${o.quantity} ${o.tradingsymbol} ${o.order_type}${o.price ? ' @ ₹' + o.price : ''} (${v.toUpperCase()})`))) throw new Error('Cancelled.'); const inst = findSym(o.exchange, o.tradingsymbol); const lt = inst && lastTick.get(inst.instrument_token); return exec.place(o, { variety: v, source: 'manual', ltp: lt && lt.last_price }); },
-    cancelOrder: ({ id }) => exec.cancel(id),
-    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paper.orders().concat(exec.paperAmo.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })))),
-    positions: async () => (S.mode === 'live' && kite ? kite.positions() : { net: paper.positions(), day: paper.positions(), dayPnl: paper.dayPnl() }),
+    placeOrder: async ({ order, variety, isTrusted }) => {
+      const v0 = prep.validate({ validity: 'DAY', ...order, quantity: Math.floor(Number(order.quantity)), tag: 'jivmanual' }, instCache.get(order.exchange, order.tradingsymbol), { marketProtection: S.marketProtection });
+      if (!v0.ok) throw new Error(v0.errors.join(' '));
+      const o = v0.order; const v = variety || (market.varietyNow(now(), o.exchange, { orderType: o.order_type }).variety); if (!v) throw new Error('Orders cannot be placed right now (outside market & AMO windows). Queue it for the open instead.');
+      if (!fastOk(isTrusted) && !(await confirmLive('Send LIVE order?', `${o.transaction_type} ${o.quantity} ${o.tradingsymbol} ${o.order_type}${o.price ? ' @ ₹' + o.price : ''} (${v.toUpperCase()})`))) throw new Error('Cancelled.');
+      const inst = findSym(o.exchange, o.tradingsymbol); const lt = inst && lastTick.get(inst.instrument_token);
+      await desk.gate.take(); const r = await exec.place(o, { variety: v, source: 'manual', ltp: lt && lt.last_price });
+      if (!r.ok && !r.plain) r.plain = prep.plainError(r.reason); return r;
+    },
+    /** v0.11: modify an open order (price / trigger / qty / type). LIVE asks to confirm unless one-click trading is on. */
+    modifyOrder: async ({ id, patch, variety, isTrusted }) => {
+      const t = exec.tracked.get(String(id)); const m = t && t.order ? instCache.get(t.order.exchange, t.order.tradingsymbol) : null; const clean = {};
+      for (const k of ['price', 'trigger_price', 'quantity']) if (patch && patch[k] != null && patch[k] !== '') { const n = Number(patch[k]); if (!(n > 0)) throw new Error(`${k.replace('_', ' ')} must be above 0.`); if (k !== 'quantity' && m && !prep.onTick(n, m.tick)) throw new Error(`Price must be in steps of ₹${m.tick} – try ₹${prep.roundTick(n, m.tick)}.`); if (k === 'quantity' && (!Number.isInteger(n) || (m && m.lot > 1 && n % m.lot))) throw new Error(m && m.lot > 1 ? `Quantity must be a multiple of the lot size ${m.lot}.` : 'Quantity must be a whole number.'); clean[k] = n; }
+      if (patch && ['MARKET', 'LIMIT', 'SL', 'SL-M'].includes(patch.order_type)) clean.order_type = patch.order_type;
+      if (!Object.keys(clean).length) throw new Error('Nothing to change.');
+      if (!fastOk(isTrusted) && !(await confirmLive('Modify LIVE order?', `Order ${id}: ${Object.entries(clean).map(([k, v]) => `${k.replace('_', ' ')} → ${v}`).join(', ')}`))) throw new Error('Cancelled.');
+      await desk.gate.take(); const r = await exec.modify(String(id), clean, { variety, source: 'manual' });
+      if (!r.ok) throw new Error(r.plain || prep.plainError(r.reason)); return r;
+    },
+    cancelOrder: async ({ id, variety }) => { const [r] = await desk.cancelMany([{ order_id: String(id), variety }], { source: 'manual' }); if (!r.ok) throw new Error(r.plain || r.error || 'Cancel failed.'); return true; },
+    /** v0.11 panic button: cancel every open order (parallel, ≤8/s). Needs a real click; LIVE confirms unless one-click / Exit-without-confirm is on. */
+    cancelAll: async ({ isTrusted }) => {
+      if (!isTrusted || !recentInput('trading')) throw new Error('Cancel All needs a real click or key press.');
+      if (S.mode === 'live' && !fastOk(isTrusted) && !(S.pro && S.pro.exitNoConfirm) && !(await confirmLive('Cancel ALL open orders (LIVE)?', 'Every open and trigger-pending order (including stop-losses) will be cancelled.'))) throw new Error('Cancelled.');
+      const r = await desk.cancelAll({ source: 'cancelAll' }); pushState(); return r;
+    },
+    /** v0.11 one-click Exit for one or more positions: cancels their open orders (SLs) first, then exits in parallel. */
+    exitPositions: async ({ list, how, limitPct, isTrusted }) => {
+      if (!isTrusted || !recentInput('trading')) throw new Error('Exit needs a real click or key press.');
+      const want = (Array.isArray(list) ? list : []).slice(0, 50).map((x) => ({ exchange: String(x.exchange || 'NSE'), tradingsymbol: String(x.tradingsymbol || ''), product: x.product ? String(x.product) : undefined })).filter((x) => x.tradingsymbol);
+      if (!want.length) throw new Error('Select a position to exit.');
+      const h2 = ['market', 'limit'].includes(how) ? how : S.fast.exitHow; const lp = limitPct != null ? Number(limitPct) : S.fast.exitLimitPct;
+      if (S.mode === 'live' && !fastOk(isTrusted) && !(await confirmLive(`Exit ${want.length === 1 ? want[0].tradingsymbol : want.length + ' positions'} (LIVE)?`, `Cancel their open orders (stop-losses) and square off ${h2 === 'limit' ? `with a LIMIT ${lp}% through the last price` : 'at MARKET with market protection'}.`))) throw new Error('Cancelled.');
+      const r = await desk.exitMany(want, { how: h2, limitPct: lp, source: 'exit' }); pushState(); return r;
+    },
+    /** v0.11 market-open queue: fire at 09:15:00.000 IST (NTP-corrected). LIVE always confirms when queueing. */
+    queueAdd: async ({ order, at, isTrusted }) => {
+      if (!isTrusted || !recentInput('trading')) throw new Error('Queueing needs a real click.');
+      const v0 = prep.validate({ validity: 'DAY', ...order, quantity: Math.floor(Number(order.quantity)) }, instCache.get(order.exchange, order.tradingsymbol), { marketProtection: S.marketProtection });
+      if (!v0.ok) throw new Error(v0.errors.join(' '));
+      const o = v0.order; const when = Number(at) || undefined;
+      if (S.mode === 'live' && !(await confirmLive('Queue LIVE order for the open?', `${o.transaction_type} ${o.quantity} ${o.tradingsymbol} ${o.order_type}${o.price ? ' @ ₹' + o.price : ''} will be sent to Zerodha at ${when ? new Date(when).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : '09:15:00'} IST if Jiv is running and still in LIVE mode.`))) throw new Error('Cancelled.');
+      const it = desk.queue.add({ order: o, at: when, mode: S.mode, label: `${o.transaction_type} ${o.quantity} ${o.tradingsymbol}` });
+      audit({ kind: 'queue', action: 'add', live: S.mode === 'live', id: it.id, at: it.at, order: o }); if (S.mode === 'live') startWarm(); return desk.queue.list();
+    },
+    queueRemove: ({ id }) => { const ok = desk.queue.remove(String(id)); audit({ kind: 'queue', action: 'remove', id, ok }); return desk.queue.list(); },
+    queueList: () => ({ list: desk.queue.list(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null, nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)) }),
+    /** v0.11 fast-trading prefs. Turning one-click ON needs a real click + a confirmation dialog; it is never saved. */
+    fastPrefs: async ({ oneClick: oc, exitHow, exitLimitPct, exitMaxOps, isTrusted } = {}) => {
+      if (oc === true && !oneClick) {
+        if (!isTrusted || !recentInput('trading')) throw new Error('Turning on one-click trading needs a real click.');
+        if (!SMOKE) { const r = await dialog.showMessageBox(twin, { type: 'warning', buttons: ['Cancel', 'Turn on one-click trading'], defaultId: 0, cancelId: 0, title: 'One-click trading', message: 'Send orders, exits and changes without a confirmation dialog?', detail: `Mode now: ${S.mode.toUpperCase()}. Orders go out the moment you click Buy/Sell/Exit or press B/S then Enter, X, Shift+X. All safety limits, the kill switch and Discipline Lock still apply. One-click turns itself off when you close Jiv.` }); if (r.response !== 1) throw new Error('Cancelled.'); }
+        oneClick = true; audit({ kind: 'fast', action: 'one_click_on', mode: S.mode });
+      } else if (oc === false && oneClick) { oneClick = false; audit({ kind: 'fast', action: 'one_click_off' }); }
+      if (exitHow != null) S.fast.exitHow = exitHow === 'limit' ? 'limit' : 'market';
+      if (exitLimitPct != null) S.fast.exitLimitPct = Math.max(0.05, Math.min(5, Number(exitLimitPct) || 0.5));
+      if (exitMaxOps != null) { S.limits = guard.setLimits({ exitMaxOps: Number(exitMaxOps) }); }
+      save(); pushState(); return fastStatus();
+    },
+    fastStatus: () => fastStatus(),
+    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paperOrderList()),
+    positions: async () => { if (!(S.mode === 'live' && kite)) { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
     holdings: async () => (kite ? kite.holdings() : []),
     margins: async () => (kite ? kite.margins() : null),
     gtts: async () => (S.mode === 'live' && kite ? kite.gtts() : exec.gttList()),
@@ -711,7 +844,7 @@ function createTrading(deps) {
   pro = createPro({
     S, save, now, SMOKE, guard, paper, exec, audit, notify, push, findSym, symOf, lastTick, tokenMap, history, nse, store, userData, preload, html, icon,
     electron: { BrowserWindow, dialog, screen: electron.screen, globalShortcut: electron.globalShortcut },
-    getKite: () => kite, getTwin: () => twin, trackInput, recentInput, confirmLive: (t, d) => confirmLive(t, d, twin), kill, pushState, secrets, setSecrets,
+    getKite: () => kite, desk, getTwin: () => twin, trackInput, recentInput, confirmLive: (t, d) => confirmLive(t, d, twin), kill, pushState, secrets, setSecrets,
     newsFor, nseSymbol, aiAsk, instruments: () => instruments, appMetrics: deps.appMetrics || (() => []),
     tickerInfo: () => ({ connected: tickerStatus.state === 'connected', instruments: wanted().length }),
     setLowRam: () => {}, disarm: (why) => { engine.stopAll(); for (const r of engine.list()) push('trd:rule', r); audit({ kind: 'halt', reason: why }); },
@@ -749,13 +882,13 @@ function createTrading(deps) {
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { desk.stopWarm(); desk.queue.stop(); for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

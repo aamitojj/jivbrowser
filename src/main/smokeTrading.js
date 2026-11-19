@@ -242,7 +242,7 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   await js("[...document.querySelectorAll('#kiteModalCard button')].find(b => b.textContent === 'Get my public IP').click()");
   step('Connect Zerodha: public IP shown with Copy (main process fetch; fixed TEST-NET IP in smoke)', await until("document.querySelector('#kiteModalCard .kc-ip').value === '203.0.113.7'", 6000));
   await js("(() => { const c = document.querySelector('#kiteModalCard'); c.querySelector('.kc-key').value = 'bad key!'; c.querySelector('.kc-save').click(); })()");
-  step('Connect Zerodha: invalid key → plain-language error, nothing saved', await until("/key/i.test((document.querySelector('#kiteModalCard .kc-res.kc-bad') || {}).textContent || '')", 6000) && (await H.connStatus({})).state === 'none');
+  step('Connect Zerodha: invalid key → plain-language error, nothing saved, typed key kept (not blanked)', await until("/key/i.test((document.querySelector('#kiteModalCard .kc-res.kc-bad') || {}).textContent || '')", 6000) && (await H.connStatus({})).state === 'none' && await until("document.querySelector('#kiteModalCard .kc-key').value === 'bad key!'", 2000));
   await js("(() => { const c = document.querySelector('#kiteModalCard'); c.querySelector('.kc-key').value = 'smokekey1234'; c.querySelector('.kc-secret').value = 'smokesecret0987654321'; c.querySelector('.kc-save').click(); })()");
   const savedOk = await until("document.querySelector('#kiteModalCard [data-state]') && document.querySelector('#kiteModalCard [data-state]').dataset.state === 'keys'", 6000);
   const c1 = await H.connStatus({}); const c1s = JSON.stringify(c1) + JSON.stringify(await H.state({}));

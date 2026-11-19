@@ -241,7 +241,7 @@ async function openSecurity() {
     el('button', { text: 'View audit log', onclick: openAudit }),
     el('h3', { text: 'Extra allowed domains for profile data' }), allow, el('button', { text: 'Save domains', onclick: async () => { const r = await aib.invoke('agent:allowDomains', allow.value.split(/\s+/)); allow.value = r.join('\n'); sys(`Allowed domains saved (${r.length}).`); } }),
     el('h3', { text: 'Profile lock' }),
-    el('p', { class: 'note', text: 'Locks your profile after inactivity: forms, the agent and analysis cannot use it until you enter your PIN. Windows Hello is not supported in this version (PIN only). Data stays encrypted with Windows DPAPI either way.' }),
+    el('p', { class: 'note', text: 'Locks your profile after inactivity: forms, the agent and analysis cannot use it until you enter your PIN. Windows Hello is not supported in this version (PIN only). Data stays encrypted with your OS key store (Windows DPAPI / macOS Keychain / Linux libsecret) either way.' }),
     el('div', { class: 'row' }, cur, pin, el('button', { text: l.hasPin ? 'Change PIN' : 'Set PIN', onclick: async () => res(await aib.invoke('lock:set', { pin: pin.value, current: cur.value })) }),
       l.hasPin ? el('button', { text: 'Remove PIN', onclick: async () => res(await aib.invoke('lock:set', { pin: '', current: cur.value })) }) : null),
     el('div', { class: 'row' }, el('label', {}, check(l.enabled, async (v) => res(await aib.invoke('lock:set', { enabled: v }))), ' Auto-lock after '), mins, ' min ', el('button', { text: 'Save', onclick: async () => res(await aib.invoke('lock:set', { minutes: Number(mins.value) })) }), el('button', { text: '🔒 Lock now', onclick: async () => res(await aib.invoke('lock:now')) }), msg),

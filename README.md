@@ -1,4 +1,4 @@
-# Jiv Browser (v0.10.0)
+# Jiv Browser (v0.11.0)
 
 Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI chat dock that stays at the bottom of the window. It does four main jobs:
 
@@ -8,6 +8,38 @@ Jiv Browser is a light, Chrome-style Electron browser for Windows with an AI cha
 - **Updates itself in three ways.** Each one is verified, and the assistant can help.
 
 The product was renamed from "Visa AI Browser" (v0.1). Data from v0.1 is copied over on first start.
+
+## What's new in v0.11.0: faster Jiv Trade orders and exits
+Exits and cancels no longer wait in line. On a local mock Kite with 20–60 ms round trips, these are the median times:
+
+| Action | Before | Now |
+|---|---|---|
+| Exit All (5 positions with 3 stop-losses) | 3.2 s | 0.15 s |
+| Cancel All (6 orders) | 1.26 s | 0.10 s |
+| An order queued for the open | first tick after 09:15, typically 0.35–1 s | sent at 09:15:00.000, acknowledged about 36 ms later |
+| Modify | cancel + new order (0.13 s) | 37 ms |
+| Cancel | 86 ms | 36 ms |
+
+The full table is in `docs/trade-latency-v0.11.0.md`.
+
+- **Exit a position in one click.** Positions ▸ **Exit**: Jiv cancels that symbol's open stop-loss first, then squares off.
+  - Tick several rows and press **X**, or press **Shift+X** to exit everything.
+  - **Cancel all orders** is a panic button next to them.
+- **Modify** open orders in Orders: price, trigger and qty.
+- **See every order's fate at once.** A small blotter at the bottom left shows *sending… → placed in 84 ms → filled @ ₹…* (or the rejection in plain words). The Positions tab moves with live ticks.
+- **Queue for 09:15.** When the market is closed, the order window offers **⏰ Queue for 09:15**. Jiv sends the order at 09:15:00.000 by internet time. Keep Jiv running.
+- **Settings ▸ Fast trading:**
+  - **One-click trading:** off by default, this session only, and turning it on asks for confirmation.
+  - **Exit as** MARKET with protection or LIMIT x% through the price.
+  - **Exit speed:** up to 8 orders/sec.
+  - Connection and clock status.
+- **Rules you must follow with Zerodha (from 1 April 2026):**
+  - Kite Connect accepts API orders only from your whitelisted **static IP** (developer dashboard → Profile → IP Whitelist).
+  - At most **10 orders per second**; Jiv caps at 8.
+  - Market and SL-M orders need **market protection**; Jiv always sends it.
+  - At most 25 modifications per order.
+- **Safety stays the same:** PAPER is the default, LIVE needs the typed phrase every session, and every order passes your limits, the kill switch and Discipline Lock.
+- **Limits:** the speed numbers come from a local mock. Real Zerodha latency depends on your network and their servers; the round trip to Zerodha is the floor and cannot be removed.
 
 ## What's new in v0.10.0: Jiv Search (search + summary, no AI)
 Jiv Search searches the web, reads the top pages and shows a short **summary** made from the pages' own sentences. Each sentence has a numbered link (**[1]**, **[2]**…) to its source. Below that are **key points**, the **sources**, **related searches** and the normal list of results. It runs on your PC with **no AI and no key**, and it works in Normal mode.

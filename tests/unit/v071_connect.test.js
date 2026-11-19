@@ -69,7 +69,7 @@ test('host: saveKeys/connStatus/kiteTest never return the secret; bad keys throw
   const host = read('src/main/trading/host.js');
   assert.match(host, /saveKeys: \(\{ apiKey, apiSecret, redirectUrl \} = \{\}\) => \{ const v = kc\.validateKeys/);
   assert.match(host, /return session_\(\); \},/);
-  assert.match(host, /connStatus: \(\) => \(\{ \.\.\.session_\(\), guide: kc\.GUIDE \}\)/);
+  assert.match(host, /connStatus: \(\) => \(\{ \.\.\.session_\(\), guide: kc\.GUIDE, secretStore: secretStoreInfo\(\), mock: !!MOCK_KITE \}\)/);
   assert.match(host, /function session_\(\) \{ return kc\.status\(secrets\(\), now\(\)\); \}/);
   assert.match(host, /openKiteDev: [^\n]*openExternal\(kc\.DEV_URL\)/, 'only the fixed developer URL can be opened');
 });

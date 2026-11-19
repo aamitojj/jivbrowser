@@ -292,37 +292,61 @@ function copyText(t, btn) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, fallback); else fallback();
 }
 async function kiteCard() {
+  // v0.11 QA fix: inputs are built ONCE; a redraw only updates labels/buttons/status, so typed characters are never lost or
+  // moved to another field and a failed Save keeps what you typed (the error is shown below).
   const box = el('div', { class: 'card kite-card', id: 'kite-card' });
-  const draw = async (msg, kind) => {
-    let st; try { st = await aib.invoke('trading:kiteStatus'); } catch (e) { box.replaceChildren(el('div', { class: 'bad', text: 'Trading module unavailable: ' + cleanErr(e) })); return; }
-    const key = el('input', { id: 'kite-key', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: st.apiKeyHint ? `saved: ${st.apiKeyHint} (leave blank to keep)` : 'API key', style: 'width:230px' });
-    const sec = el('input', { id: 'kite-secret', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: st.hasSecret ? '•••••• saved (leave blank to keep)' : 'API secret', style: 'width:250px' });
-    const res = el('div', { id: 'kite-result', class: kind === 'bad' ? 'badbox' : kind === 'ok' ? 'okbox' : 'note' }, msg || '');
-    if (!msg) res.hidden = true;
-    const run = async (fn, busy) => { res.hidden = false; res.className = 'note'; res.textContent = busy; try { await fn(); } catch (e) { draw(cleanErr(e), 'bad'); } };
-    const ipVal = el('input', { id: 'kite-ip', readonly: true, placeholder: 'click "Get my public IP"', style: 'width:200px' });
-    const ipCopy = el('button', { text: 'Copy', disabled: true, onclick: () => copyText(ipVal.value, ipCopy) });
-    const pill = { none: ['Not set', 'muted'], keys: ['Keys saved', 'muted'], connected: ['Connected ✓', 'ok'], expired: ['Session expired', 'bad'] }[st.state] || ['?', 'muted'];
-    box.replaceChildren(
-      el('div', { class: 'row' }, el('b', { text: '🔑 Connect your Zerodha account' }), el('span', { id: 'kite-state', class: 'kite-pill ' + pill[1], 'data-state': st.state, text: pill[0] }), el('span', { class: 'grow' }),
-        el('a', { href: '#', text: 'developers.kite.trade ↗', onclick: (e) => { e.preventDefault(); closeModal(); navigate(st.devUrl); } })),
-      el('div', { id: 'kite-status', class: st.state === 'connected' ? 'ok' : st.state === 'expired' ? 'bad' : 'note', text: st.text }),
-      el('ol', { class: 'kite-guide' }, (st.guide || []).map((g) => el('li', { text: g }))),
-      el('div', { class: 'row' }, el('label', {}, 'API key ', key), el('label', {}, 'API secret ', sec)),
-      el('div', { class: 'row' }, el('label', {}, 'Redirect URL ', el('input', { id: 'kite-redirect', readonly: true, value: st.redirectUrl, style: 'width:320px' })), (() => { const b = el('button', { text: 'Copy', onclick: () => copyText(st.redirectUrl, b) }); return b; })(), el('span', { class: 'note', text: 'paste this as the Redirect URL of your Kite app' })),
-      el('div', { class: 'row' }, el('label', {}, 'Your public IP ', ipVal), el('button', { id: 'kite-ip-btn', text: 'Get my public IP', onclick: async () => { ipVal.value = 'checking…'; try { const r = await aib.invoke('trading:kitePublicIp'); ipVal.value = r.ip; ipCopy.disabled = false; } catch (e) { ipVal.value = ''; res.hidden = false; res.className = 'badbox'; res.textContent = cleanErr(e); } } }), ipCopy,
-        el('span', { class: 'note', text: 'register this as your static IP in the Kite developer console' })),
-      el('div', { class: 'row', style: 'margin-top:6px' },
-        el('button', { id: 'kite-save', class: 'primary', text: 'Save keys', onclick: () => run(async () => { await aib.invoke('trading:kiteSaveKeys', { apiKey: key.value.trim(), apiSecret: sec.value.trim() || '__keep__' }); key.value = ''; sec.value = ''; draw('Keys saved – encrypted on this PC (Windows DPAPI). Now click "Connect / Login with Kite".', 'ok'); }, 'Saving…') }),
-        el('button', { id: 'kite-login', text: 'Connect / Login with Kite', disabled: !st.hasKeys, onclick: () => run(async () => { const s2 = await aib.invoke('trading:kiteLogin'); draw(`Logged in${s2.userName ? ' as ' + s2.userName : ''}.`, 'ok'); }, 'A Kite login window is open – log in there (you can close it to cancel)…') }),
-        el('button', { id: 'kite-test', text: 'Test connection', disabled: !st.hasKeys, onclick: () => run(async () => { const r = await aib.invoke('trading:kiteTest'); if (r.ok) draw(`✓ Kite works: ${r.userName || r.userId}${r.userId ? ' (' + r.userId + ')' : ''} · available margin ₹${r.available != null ? Number(r.available).toLocaleString('en-IN') : '–'}`, 'ok'); else draw(r.error, 'bad'); }, 'Testing…') }),
-        el('button', { id: 'kite-logout', text: 'Disconnect', disabled: !st.loggedIn, title: 'Log out of Kite on this PC (keys stay saved)', onclick: () => run(async () => { await aib.invoke('trading:kiteLogout'); draw('Disconnected from Kite. Your keys are still saved.', 'ok'); }, 'Disconnecting…') }),
-        el('span', { class: 'grow' }),
-        el('button', { class: 'danger', text: 'Remove keys', disabled: !st.hasKeys, onclick: () => { if (confirm('Delete the Kite API key, secret and session from this PC?')) run(async () => { await aib.invoke('trading:kiteClearKeys'); draw('Keys removed from this PC.', 'ok'); }, 'Removing…'); } }),
-        el('button', { text: '📈 Open Jiv Trade', onclick: () => { closeModal(); ROUTES.trading(); } })),
-      res,
-      el('div', { class: 'note', text: 'Your secret and the daily access token are encrypted with Windows DPAPI, never shown again, never logged and never sent to any AI. All Kite calls run in Jiv\'s main process. Jiv Trade starts in PAPER mode; LIVE needs a typed confirmation in Jiv Trade → Settings.' }));
+  const key = el('input', { id: 'kite-key', type: 'password', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', placeholder: 'API key', style: 'width:230px' });
+  const sec = el('input', { id: 'kite-secret', type: 'password', autocomplete: 'new-password', spellcheck: 'false', autocapitalize: 'off', placeholder: 'API secret', style: 'width:250px' });
+  const show = el('button', { id: 'kite-show', type: 'button', text: 'Show', title: 'Show/hide what you typed (check it before saving)', onclick: () => mask(sec.type !== 'password') });
+  const mask = (on) => { key.type = sec.type = on ? 'password' : 'text'; show.textContent = on ? 'Show' : 'Hide'; };
+  const res = el('div', { id: 'kite-result', class: 'note' }); res.hidden = true;
+  const say = (msg, kind) => { res.hidden = !msg; res.className = kind === 'bad' ? 'badbox' : kind === 'ok' ? 'okbox' : 'note'; res.textContent = msg || ''; };
+  const ipVal = el('input', { id: 'kite-ip', readonly: true, placeholder: 'click "Get my public IP"', style: 'width:200px' });
+  const ipCopy = el('button', { text: 'Copy', disabled: true, onclick: () => copyText(ipVal.value, ipCopy) });
+  const redir = el('input', { id: 'kite-redirect', readonly: true, style: 'width:320px' });
+  const stateEl = el('span', { id: 'kite-state', class: 'kite-pill muted', text: '…' });
+  const status = el('div', { id: 'kite-status', class: 'note', text: 'Reading Kite status…' });
+  const guide = el('ol', { class: 'kite-guide' });
+  const foot = el('div', { class: 'note', id: 'kite-foot' });
+  let busy = false;
+  const run = async (fn, busyText) => { if (busy) return; busy = true; say(busyText, 'note'); try { await fn(); } catch (e) { say(cleanErr(e), 'bad'); await draw(); } finally { busy = false; } };
+  const B = {
+    save: el('button', { id: 'kite-save', class: 'primary', text: 'Save keys', onclick: () => run(async () => { await aib.invoke('trading:kiteSaveKeys', { apiKey: key.value.trim(), apiSecret: sec.value.trim() || '__keep__' }); key.value = ''; sec.value = ''; mask(true); await draw('Keys saved – encrypted on this PC. Now click "Connect / Login with Kite".', 'ok'); }, 'Saving…') }),
+    login: el('button', { id: 'kite-login', text: 'Connect / Login with Kite', onclick: () => run(async () => { const s2 = await aib.invoke('trading:kiteLogin'); await draw(`Logged in${s2.userName ? ' as ' + s2.userName : ''}.`, 'ok'); }, 'A Kite login window is open – log in there (you can close it to cancel)…') }),
+    test: el('button', { id: 'kite-test', text: 'Test connection', onclick: () => run(async () => { const r = await aib.invoke('trading:kiteTest'); if (r.ok) await draw(`✓ Kite works: ${r.userName || r.userId}${r.userId ? ' (' + r.userId + ')' : ''} · available margin ₹${r.available != null ? Number(r.available).toLocaleString('en-IN') : '–'}`, 'ok'); else await draw(r.error, 'bad'); }, 'Testing…') }),
+    logout: el('button', { id: 'kite-logout', text: 'Disconnect', title: 'Log out of Kite on this PC (keys stay saved)', onclick: () => run(async () => { await aib.invoke('trading:kiteLogout'); await draw('Disconnected from Kite. Your keys are still saved.', 'ok'); }, 'Disconnecting…') }),
+    clear: el('button', { class: 'danger', text: 'Remove keys', onclick: () => { if (confirm('Delete the Kite API key, secret and session from this PC?')) run(async () => { await aib.invoke('trading:kiteClearKeys'); key.value = ''; sec.value = ''; await draw('Keys removed from this PC.', 'ok'); }, 'Removing…'); } }),
   };
+  let devUrl = '';
+  box.append(
+    el('div', { class: 'row' }, el('b', { text: '🔑 Connect your Zerodha account' }), stateEl, el('span', { class: 'grow' }),
+      el('a', { href: '#', text: 'developers.kite.trade ↗', onclick: (e) => { e.preventDefault(); if (!devUrl) return; closeModal(); navigate(devUrl); } })),
+    status, guide,
+    el('div', { class: 'row' }, el('label', {}, 'API key ', key), el('label', {}, 'API secret ', sec), show),
+    el('div', { class: 'row' }, el('label', {}, 'Redirect URL ', redir), (() => { const b = el('button', { text: 'Copy', onclick: () => copyText(redir.value, b) }); return b; })(), el('span', { class: 'note', text: 'paste this as the Redirect URL of your Kite app' })),
+    el('div', { class: 'row' }, el('label', {}, 'Your public IP ', ipVal), el('button', { id: 'kite-ip-btn', text: 'Get my public IP', onclick: async () => { ipVal.value = 'checking…'; try { const r = await aib.invoke('trading:kitePublicIp'); ipVal.value = r.ip; ipCopy.disabled = false; } catch (e) { ipVal.value = ''; say(cleanErr(e), 'bad'); } } }), ipCopy,
+      el('span', { class: 'note', text: 'register this as your static IP in the Kite developer console' })),
+    el('div', { class: 'row', style: 'margin-top:6px' }, B.save, B.login, B.test, B.logout, el('span', { class: 'grow' }), B.clear,
+      el('button', { text: '📈 Open Jiv Trade', onclick: () => { closeModal(); ROUTES.trading(); } })),
+    res, foot);
+  let seq = 0;
+  async function draw(msg, kind) {
+    const my = ++seq; let st;
+    try { st = await aib.invoke('trading:kiteStatus'); } catch (e) { if (my === seq) { status.className = 'bad'; status.textContent = 'Trading module unavailable: ' + cleanErr(e); } return; }
+    if (my !== seq) return; // a newer redraw owns the card
+    const pill = { none: ['Not set', 'muted'], keys: ['Keys saved', 'muted'], connected: ['Connected ✓', 'ok'], expired: ['Session expired', 'bad'] }[st.state] || ['?', 'muted'];
+    stateEl.className = 'kite-pill ' + pill[1]; stateEl.dataset.state = st.state; stateEl.textContent = pill[0];
+    status.className = st.state === 'connected' ? 'ok' : st.state === 'expired' ? 'bad' : 'note'; status.textContent = st.text || '';
+    guide.replaceChildren(...(st.guide || []).map((g) => el('li', { text: g })));
+    key.placeholder = st.apiKeyHint ? `saved: ${st.apiKeyHint} (leave blank to keep)` : 'API key';
+    sec.placeholder = st.hasSecret ? '•••••• saved (leave blank to keep)' : 'API secret';
+    if (redir.value !== st.redirectUrl) redir.value = st.redirectUrl || '';
+    devUrl = st.devUrl || '';
+    B.login.disabled = !st.hasKeys; B.test.disabled = !st.hasKeys; B.logout.disabled = !st.loggedIn; B.clear.disabled = !st.hasKeys;
+    const where = (st.secretStore && st.secretStore.label) || 'the OS key store (Electron safeStorage)';
+    foot.textContent = `Your secret and the daily access token are encrypted with ${where}, never shown again, never logged and never sent to any AI. All Kite calls run in Jiv's main process. Jiv Trade starts in PAPER mode; LIVE needs a typed confirmation in Jiv Trade → Settings.${st.mock ? ' (Local MOCK Kite is active – QA build only.)' : ''}`;
+    if (msg !== undefined) say(msg, kind);
+  }
   await draw();
   return box;
 }
@@ -400,7 +424,7 @@ async function connectAiCard() {
     formBox.append(providerForm(existing || null, existing ? null : { presetId: t.presetId }, { wizard: true, onSaved: () => drawSaved() }));
     const k = formBox.querySelector('input[type=password]'); if (k && !k.disabled) k.focus();
   };
-  wrap.append(el('div', { class: 'row' }, el('b', { text: '🤖 Connect an AI' }), el('span', { class: 'note grow', text: 'Pick a provider → paste your API key → choose a model → Save & test. Keys are encrypted on this PC (Windows DPAPI) and never shown again.' })),
+  wrap.append(el('div', { class: 'row' }, el('b', { text: '🤖 Connect an AI' }), el('span', { class: 'note grow', text: 'Pick a provider → paste your API key → choose a model → Save & test. Keys are encrypted on this PC (OS key store: Windows DPAPI / macOS Keychain / Linux libsecret) and never shown again.' })),
     saved,
     el('div', { class: 'ai-tiles' }, tiles.map((t) => el('button', { class: 'ai-tile' + (t.local ? ' local' : ''), 'data-id': t.id, title: t.keyUrl ? `Key page: ${t.keyUrl}` : t.blurb, onclick: () => openTile(t) },
       el('span', { class: 'ai-ico', text: t.icon }), el('span', { class: 'ai-name', text: t.label }), el('span', { class: 'ai-blurb', text: t.blurb })))),
@@ -484,7 +508,7 @@ async function openSettings() {
     el('div', {}, el('label', {}, check(s.startupResearch.enabled, (v) => save({ startupResearch: { ...s.startupResearch, asked: true, enabled: v } })), ' Check official visa pages for changes when the app opens (read-only, at most once a day)'), ' ', el('button', { text: 'Check now', onclick: () => { closeModal(); runResearch(); } })),
     el('div', {}, el('label', {}, check(s.update.checkOnLaunch, (v) => save({ update: { checkOnLaunch: v } })), ' Check for Jiv Browser updates when the app opens'), ' ', el('button', { text: 'Updates…', onclick: openUpdates })),
     el('h3', { text: 'About' }),
-    el('p', { class: 'note', text: `Jiv Browser ${s.version} · Key/profile encryption: ${s.encryptionMode === 'os' ? 'Windows DPAPI / OS keychain (safeStorage)' : 'FALLBACK (OS encryption unavailable, key stored next to data: weaker)'} · Knowledge base: ${kbStats.countries} countries, ${kbStats.documents} document rows, ${kbStats.guides} form guides (built ${kbStats.builtAt})` }),
+    el('p', { class: 'note', text: `Jiv Browser ${s.version} · Key/profile encryption: ${s.encryptionMode === 'os' ? ((s.secretStore && s.secretStore.label) || 'OS key store') + ' (safeStorage)' : 'FALLBACK (OS encryption unavailable, key stored next to data: weaker)'} · Knowledge base: ${kbStats.countries} countries, ${kbStats.documents} document rows, ${kbStats.guides} form guides (built ${kbStats.builtAt})` }),
   ));
 }
 

@@ -146,5 +146,11 @@
     type.addEventListener('change', draw); draw(); return box;
   }
 
-  window.J = { T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  /** Instant margin estimate for the order window (main refines it): CNC needs the full value, MIS ≈ 20 % (5×). */
+  function marginEstimate(o, ltp) {
+    const q = Math.floor(Number(o && o.quantity)) || 0; const px = Number(o && o.price) || Number(o && o.trigger_price) || Number(ltp) || 0;
+    if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
+    return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
+  }
+  window.J = { marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();

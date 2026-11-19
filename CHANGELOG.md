@@ -1,4 +1,69 @@
-## 0.10.0 — unreleased (local build for QA)
+## 0.11.0 — 2026-11-19
+
+### Jiv Trade: faster order placement and exits
+**Measured on a local mock Kite** with 20–60 ms round trips (`scripts/mock-kite.js` + `scripts/trade-bench.js`; full table in `docs/trade-latency-v0.11.0.md`). Medians in ms; human time such as confirm dialogs is excluded.
+
+| Action | v0.10.0 | v0.11.0 |
+|---|---|---|
+| Place MARKET → ack | 36 | 38 (the same: the network round trip is the floor) |
+| Place → fill shown | 101 | 65 |
+| Cancel → shown | 86 | 36 |
+| Modify price → shown | 126 (cancel + new order) | 37 |
+| Exit 1 position incl. its SL | 186 + a 2nd click | 132, one click |
+| Exit ALL (5 positions, 3 SLs) → all acked | 3166 | 146 |
+| Cancel ALL (6 orders) | 1260 | 97 |
+| Queued order at 09:15:00 → ack | 348 (p90 1009) | 36 (p90 41) |
+| First order after 18 s idle | 99 (new TLS handshake) | 45 |
+
+- **Exit All and Cancel All run in parallel.** Open orders and positions are read at the same time, and cancels and exits go out together through one order-rate gate.
+  - The gate allows at most 8 orders in any rolling second and 300 per minute, below the Kite/SEBI limits of 10 per second and 400 per minute.
+  - v0.10 ran them one at a time, slept 340 ms after each exit, and capped them at 3 per second.
+  - New setting: "exit/cancel speed" (`exitMaxOps`), default 8/s with a hard cap of 8. New entries keep their own limit (default 3/s), and the two together never exceed 8/s.
+- **One-click Exit on every position row.** It cancels that symbol's open orders (stop-losses) first, so they cannot fire after the exit, then squares off.
+  - Exit type: MARKET with market protection, or a LIMIT a set % past the last price, rounded to the tick.
+  - Tick boxes plus **X** exit the selected positions; **Shift+X** exits all. There are also **Exit selected**, **Exit all** and **Cancel all orders** buttons.
+- **Modify** for open orders (price, trigger, qty). Kite's limit of 25 modifications per order is checked locally.
+- **Optimistic order blotter:** sending… → "placed in N ms" → filled / rejected / cancelled, updated straight from Kite's WebSocket postbacks. Order and positions views update in place instead of re-fetching after a fixed 400 ms. Toasts show the click-to-ack time.
+- **Live P&L:** LTP and P&L on the Positions tab move with ticks. Live positions are subscribed to the ticker. The REST refresh runs every 5 s (was 1.5 s) and right after every order event.
+- **Market-open queue:** "⏰ Queue for 09:15" in the order window when the market is closed.
+  - The order fires at 09:15:00.000 IST by the PC clock corrected against internet time (NTP), instead of waiting for the first tick.
+  - Retries (at most 3, shown in the queue) happen only when Zerodha clearly did not take the order: rate limit, market not open yet, or no connection.
+  - After a timeout Jiv first looks the order up by its unique tag, so an order is never sent twice.
+  - An order fires only in the mode it was queued in. Queueing in LIVE always asks for confirmation.
+- **Pre-validated orders:** tick size, lot size, SL price/trigger side and market protection are checked from the cached instrument list before the network hop.
+  - Market protection 0 (rejected by Kite since April 2026) becomes automatic (-1).
+  - Common Kite/RMS rejections are explained in plain language: static IP, rate limit, margin, session, tick, lot, circuit, timeout.
+- **Warm connection:**
+  - While LIVE, the keep-alive ping runs every 8 s (was 20 s) on at least 2 sockets.
+  - Kite's per-bucket throttle is now a rolling window, so reads fired together no longer wait 100 ms each.
+  - TLS connection count and warm sockets are shown in Settings ▸ Fast trading and the footer.
+- **Quick qty presets** (1/5/10/25/50/100, or 1/2/5/10 lots for F&O) and a tick/lot hint in the order window.
+- **One-click trading** (Settings ▸ Fast trading):
+  - Off by default. Turning it on needs a real click and a confirmation dialog.
+  - It applies to this session only and is never saved.
+  - When it is off, LIVE orders, modifies, exits and Cancel All keep the native confirm dialog, and paper exits show a quick confirm.
+  - PAPER is still the default, LIVE still needs the typed phrase every session, and all limits, the kill switch and Discipline Lock apply unchanged.
+- **Mock Kite for QA:**
+  - `node scripts/mock-kite.js` starts a loopback mock with REST over verified TLS (its own CA), WebSocket postbacks and ticks, a login page, a 10/s limit with 429, and a latency proxy.
+  - The app uses it only when `JIV_KITE_MOCK_ROOT` (loopback https) and `JIV_KITE_MOCK_CA` are set in an unpackaged build. TLS verification is never disabled.
+- **Tests:** `tests/unit/v011_trade_speed.test.js` (22 tests), including an end-to-end mock-Kite test.
+
+### Desktop QA fixes and polish
+- Dashboard shows the Connect banner only when Kite is really not connected. Paper AMO, OPEN LIMIT and TRIGGER PENDING orders can be modified (live modify keeps the order's variety).
+- The margin estimate updates instantly. Orders render once after Cancel all, the open-queue card updates live, and the watchlist hands focus back after adding a symbol.
+- Re-renders wait for the pointer to go idle and reuse rows, so clicks are no longer dropped. Index cues follow NSE's nseindia.in redirect and are hidden when offline.
+- Kite secret storage text is platform-accurate (Windows DPAPI / macOS Keychain / Linux keyring / weaker fallback). Typed API key/secret survive a failed save.
+- Positions header shows open vs closed counts, e.g. "Positions (2 open · 1 closed)". Closed rows sit below, dimmed, and can be hidden.
+- The mode badge has a fixed-width slot, so PAPER/LIVE no longer shifts the tabs.
+- The Dashboard's open positions and Today's P&L follow ticks and link to Positions. A released paper AMO is listed once (tagged AMO), not twice.
+
+### Release-build lockdown
+- Packaged builds refuse `--remote-debugging-port/-pipe/-address`, `--remote-allow-origins` and `--inspect*`: the app exits before any window or port opens.
+- Packaged builds also strip `JIV_KITE_MOCK_*` and `JIV_QA_*` from the environment. The trading host additionally ignores the mock and the QA switches unless `app.isPackaged === false`.
+- Electron fuses: `runAsNode`, `NODE_OPTIONS` and `--inspect` arguments are disabled in release builds.
+- `scripts/` (mock Kite, QA launcher) is not packaged. Tests: `tests/unit/v011_release_polish.test.js`.
+
+## 0.10.0 — 2026-11-15
 
 ### Added: Jiv Search (no AI)
 - **Where to find it:**
