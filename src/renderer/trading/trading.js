@@ -57,6 +57,7 @@
   function renderHeader() {
     if (!S.ST) return; const live = isLive(); const ST = S.ST;
     const mp = $('#modePill'); setT(mp, live ? 'LIVE · real money' : 'PAPER'); setC(mp, 'badge ' + (live ? 'live' : 'paper')); document.body.classList.toggle('live', live);
+    { const mk = $('#mockPill'); const on = !!(ST.fast && ST.fast.mock); if (mk && mk.hidden === on) mk.hidden = !on; } // from the first state read, not after the first order
     const m = ST.market.nse; setT($('#mkt'), 'NSE ' + m.label); setC($('#mkt'), 'pill ' + (m.session === 'open' ? 'ok' : ''));
     syncBanner(ST.session);
     const s = ST.session; $('#sess').textContent = s.loggedIn ? `Kite: ${s.userName || s.userId || 'logged in'}` : s.hasKeys ? 'Kite: login needed' : 'Not connected'; $('#sess').title = s.loggedIn ? 'Token expires ' + tm(s.expiresAt) : 'No market data until you connect Zerodha Kite (Connect). Jiv Trade has no demo or sample prices.'; $('#sess').className = 'pill ' + (s.loggedIn ? 'ok' : s.hasKeys ? 'bad' : '');
@@ -270,6 +271,9 @@
   function updHdr() { const i = S.selected; const H = V.__hdr; if (!i || !H || !H.lt.isConnected) return; const t = S.ticks.get(i.instrument_token); if (!t) return; H.lt.textContent = inr(t.last_price); H.lt.className = 'big ' + cls(t.change_pct); H.ch.textContent = pct(t.change_pct); H.ch.className = cls(t.change_pct); }
   const stat = (k, v, s, c) => h('div', { class: 'card stat' }, h('div', { class: 'k' }, k), h('div', { class: 'v ' + (c || '') }, v), s ? h('div', { class: 's mut' }, s) : null);
 
+  // Live LTP/P&L for a position from the tick stream (shared by Dashboard and Positions).
+  const posLive = (p) => { const t = p.instrument_token && S.ticks.get(Number(p.instrument_token)); if (!t || !p.quantity || t.last_price == null) return p; const un = p.quantity * (t.last_price - p.average_price) * (Number(p.multiplier) || 1); const oldUn = Number(p.unrealised ?? p.m2m ?? 0) || 0; return { ...p, last_price: t.last_price, unrealised: un, pnl: (Number(p.pnl) || 0) - oldUn + un, live: true }; };
+  J.posLive = posLive;
   V.dash = async (root) => {
     const [pos, mg, st] = await Promise.all([safe(T.invoke('positions')), safe(T.invoke('margins')), call('state')]);
     const net = (pos && pos.net) || []; const pnl = net.reduce((s, p) => s + (Number(p.pnl) || 0), 0); const open = net.filter((p) => p.quantity);
@@ -278,6 +282,7 @@
     const armedRules = st.rules.filter((r) => r.enabled).length; const livePlans = st.plans.filter((p) => !['done', 'cancelled', 'failed', 'draft'].includes(p.state)).length;
     const greet = h('div', { class: 'row', style: 'margin:0 0 14px' }, h('span', { style: 'font-size:20px;color:var(--strong)' }, 'Hi, trader 👋'), h('span', { class: 'grow' }), J.modeBadge(), h('span', { class: 'pill' }, 'NSE ' + st.market.nse.label), h('span', { class: 'advice' }, 'Ideas, not investment advice'));
     const chartEl = h('div', { class: 'chart-sm' });
+    const dRefs = []; const dRow = (p0) => { const p = posLive(p0); const r = { base: p0, ltp: h('td', { class: 'n' }, inr(p.last_price)), pnl: h('td', { class: 'n ' + cls(p.pnl) }, inr(p.pnl)) }; dRefs.push(r); return h('tr', {}, h('td', {}, p.tradingsymbol), h('td', {}, p.product), h('td', { class: 'n' }, p.quantity), h('td', { class: 'n' }, inr(p.average_price)), r.ltp, r.pnl); };
     const mvRow = (x) => h('tr', { onclick: () => { S.selected = x.i; openDetail(x.i); }, style: 'cursor:pointer' }, h('td', {}, x.i.tradingsymbol), h('td', { class: 'n' }, inr(x.t.last_price)), h('td', { class: 'n ' + cls(x.t.change_pct) }, pct(x.t.change_pct)));
     const c = cuesCache;
     root.append(J.kiteBanner(st.session) || '', greet,
@@ -289,8 +294,12 @@
         card('Top gainers (watchlist)', table(['Symbol', 'LTP', 'Chg %'], movers.slice(0, 5).filter((x) => x.t.change_pct >= 0).map(mvRow), 'Waiting for ticks…')),
         card('Top losers (watchlist)', table(['Symbol', 'LTP', 'Chg %'], movers.slice().reverse().slice(0, 5).filter((x) => x.t.change_pct < 0).map(mvRow), 'No losers right now.')),
         card(['Tomorrow', h('span', { class: 'grow' }), h('button', { class: 'link', onclick: () => go('tomorrow') }, 'Open →')], tomorrow ? h('div', {}, h('div', { class: 'row' }, h('span', { class: 'bias Bullish' }, `${tomorrow.counts.bullish} bullish`), h('span', { class: 'bias Bearish' }, `${tomorrow.counts.bearish} bearish`), h('span', { class: 'bias Neutral' }, `${tomorrow.counts.neutral} neutral`)), h('div', { class: 'mut' }, `For ${tomorrow.forDate || 'next session'} · built ${tm(tomorrow.at)} · ${tomorrow.counts.plans} ready plan(s)`)) : h('div', { class: 'mut' }, 'Auto-built after 15:45 IST on trading days, or build it now in the Tomorrow tab.'))),
-      card('Open positions', table(['Symbol', 'Product', 'Qty', 'Avg', 'LTP', 'P&L'], open.map((p) => h('tr', {}, h('td', {}, p.tradingsymbol), h('td', {}, p.product), h('td', { class: 'n' }, p.quantity), h('td', { class: 'n' }, inr(p.average_price)), h('td', { class: 'n' }, inr(p.last_price)), h('td', { class: 'n ' + cls(p.pnl) }, inr(p.pnl)))), 'No open positions. Hover a watchlist row and press B / S to trade.')));
-    if (S.selected) { const ch = await drawChart(chartEl, null, S.selected, 'day', { ema20: true }); V.dash.onTicks = () => { if (ch && S.selected) ch.update(S.ticks.get(S.selected.instrument_token)); }; } else put(chartEl, h('div', { class: 'empty' }, 'Select a watchlist symbol.'));
+      card(['Open positions', h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Exit, select and manage positions', onclick: () => go('positions') }, 'Positions →')], table(['Symbol', 'Product', 'Qty', 'Avg', 'LTP', 'P&L'], open.map(dRow), 'No open positions. Hover a watchlist row and press B / S to trade.')));
+    // v0.11 QA polish: the Dashboard's open positions + Today's P&L follow the tick stream like the Positions page
+    const pnlV = [...root.querySelectorAll('.card.stat')].find((c) => c.querySelector('.k') && c.querySelector('.k').textContent === "Today's P&L"); const pnlEl = pnlV && pnlV.querySelector('.v');
+    const dashTicks = () => { let tot = 0; for (const p of net) if (!p.quantity) tot += Number(p.pnl) || 0; for (const r of dRefs) { const n = posLive(r.base); setT(r.ltp, inr(n.last_price)); setT(r.pnl, inr(n.pnl)); setC(r.pnl, 'n ' + cls(n.pnl)); tot += Number(n.pnl) || 0; } if (pnlEl) { setT(pnlEl, '₹' + inr(tot)); setC(pnlEl, 'v ' + cls(tot)); } };
+    V.dash.onTicks = dashTicks;
+    if (S.selected) { const ch = await drawChart(chartEl, null, S.selected, 'day', { ema20: true }); V.dash.onTicks = () => { dashTicks(); if (ch && S.selected) ch.update(S.ticks.get(S.selected.instrument_token)); }; } else put(chartEl, h('div', { class: 'empty' }, 'Select a watchlist symbol.'));
     V.dash.onSelect = () => render();
   };
 
@@ -351,15 +360,22 @@
     // live LTP & P&L from the tick stream, REST refresh every 5 s and right after each order event.
     let net = ((await safe(T.invoke('positions'))) || {}).net || []; const body = h('tbody'); const total = h('span', { class: 'big' });
     const refs = new Map(); const key = J.posKey; const sel = S.posSel;
-    const withTick = (p) => { const t = p.instrument_token && S.ticks.get(Number(p.instrument_token)); if (!t || !p.quantity || t.last_price == null) return p; const un = p.quantity * (t.last_price - p.average_price) * (Number(p.multiplier) || 1); const oldUn = Number(p.unrealised ?? p.m2m ?? 0) || 0; return { ...p, last_price: t.last_price, unrealised: un, pnl: (Number(p.pnl) || 0) - oldUn + un, live: true }; };
+    const withTick = posLive;
     const selBtn = h('button', { title: 'Exit the ticked positions (X)', onclick: (e) => J.exitSelected(e.isTrusted) }, 'Exit selected (X)');
-    const sumUp = () => { let pnl = 0; for (const r of refs.values()) pnl += Number(r.cur.pnl) || 0; total.textContent = '₹' + inr(pnl); total.className = 'big ' + cls(pnl); selBtn.disabled = !sel.size; selBtn.textContent = sel.size ? `Exit selected (${sel.size}) · X` : 'Exit selected (X)'; };
+    let hiddenPnl = 0; // realised P&L of collapsed closed rows still counts in Total P&L
+    const sumUp = () => { let pnl = hiddenPnl; for (const r of refs.values()) pnl += Number(r.cur.pnl) || 0; total.textContent = '₹' + inr(pnl); total.className = 'big ' + cls(pnl); selBtn.disabled = !sel.size; selBtn.textContent = sel.size ? `Exit selected (${sel.size}) · X` : 'Exit selected (X)'; };
     const paint = (r) => { const p = r.cur; r.ltp.textContent = inr(p.last_price); r.un.textContent = inr(p.unrealised ?? p.m2m); r.un.className = 'n ' + cls(p.unrealised ?? p.m2m); r.pnl.textContent = inr(p.pnl); r.pnl.className = 'n strong ' + cls(p.pnl); r.ltp.title = p.live ? 'live tick' : 'from Kite positions'; };
     // v0.11 QA (#7): rows are kept and only their LTP/P&L cells repainted on refresh; a row is rebuilt only when its
     // quantity/avg/realised/product changed – replacing rows every 5 s (and on every order event) swallowed clicks.
     const rowCache = new Map(); // key → { tr, r, sig }
     const sigOf = (p) => [p.quantity, p.average_price, p.realised, p.product, p.instrument_token].join('|');
-    const draw = (list) => {
+    const countEl = h('span', { class: 'strong', style: 'font-size:18px' }); const closedBtn = h('span', { class: 'link pos-closed-toggle', onclick: () => { S.hideClosedPos = !S.hideClosedPos; draw(net); } });
+    const draw = (all) => {
+      // v0.11 QA polish: open positions first, closed (squared-off today) below – dimmed and collapsible
+      const openL = all.filter((p) => p.quantity); const closedL = all.filter((p) => !p.quantity);
+      countEl.textContent = `Positions (${openL.length} open${closedL.length ? ` · ${closedL.length} closed` : ''})`;
+      closedBtn.hidden = !closedL.length; closedBtn.textContent = S.hideClosedPos ? `Show ${closedL.length} closed ▸` : 'Hide closed ▾';
+      const list = S.hideClosedPos ? openL : openL.concat(closedL); hiddenPnl = S.hideClosedPos ? closedL.reduce((s, p) => s + (Number(p.pnl) || 0), 0) : 0;
       refs.clear(); for (const k of [...sel]) if (!list.some((p) => key(p) === k && p.quantity)) sel.delete(k);
       const keep = new Set();
       const trs = list.map((p0) => {
@@ -381,7 +397,7 @@
       sumUp();
     };
     const openN = () => net.filter((p) => p.quantity).length;
-    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, `Positions (${net.length})`), J.modeBadge(), J.fastOn() ? h('span', { class: 'badge live', title: 'One-click trading is on' }, '⚡ one-click') : null, h('span', { class: 'grow' }),
+    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, countEl, closedBtn, J.modeBadge(), J.fastOn() ? h('span', { class: 'badge live', title: 'One-click trading is on' }, '⚡ one-click') : null, h('span', { class: 'grow' }),
       openN() ? [selBtn, h('button', { class: 'danger', title: 'Cancel every open order and square off every position (Shift+X)', onclick: (e) => J.exitAll(e.isTrusted) }, 'Exit all (Shift+X)')] : null,
       h('button', { title: 'Cancel every open order (positions stay)', onclick: (e) => J.cancelAll(e.isTrusted) }, 'Cancel all orders'), h('span', { class: 'mut' }, 'Total P&L'), total),
       net.length ? card(null, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Product', 'Instrument', 'Qty', 'Avg.', 'LTP', 'Unrealised', 'Realised', 'P&L', ''].map((x, k) => h('th', { class: k >= 3 && k <= 8 ? 'n' : '' }, x)))), body), h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, 'LTP and P&L move with live ticks. P&L includes estimated charges (STT, exchange, GST, stamp, DP). Exit cancels that symbol\'s open orders (stop-losses) first, then squares off. MIS positions are squared off by the broker near 15:20 IST.')) : card(null, h('div', { class: 'empty' }, "You don't have any positions yet. Hover a watchlist row and press B / S.")),
@@ -473,6 +489,7 @@
   J.whenIdle = whenIdle;
   { let rt = 0; T.on('trd:order', (u) => {
     if (S.tab === 'positions' && V.positions.refresh) { clearTimeout(rt); rt = setTimeout(() => V.positions.refresh(), 60); return; }
+    if (S.tab === 'dash') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'dash' && !hasModal() && !document.activeElement.matches('input,select')) render(); }), 300); return; } // qty/avg changed → redraw dashboard
     if (S.tab !== 'orders' || hasModal() || document.activeElement.matches('input,select')) return;
     const what = V.orders.onOrder ? V.orders.onOrder(u || {}) : 'new'; if (what !== 'none') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'orders') render(); }), what === 'move' ? 250 : 0); }
   }); }

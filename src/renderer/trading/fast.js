@@ -127,7 +127,7 @@
   const foot = document.querySelector('#status'); if (foot) { const lat = document.querySelector('#lat'); foot.insertBefore(warmPill, lat ? lat.nextSibling : null); }
   const top = document.querySelector('#modePill'); if (top && top.parentNode) top.parentNode.insertBefore(ocBadge, top.nextSibling);
   T.on('trd:warm', (w) => { if (w && w.ms != null) { warmPill.textContent = `⚡ warm ${w.sockets || 0} · ${Math.round(w.ms)} ms`; warmPill.className = 'pill ok'; } });
-  T.on('trd:state', (s) => { ocBadge.hidden = !(s && s.fast && s.fast.oneClick); if (s && s.fast && s.fast.mock) { const mp = document.querySelector('#modePill'); if (mp && !/MOCK/.test(mp.title)) mp.title = 'MOCK Kite (local test server) – ' + mp.title; document.body.classList.add('mockkite'); } });
+  T.on('trd:state', (s) => { ocBadge.hidden = !(s && s.fast && s.fast.oneClick); });
 
   // ---------- Settings ▸ Fast trading ----------
   const prevSettings = V.settings;

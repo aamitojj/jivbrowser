@@ -688,6 +688,14 @@ function createTrading(deps) {
     const k = kite; return { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, exitMaxOps: guard.limits.exitMaxOps, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps, marketProtection: S.marketProtection, mock: !!MOCK_KITE, mode: S.mode, loggedIn: !!k, desk: desk.status(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null,
       compliance: ['From 1 Apr 2026 Zerodha accepts API orders only from your whitelisted static IP (Kite Connect developer dashboard → Profile → IP Whitelist; one change per week).', 'Kite/SEBI: at most 10 orders per second per client (place, modify and cancel all count) and 400 per minute; Jiv never exceeds 8/s and 300/min.', 'Market and SL-M orders must carry market protection; Jiv always sends it (automatic unless you set a %). Protection 0 is not allowed.', 'Max 25 modifications per order; then cancel and place a new one.'] };
   }
+  // Paper order book. A released paper AMO (status SENT) and the paper order it became are one order: the paper order
+  // row carries variety 'amo' + amo_id and the SENT row is dropped (v0.11 QA polish: no duplicate rows).
+  function paperOrderList() {
+    const sent = new Map(); const held = [];
+    for (const a of exec.paperAmo) { if (a.status === 'SENT' && a.paperId) sent.set(a.paperId, a); else held.push(a); }
+    const rows = paper.orders().map((o) => { const a = sent.get(o.order_id); return a ? { ...o, variety: 'amo', amo_id: a.order_id } : o; });
+    return rows.concat(held.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })));
+  }
   function state() {
     return { qa: QA.marketOpen || QA.seed ? { ...QA } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
@@ -791,7 +799,7 @@ function createTrading(deps) {
       save(); pushState(); return fastStatus();
     },
     fastStatus: () => fastStatus(),
-    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paper.orders().concat(exec.paperAmo.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })))),
+    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paperOrderList()),
     positions: async () => { if (!(S.mode === 'live' && kite)) { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
     holdings: async () => (kite ? kite.holdings() : []),
     margins: async () => (kite ? kite.margins() : null),
@@ -881,6 +889,6 @@ function createTrading(deps) {
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

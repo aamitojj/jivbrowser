@@ -1,5 +1,6 @@
 'use strict';
 const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, shell, Menu, dialog, Notification, nativeTheme, protocol, clipboard, screen, globalShortcut, powerSaveBlocker, powerMonitor, Tray, nativeImage } = require('electron');
+require('./hardening').lockdownPackaged({ isPackaged: app.isPackaged, commandLine: app.commandLine, exit: (c) => { app.exit(c); process.exit(c); } }); // release builds: no QA hooks, no debug ports
 const os = require('os');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
