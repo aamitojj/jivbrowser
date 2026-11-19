@@ -178,7 +178,7 @@ async function startMockKite(opts = {}) {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/connect/login') {
       const rt = 'mockreq' + crypto.randomBytes(8).toString('hex'); const redirect = `http://127.0.0.1:${side.address().port}/jiv-mock-redirect?action=login&type=login&status=success&request_token=${rt}`;
-      const html = `<!doctype html><meta charset="utf-8"><title>MOCK Kite login</title><body style="font:15px system-ui;padding:32px;background:#fff8e1"><h2>MOCK Kite Connect (local test server)</h2><p>No real Zerodha account is involved. This only authorises the local mock at 127.0.0.1.</p><p><a id="go" href="${redirect}" style="display:inline-block;padding:10px 18px;background:#387ed1;color:#fff;border-radius:4px;text-decoration:none">Authorize mock login</a></p></body>`;
+      const html = `<!doctype html><meta charset="utf-8"><title>MOCK Kite login (local test server)</title><body style="font:15px system-ui;padding:32px;background:#fff8e1"><h2>MOCK Kite Connect (local test server)</h2><p>No real Zerodha account is involved. This only authorises the local mock at 127.0.0.1.</p><p><a id="go" href="${redirect}" style="display:inline-block;padding:10px 18px;background:#387ed1;color:#fff;border-radius:4px;text-decoration:none">Authorize mock login</a></p></body>`;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(html);
     }
     if (u.pathname === '/jiv-mock-redirect') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('Mock login done. You can close this window.'); }

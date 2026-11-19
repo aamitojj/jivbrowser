@@ -49,8 +49,10 @@ function makeTransport(agent) {
  * 127.0.0.1 / localhost / ::1 over https with an explicit CA file for that mock – TLS verification stays ON,
  * real hosts are never affected, and packaged builds ignore it (the caller passes allow=false).
  */
-function mockConfig(env = process.env, { allow = true } = {}) {
-  const root = env.JIV_KITE_MOCK_ROOT; if (!allow || !root) return null;
+/** Mock Kite may only run in an unpackaged (dev/QA) build: isPackaged must be EXPLICITLY false – unknown/missing ⇒ no mock. */
+const mockAllowed = ({ isPackaged } = {}) => isPackaged === false;
+function mockConfig(env = process.env, { allow = false } = {}) {
+  const root = env.JIV_KITE_MOCK_ROOT; if (allow !== true || !root) return null; // fail closed
   let u; try { u = new URL(root); } catch { return null; }
   if (u.protocol !== 'https:' || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) return null;
   const ws = env.JIV_KITE_MOCK_WS ? (() => { try { const w = new URL(env.JIV_KITE_MOCK_WS); return ['127.0.0.1', 'localhost', '[::1]'].includes(w.hostname) && /^wss?:$/.test(w.protocol) ? w.toString().replace(/\/$/, '') : null; } catch { return null; } })() : null;
@@ -161,4 +163,4 @@ function gttOco({ exchange, tradingsymbol, ltp, qty, product, side, target, stop
   return { type: 'two-leg', condition: { exchange, tradingsymbol, trigger_values: [lower, upper], last_price: ltp },
     orders: [lower, upper].map((p) => ({ exchange, tradingsymbol, transaction_type: exitSide, quantity: qty, order_type: 'LIMIT', product, price: lim(p) })) };
 }
-module.exports = { Kite, KiteError, loginUrl, checksum, parseRedirect, parseInstruments, gttOco, form, ROOT, mockConfig };
+module.exports = { Kite, KiteError, loginUrl, checksum, parseRedirect, parseInstruments, gttOco, form, ROOT, mockConfig, mockAllowed };

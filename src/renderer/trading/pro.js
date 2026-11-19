@@ -145,7 +145,7 @@
     const ev = Object.entries(t.events).map(([k, v]) => h('label', {}, h('input', { type: 'checkbox', checked: v, 'data-k': k }), { lock: 'Discipline lock', radar: 'Event Radar', gtt: 'GTT rejected', sl: 'SL guard', oi: 'OI spikes' }[k] || k));
     return card('Telegram alerts (optional, outbound only)', h('div', { class: 'row' }, tok, chat), h('div', { class: 'row' }, h('label', {}, on, 'On'), ev),
       h('div', { class: 'row' }, h('button', { class: 'pri', onclick: async () => { const events = {}; for (const l of ev) { const c = l.querySelector('input'); events[c.dataset.k] = c.checked; } await call('telegramSave', { token: tok.value || '__keep__', chatId: chat.value, on: on.checked, events }, 'Telegram saved (token encrypted).'); tok.value = ''; render(); } }, 'Save'), h('button', { onclick: async () => { const r = await call('telegramTest'); toast(r.ok ? 'Test alert sent.' : 'Test failed: ' + (r.error || 'not set up'), r.ok ? '' : 'err'); } }, 'Send test'), t.hasToken ? h('button', { class: 'danger', onclick: async () => { await call('telegramClear', {}, 'Token removed.'); render(); } }, 'Remove token') : null),
-      note('Uses YOUR bot token (stored encrypted with Windows DPAPI, never logged, never shown again, never sent to any AI). ' + t.note));
+      note(`Uses YOUR bot token (stored encrypted with ${(S.ST && S.ST.secretStore && S.ST.secretStore.label) || 'the OS key store'}, never logged, never shown again, never sent to any AI). ` + t.note));
   }
 
   // ---------- 4. Workspace ----------

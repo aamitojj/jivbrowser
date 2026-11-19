@@ -7,7 +7,8 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { Kite, loginUrl, parseRedirect, parseInstruments, gttOco, mockConfig } = require('./kite');
+const { Kite, loginUrl, parseRedirect, parseInstruments, gttOco, mockConfig, mockAllowed } = require('./kite');
+const { describeSecretStore } = require('../../shared/secretStore');
 const { createDesk } = require('./desk');
 const prep = require('../../shared/trading/orderPrep');
 const { TickerConn } = require('./tickerConn');
@@ -98,7 +99,10 @@ function createTrading(deps) {
   const exec = new Executor({ guard, paper, kite: () => kite, mode: () => S.mode, audit, now, onUpdate: (u, t) => onOrderUpdate(u, t), onLatency: (l) => push('trd:latency', l) });
   // v0.11 fast desk: instrument meta cache, one-click exits, parallel Exit/Cancel All, market-open queue, keep-warm
   // Local QA only: loopback mock Kite (scripts/mock-kite.js) – ignored in packaged builds, TLS stays verified.
-  const MOCK_KITE = mockConfig(process.env, { allow: !!(electron.app && !electron.app.isPackaged) });
+  // deps.isPackaged comes from main.js (app.isPackaged). v0.11 QA fix: the old check read an electron app object that main never passed,
+  // so the mock was silently off even in QA. Missing/undefined still means "packaged" (fail closed).
+  const MOCK_KITE = mockConfig(process.env, { allow: mockAllowed({ isPackaged: deps.isPackaged }) });
+  if (MOCK_KITE) console.warn(`[jiv-trade] MOCK Kite active (unpackaged QA build): REST ${MOCK_KITE.root} · WS ${MOCK_KITE.ws || '-'} · login ${MOCK_KITE.login || '-'}`);
   const kiteOpts = () => (MOCK_KITE ? { root: MOCK_KITE.root, ca: MOCK_KITE.ca } : {});
   if (MOCK_KITE && process.env.JIV_KITE_MOCK_APIKEY && process.env.JIV_KITE_MOCK_SECRET && !secrets().apiKey) setSecrets({ apiKey: process.env.JIV_KITE_MOCK_APIKEY, apiSecret: process.env.JIV_KITE_MOCK_SECRET });
   const instCache = new prep.InstrumentCache();
@@ -131,6 +135,7 @@ function createTrading(deps) {
       let done = false;
       loginWin = new BrowserWindow({ width: 520, height: 760, parent: twin || undefined, title: MOCK_KITE ? 'MOCK Kite login (local test server)' : 'Kite login – Zerodha', icon, autoHideMenuBar: true, webPreferences: { partition: 'persist:kite', sandbox: true, contextIsolation: true, nodeIntegration: false } });
       loginWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      if (MOCK_KITE && loginWin.on) loginWin.on('page-title-updated', (e) => e.preventDefault()); // QA: the title always says it is the LOCAL mock
       const finish = async (u) => {
         const r = parseRedirect(u); if (!r || done) return false; done = true;
         try { if (loginWin && !loginWin.isDestroyed()) loginWin.close(); } catch { /* ignore */ }
@@ -648,7 +653,7 @@ function createTrading(deps) {
       compliance: ['From 1 Apr 2026 Zerodha accepts API orders only from your whitelisted static IP (Kite Connect developer dashboard → Profile → IP Whitelist; one change per week).', 'Kite/SEBI: at most 10 orders per second per client (place, modify and cancel all count) and 400 per minute; Jiv never exceeds 8/s and 300/min.', 'Market and SL-M orders must carry market protection; Jiv always sends it (automatic unless you set a %). Protection 0 is not allowed.', 'Max 25 modifications per order; then cancel and place a new one.'] };
   }
   function state() {
-    return { demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -656,12 +661,16 @@ function createTrading(deps) {
 
   function getText(u) { return new Promise((resolve, reject) => { const req = require('https').get(u, { timeout: 6000, headers: { 'User-Agent': 'JivBrowser' } }, (res) => { let d = ''; res.on('data', (c) => { d += c; if (d.length > 2000) req.destroy(); }); res.on('end', () => (res.statusCode === 200 ? resolve(d) : reject(new Error('HTTP ' + res.statusCode)))); }); req.on('timeout', () => req.destroy(new Error('timed out'))); req.on('error', reject); }); }
 
+  function secretStoreInfo() {
+    let backend = ''; try { const ss = store && store.safe; if (process.platform === 'linux' && ss && ss.getSelectedStorageBackend) backend = ss.getSelectedStorageBackend(); } catch { /* ignore */ }
+    return describeSecretStore({ platform: process.platform, mode: store ? store.encryptionMode : 'fallback', backend });
+  }
   // ---------- IPC ----------
   const H = {
     state: () => state(),
     acceptDisclaimer: () => { S.disclaimerAccepted = true; save(); return true; },
     saveKeys: ({ apiKey, apiSecret, redirectUrl } = {}) => { const v = kc.validateKeys({ apiKey, apiSecret }, secrets()); if (!v.ok) throw new Error(v.errs.join(' ')); const keyChanged = secrets().apiKey !== v.patch.apiKey; setSecrets(v.patch); if (keyChanged) { kite = null; stopTicker(); } if (redirectUrl) S.redirectUrl = String(redirectUrl).slice(0, 200); save(); audit({ kind: 'keys', action: 'save' }); pushState(); return session_(); },
-    connStatus: () => ({ ...session_(), guide: kc.GUIDE }),
+    connStatus: () => ({ ...session_(), guide: kc.GUIDE, secretStore: secretStoreInfo(), mock: !!MOCK_KITE }),
     // v0.7.2: which AI the chatbot uses (name/model only – keys never leave main) and a hook that opens the main window's Connect AI card
     aiStatus: () => {
       const p = activeProvider && activeProvider(); if (!p) return { connected: false };

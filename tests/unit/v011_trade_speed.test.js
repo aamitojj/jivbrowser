@@ -204,12 +204,12 @@ test('open queue: a mode switch or a missed open never sends the order', async (
 // ---------- kite client ----------
 test('kite: mock override only for loopback https with an explicit CA, never in packaged builds', () => {
   const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'jivca-')); const ca = path.join(dir, 'ca.pem'); fs.writeFileSync(ca, '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n');
-  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:8443', JIV_KITE_MOCK_CA: ca }).root, 'https://127.0.0.1:8443');
+  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:8443', JIV_KITE_MOCK_CA: ca }, { allow: true }).root, 'https://127.0.0.1:8443');
   assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:8443', JIV_KITE_MOCK_CA: ca }, { allow: false }), null);
-  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://api.kite.trade', JIV_KITE_MOCK_CA: ca }), null);
-  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'http://127.0.0.1:8443', JIV_KITE_MOCK_CA: ca }), null);
-  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:8443' }), null, 'needs a CA file (TLS stays verified)');
-  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:1', JIV_KITE_MOCK_CA: ca, JIV_KITE_MOCK_WS: 'ws://evil.example:1' }).ws, null);
+  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://api.kite.trade', JIV_KITE_MOCK_CA: ca }, { allow: true }), null);
+  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'http://127.0.0.1:8443', JIV_KITE_MOCK_CA: ca }, { allow: true }), null);
+  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:8443' }, { allow: true }), null, 'needs a CA file (TLS stays verified)');
+  assert.equal(mockConfig({ JIV_KITE_MOCK_ROOT: 'https://127.0.0.1:1', JIV_KITE_MOCK_CA: ca, JIV_KITE_MOCK_WS: 'ws://evil.example:1' }, { allow: true }).ws, null);
   const src = read('src/main/trading/kite.js') + read('src/main/trading/host.js') + read('src/main/trading/desk.js');
   assert.doesNotMatch(src, /rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED|setCertificateVerifyProc/);
 });

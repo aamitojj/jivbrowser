@@ -33,6 +33,8 @@ const { createCapture } = require('./captureMain');
 const { createAgentHost } = require('./agentHost');
 const { createTrading } = require('./trading/host');
 const { KITE_MAIN_CHANNELS } = require('../shared/trading/kiteChannels');
+const { describeSecretStore } = require('../shared/secretStore');
+function secretStoreInfo() { let backend = ''; try { if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend) backend = safeStorage.getSelectedStorageBackend(); } catch { /* ignore */ } return describeSecretStore({ platform: process.platform, mode: store ? store.encryptionMode : 'fallback', backend }); }
 const { createLock } = require('./lock');
 const { createUploader } = require('./upload');
 const widgets = require('../shared/widgets');
@@ -308,7 +310,7 @@ function createTab(url, opts = {}) {
     },
   });
   if (blankStart) {
-    const onNav = (_e, u) => { if (/^about:blank/i.test(String(u || ''))) return; view.webContents.removeListener('did-navigate', onNav); if (!view.webContents.isDestroyed() && activeTabId === id) view.webContents.focus(); };
+    const onNav = (_e, u) => { if (/^about:blank/i.test(String(u || ''))) return; view.webContents.removeListener('did-navigate', onNav); if (!view.webContents.isDestroyed() && activeTabId === id && !overlay) view.webContents.focus(); }; // never steal focus from an open dialog (v0.11 QA: keys typed into the Kite card landed in the page)
     view.webContents.on('did-navigate', onNav);
   }
   const id = nextTabId++;
@@ -1616,7 +1618,7 @@ function registerIpc() {
 
   handle('settings:get', () => {
     const s = store.getSettings();
-    return { ...s, providers: s.providers.map((p) => ({ ...p, hasKey: store.hasKey(p.id) })), encryptionMode: store.encryptionMode, platform: process.platform, version: app.getVersion() };
+    return { ...s, providers: s.providers.map((p) => ({ ...p, hasKey: store.hasKey(p.id) })), encryptionMode: store.encryptionMode, secretStore: secretStoreInfo(), platform: process.platform, version: app.getVersion() };
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
@@ -1961,7 +1963,7 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ isPaused: (tabId) => challenges.paused(tabId) || !(aiMode && aiMode.isAssisted()), store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers: aiProviders, SMOKE, send });
-  trading = createTrading({ store, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: aiProviders, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+  trading = createTrading({ store, isPackaged: app.isPackaged, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: aiProviders, activeProvider, userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
   agentHost = createAgentHost({ trading, store, kb, providers: aiProviders, files, send, activeTab, createTab: (u) => { aiMode.assert('opening a tab for the agent'); return createTab(u); }, scan, plan, fill, click, allowed: () => aiMode.isAssisted() && !challenges.paused((activeTab() || {}).id), capture: cap, slots: slotMon, checklistGet,

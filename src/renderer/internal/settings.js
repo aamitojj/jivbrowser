@@ -178,7 +178,7 @@ async function autofillSection() {
   document.addEventListener('jiv:passwords-changed', () => renderPw());
   const s = section('autofill', 'Autofill and passwords',
     h('h2', { text: 'Password Manager', 'data-anchor': 'passwords' }),
-    h('div', { class: 'warnbox', text: `Passwords are encrypted on this PC (${info.passwordsEncrypted === 'os' ? 'Windows DPAPI / OS keychain' : 'OS encryption unavailable - stored with a local key'}). The Jiv Agent can never read, fill or type a password; only you can, by clicking a saved login in the page dropdown.` }),
+    h('div', { class: 'warnbox', text: `Passwords are encrypted on this PC (${info.passwordsEncrypted === 'os' ? 'OS key store: Windows DPAPI / macOS Keychain / Linux libsecret' : 'OS encryption unavailable - stored with a local key'}). The Jiv Agent can never read, fill or type a password; only you can, by clicking a saved login in the page dropdown.` }),
     card(toggleRow('Offer to save passwords', null, () => B.passwords.offer, (v) => save({ passwords: { ...B.passwords, offer: v } }, 'Saved')),
       toggleRow('Show saved logins when you click a sign-in field', 'You still pick the login yourself; nothing is filled automatically.', () => B.passwords.autofill, (v) => save({ passwords: { ...B.passwords, autofill: v } }, 'Saved'))),
     h('h2', { text: 'Saved passwords' }), pwList, never,
