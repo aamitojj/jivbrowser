@@ -80,7 +80,7 @@
   function banner(session) {
     if (!session || session.state === 'connected') return null;
     const txt = { none: 'Not connected. Jiv Trade shows no sample prices: add your Zerodha Kite Connect API key and log in to see your account and live prices. You stay in PAPER mode until you choose LIVE yourself.', keys: 'Your Kite keys are saved – log in with Kite to connect today\'s session.', expired: 'Your Kite session has expired (Kite logins end daily at ~06:00 IST). Log in again to reconnect.' }[session.state];
-    return h('div', { class: 'kc-banner', id: 'kiteBanner' }, h('div', { class: 'kc-banner-t' }, h('b', {}, '🔑 Connect Zerodha'), h('span', {}, txt)), h('button', { class: 'pri', id: 'kiteBannerBtn', onclick: openConnect }, session.state === 'none' ? 'Connect Zerodha' : 'Log in to Kite'));
+    return h('div', { class: 'kc-banner', id: 'kiteBanner', 'data-state': session.state }, h('div', { class: 'kc-banner-t' }, h('b', {}, '🔑 Connect Zerodha'), h('span', {}, txt)), h('button', { class: 'pri', id: 'kiteBannerBtn', onclick: openConnect }, session.state === 'none' ? 'Connect Zerodha' : 'Log in to Kite'));
   }
   function pill(session) { const [t, c] = PILL[(session && session.state) || 'none'] || PILL.none; return { text: t, cls: c }; }
   Object.assign(window.J, { connectCard, openConnect, kiteBanner: banner, kitePill: pill, kiteSecretNote: secretNote });

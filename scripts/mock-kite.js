@@ -150,7 +150,7 @@ async function startMockKite(opts = {}) {
       if (!OPEN.includes(x.status)) return send(400, `Order cannot be ${m === 'PUT' ? 'modified' : 'cancelled'} as it is being processed or already ${x.status.toLowerCase()}.`, 'InputException');
       if (m === 'DELETE') { x.status = 'CANCELLED'; x.pending_quantity = 0; setTimeout(() => push({ type: 'order', data: pubOrder(x) }), 2); return send(200, { order_id: x.order_id }); }
       for (const k of ['price', 'trigger_price', 'quantity']) if (b[k] != null) x[k] = Number(b[k]); if (b.order_type) x.order_type = b.order_type; x.modified = (x.modified || 0) + 1;
-      if (x.order_type === 'LIMIT' || x.order_type === 'MARKET') x.status = 'OPEN';
+      if ((x.order_type === 'LIMIT' || x.order_type === 'MARKET') && x.status !== 'AMO REQ RECEIVED') x.status = 'OPEN'; // an AMO stays queued until the open
       setTimeout(() => { push({ type: 'order', data: pubOrder(x) }); setTimeout(() => evaluate(x), fillDelay()); }, 2); return send(200, { order_id: x.order_id });
     }
     if (p === '/orders' && m === 'GET') return send(200, [...st.orders.values()].map(pubOrder));

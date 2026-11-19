@@ -46,7 +46,7 @@ test('mock Kite: main passes app.isPackaged to the trading host; host no longer 
   const h = read('src/main/trading/host.js');
   assert.match(h, /mockConfig\(process\.env, \{ allow: mockAllowed\(\{ isPackaged: deps\.isPackaged \}\) \}\)/);
   assert.ok(!/electron\.app/.test(h));
-  assert.match(read('scripts/jiv-qa-mock-launch.sh'), /exec "\$ELECTRON" \./);
+  assert.match(read('scripts/jiv-qa-mock-launch.sh'), /exec "\$ELECTRON" \. "\$@"/);
   assert.match(h, /title: MOCK_KITE \? 'MOCK Kite login \(local test server\)'/);
   assert.match(h, /if \(MOCK_KITE && loginWin\.on\) loginWin\.on\('page-title-updated', \(e\) => e\.preventDefault\(\)\)/);
 });

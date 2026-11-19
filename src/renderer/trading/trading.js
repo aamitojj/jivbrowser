@@ -15,7 +15,12 @@
   const FOLD = ['rules', 'scanner', 'tomorrow', 'journal', 'tools'];
   // if the header is still too wide (long active Pro label, Connect Zerodha pill, 125% scaling) fold these too, in this order
   const FOLD2 = ['planner', 'holdings', 'depth', 'positions'];
-  function renderTabs() {
+  let tabsKey = '';
+  function renderTabs(force) {
+    // v0.11 QA: only rebuild when something that changes the tabs changed – rebuilding the buttons between mousedown and
+    // mouseup drops the click, and the fold loop below forces a layout per try.
+    const right = $('#top .right'); const key = [S.tab, window.innerWidth, right ? Math.round(right.getBoundingClientRect().width) : 0, tomorrow && tomorrow.rows ? tomorrow.rows.length : 0, pendingProposals, (J.PRO_TABS || []).length].join('|');
+    if (!force && key === tabsKey) return; tabsKey = key;
     // wide windows start with nothing folded but still fold (same order) if the pills make the header overflow
     const ORDER = [...FOLD, ...FOLD2];
     for (let n = window.innerWidth < 1600 ? FOLD.length : 0; n <= ORDER.length; n++) {
@@ -39,24 +44,36 @@
   function go(t) { S.tab = t; renderTabs(); render(); }
 
   // ---------- header ----------
+  // write to the DOM only when the value changed (the header is refreshed every second)
+  const setT = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
+  const setC = (el, v) => { if (el && el.className !== v) el.className = v; };
+  function syncBanner(session) {
+    if (S.tab !== 'dash') return; const view = $('#view'); const cur = view.querySelector('#kiteBanner');
+    const state = (session && session.state) || 'none';
+    if (state === 'connected') { if (cur) cur.remove(); return; }
+    if (cur && cur.dataset.state === state) return;
+    const nb = J.kiteBanner(session); if (!nb) return; if (cur) cur.replaceWith(nb); else if (view.firstChild && view.dataset.view === 'dash') view.prepend(nb);
+  }
   function renderHeader() {
     if (!S.ST) return; const live = isLive(); const ST = S.ST;
-    const mp = $('#modePill'); mp.textContent = live ? 'LIVE · real money' : 'PAPER'; mp.className = 'badge ' + (live ? 'live' : 'paper'); document.body.classList.toggle('live', live);
-    const m = ST.market.nse; $('#mkt').textContent = 'NSE ' + m.label; $('#mkt').className = 'pill ' + (m.session === 'open' ? 'ok' : '');
+    const mp = $('#modePill'); setT(mp, live ? 'LIVE · real money' : 'PAPER'); setC(mp, 'badge ' + (live ? 'live' : 'paper')); document.body.classList.toggle('live', live);
+    const m = ST.market.nse; setT($('#mkt'), 'NSE ' + m.label); setC($('#mkt'), 'pill ' + (m.session === 'open' ? 'ok' : ''));
+    syncBanner(ST.session);
     const s = ST.session; $('#sess').textContent = s.loggedIn ? `Kite: ${s.userName || s.userId || 'logged in'}` : s.hasKeys ? 'Kite: login needed' : 'Not connected'; $('#sess').title = s.loggedIn ? 'Token expires ' + tm(s.expiresAt) : 'No market data until you connect Zerodha Kite (Connect). Jiv Trade has no demo or sample prices.'; $('#sess').className = 'pill ' + (s.loggedIn ? 'ok' : s.hasKeys ? 'bad' : '');
     { const kp = J.kitePill(s); const kb = $('#kiteBtn'); if (kb.textContent !== kp.text) kb.textContent = kp.text; kb.className = 'pill ' + kp.cls; kb.dataset.state = s.state || 'none'; kb.title = s.text || ''; }
-    $('#tick').textContent = 'ticker ' + (ST.ticker.state || 'off'); $('#tick').className = 'pill ' + (ST.ticker.state === 'open' ? 'ok' : '');
-    const k = $('#killBtn'); k.textContent = ST.guard.killed ? 'KILLED · resume' : 'KILL SWITCH'; k.classList.toggle('on', !!ST.guard.killed);
-    const l = ST.latency; if (l) $('#lat').textContent = l.count ? `p50 ${l.p50} ms · p95 ${l.p95} ms` : 'latency –';
+    setT($('#tick'), 'ticker ' + (ST.ticker.state || 'off')); setC($('#tick'), 'pill ' + (ST.ticker.state === 'open' ? 'ok' : ''));
+    const k = $('#killBtn'); setT(k, ST.guard.killed ? 'KILLED · resume' : 'KILL SWITCH'); k.classList.toggle('on', !!ST.guard.killed);
+    const l = ST.latency; if (l) setT($('#lat'), l.count ? `p50 ${l.p50} ms · p95 ${l.p95} ms` : 'latency –');
   }
   function renderCues() {
     const c = cuesCache; const el = $('#cues'); const kids = [];
     if (c && c.nifty && c.nifty.close) kids.push(h('span', { title: 'NIFTY 50 last close (NSE public market status)' }, h('b', {}, 'NIFTY 50'), h('span', { class: 'v' }, inr(c.nifty.close)), h('span', { class: cls(c.nifty.pct) }, pct(c.nifty.pct))));
     if (c && c.gift && c.gift.last) kids.push(h('span', { title: `GIFT Nifty (NSE IX near-month future) ${c.gift.time || ''} – an overnight cue, includes futures basis` }, h('b', {}, 'GIFT NIFTY'), h('span', { class: 'v' }, inr(c.gift.last)), h('span', { class: cls(c.gift.pct) }, pct(c.gift.pct))));
-    if (!kids.length) kids.push(h('span', { class: 'mut', title: (c && c.notes && c.notes.join(' ')) || '' }, 'Index cues unavailable'));
+    // source unavailable (offline / NSE blocked): hide the strip instead of showing an error line; the reason stays in the tooltip
+    el.hidden = !kids.length; el.title = kids.length ? 'Index cues from the public NSE market status (unofficial, may be delayed)' : 'Index cues hidden: ' + ((c && c.notes && c.notes.join(' ')) || 'NSE market status not reachable');
     put(el, ...kids);
   }
-  async function loadCues() { cuesCache = await safe(T.invoke('cues')); renderCues(); }
+  async function loadCues() { const first = !(cuesCache && cuesCache.nifty); cuesCache = await safe(T.invoke('cues')); renderCues(); if (first && cuesCache && cuesCache.nifty && S.tab === 'dash' && !hasModal()) render(); } // Market overview card was drawn before the cues arrived
   $('#kiteBtn').addEventListener('click', () => J.openConnect());
   // v0.7.2 '🤖 AI' pill: active AI name or 'Connect AI'; click opens the Connect AI card in the main window
   async function refreshAi() {
@@ -122,7 +139,10 @@
   // search & add
   const sInp = $('#wlSearch'); const sRes = $('#wlResults'); let sTimer = null; let sItems = []; let sIdx = 0;
   function drawResults() { put(sRes, ...sItems.map((i, k) => h('div', { class: 'it' + (k === sIdx ? ' on' : ''), onmousedown: (e) => { e.preventDefault(); addSym(i); } }, h('span', {}, h('b', {}, i.tradingsymbol), ' ', h('small', { class: 'mut' }, i.exchange)), h('span', { class: 'mut' }, (i.name || '').slice(0, 26), ' ', h('span', { class: 'tag' }, '+ add'))))); sRes.style.display = sItems.length ? 'block' : 'none'; }
-  async function addSym(i) { const L = wlItems(); if (!L.find((x) => x.instrument_token === i.instrument_token)) { if (L.length >= 100) return toast('A watchlist holds up to 100 symbols.', 'err'); L.push({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token }); await saveWl(); toast(`${i.tradingsymbol} added to ${wls()[wlIdx].name}`); } sInp.value = ''; sItems = []; drawResults(); renderWlTabs(); drawWl(); }
+  async function addSym(i) { const L = wlItems(); if (!L.find((x) => x.instrument_token === i.instrument_token)) { if (L.length >= 100) return toast('A watchlist holds up to 100 symbols.', 'err'); L.push({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token }); await saveWl(); toast(`${i.tradingsymbol} added to ${wls()[wlIdx].name}`); } sInp.value = ''; sItems = []; drawResults(); renderWlTabs();
+    // v0.11 QA: select the added row and give focus back to the list, so B / S / X act on it instead of typing into the search
+    const k = wlItems().findIndex((x) => x.instrument_token === i.instrument_token); if (k >= 0) { wlSel = k; S.selected = wlItems()[k]; }
+    drawWl(); if (document.activeElement === sInp) { sInp.blur(); list.focus({ preventScroll: true }); } }
   sInp.addEventListener('input', () => { clearTimeout(sTimer); sTimer = setTimeout(async () => { const q = sInp.value.trim(); sItems = q ? ((await safe(T.invoke('search', { q }))) || []).slice(0, 12) : []; sIdx = 0; drawResults(); }, 100); });
   sInp.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { sIdx = Math.min(sItems.length - 1, sIdx + 1); drawResults(); e.preventDefault(); } else if (e.key === 'ArrowUp') { sIdx = Math.max(0, sIdx - 1); drawResults(); e.preventDefault(); } else if (e.key === 'Enter' && sItems[sIdx]) addSym(sItems[sIdx]); else if (e.key === 'Escape') { sInp.value = ''; sItems = []; drawResults(); sInp.blur(); } });
   sInp.addEventListener('blur', () => setTimeout(() => { sRes.style.display = 'none'; }, 150));
@@ -155,15 +175,19 @@
         amoEl),
       h('div', { class: 'ft' }, marginEl, queueBtn, submit, h('button', { onclick: closeModal }, 'Cancel')));
     function order() { const o = { exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, transaction_type: sd, quantity: Math.floor(Number(qty.value)), order_type: st.type, product: st.product }; if (['LIMIT', 'SL'].includes(st.type)) o.price = Number(price.value); if (['SL', 'SL-M'].includes(st.type)) o.trigger_price = Number(trig.value); return o; }
-    let mTimer = null;
+    let mTimer = null; let mSeq = 0;
     function sync() {
       ow.className = 'ow ' + sd; sw.className = 'switch' + (sd === 'SELL' ? ' on' : ''); title.textContent = `${sd === 'BUY' ? 'Buy' : 'Sell'} ${inst.tradingsymbol} × ${qty.value || 0}`;
       price.disabled = !['LIMIT', 'SL'].includes(st.type); trig.disabled = !['SL', 'SL-M'].includes(st.type); slT.disabled = !useSl.checked; tgP.disabled = !useTg.checked;
       submit.className = sd === 'BUY' ? 'buy' : 'sell'; submit.textContent = `${sd === 'BUY' ? 'Buy' : 'Sell'}${isLive() ? ' (LIVE)' : ' (paper)'}`;
       const m = S.ST.market.nse; queueBtn.hidden = m.session === 'open' || !!(useSl.checked || useTg.checked); amoEl.textContent = m.session === 'open' ? '' : `Market ${m.label}. Outside market hours Jiv places this as an AMO when the AMO window is open; otherwise it is blocked by the market-hours limit.`;
-      clearTimeout(mTimer); mTimer = setTimeout(async () => { const r = await safe(T.invoke('margin', { order: order() })); if (!r) { marginEl.textContent = 'Margin required –'; return; } put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(r.required)), r.charges != null ? ` + charges ≈ ₹${inr(r.charges)}` : '', r.leverage && r.leverage > 1 ? ` · ${r.leverage}× leverage` : '', h('div', { class: 'mut' }, `Order value ₹${inr(r.value)} · ${r.source}${r.available != null ? ' · available ₹' + inr(r.available) : ''}`)); }, 200);
+      // v0.11 QA (#3): an instant local estimate on every change (qty / price / trigger / type / product / side), then the
+      // main-process figure; a slower, older reply can never overwrite a newer one.
+      const o0 = order(); const seq = ++mSeq; const est = J.marginEstimate(o0, (S.ticks.get(inst.instrument_token) || t).last_price);
+      put(marginEl, 'Margin required ', h('b', {}, est ? '₹' + inr(est.required) : '–'), h('div', { class: 'mut' }, est ? `Order value ₹${inr(est.value)} · estimating…` : 'enter qty and price'));
+      clearTimeout(mTimer); mTimer = setTimeout(async () => { const r = await safe(T.invoke('margin', { order: o0 })); if (seq !== mSeq || !ow.isConnected) return; if (!r) { if (est) put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(est.required)), h('div', { class: 'mut' }, `Order value ₹${inr(est.value)} · local estimate`)); return; } put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(r.required)), r.charges != null ? ` + charges ≈ ₹${inr(r.charges)}` : '', r.leverage && r.leverage > 1 ? ` · ${r.leverage}× leverage` : '', h('div', { class: 'mut' }, `Order value ₹${inr(r.value)} · ${r.source}${r.available != null ? ' · available ₹' + inr(r.available) : ''}`)); }, 200);
     }
-    for (const el of [qty, price, trig]) el.addEventListener('input', sync); useSl.addEventListener('change', sync); useTg.addEventListener('change', sync);
+    for (const el of [qty, price, trig]) { el.addEventListener('input', sync); el.addEventListener('change', sync); } useSl.addEventListener('change', sync); useTg.addEventListener('change', sync);
     if (J.proOrderHook) J.proOrderHook(ow, inst);
     ow.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); place(e.isTrusted); } });
     let busy = false;
@@ -331,18 +355,29 @@
     const selBtn = h('button', { title: 'Exit the ticked positions (X)', onclick: (e) => J.exitSelected(e.isTrusted) }, 'Exit selected (X)');
     const sumUp = () => { let pnl = 0; for (const r of refs.values()) pnl += Number(r.cur.pnl) || 0; total.textContent = '₹' + inr(pnl); total.className = 'big ' + cls(pnl); selBtn.disabled = !sel.size; selBtn.textContent = sel.size ? `Exit selected (${sel.size}) · X` : 'Exit selected (X)'; };
     const paint = (r) => { const p = r.cur; r.ltp.textContent = inr(p.last_price); r.un.textContent = inr(p.unrealised ?? p.m2m); r.un.className = 'n ' + cls(p.unrealised ?? p.m2m); r.pnl.textContent = inr(p.pnl); r.pnl.className = 'n strong ' + cls(p.pnl); r.ltp.title = p.live ? 'live tick' : 'from Kite positions'; };
+    // v0.11 QA (#7): rows are kept and only their LTP/P&L cells repainted on refresh; a row is rebuilt only when its
+    // quantity/avg/realised/product changed – replacing rows every 5 s (and on every order event) swallowed clicks.
+    const rowCache = new Map(); // key → { tr, r, sig }
+    const sigOf = (p) => [p.quantity, p.average_price, p.realised, p.product, p.instrument_token].join('|');
     const draw = (list) => {
       refs.clear(); for (const k of [...sel]) if (!list.some((p) => key(p) === k && p.quantity)) sel.delete(k);
-      put(body, ...list.map((p0) => {
+      const keep = new Set();
+      const trs = list.map((p0) => {
+        const k0 = key(p0); keep.add(k0); const c = rowCache.get(k0);
+        if (c && c.sig === sigOf(p0)) { c.r.base = p0; c.r.cur = withTick(p0); refs.set(k0, c.r); paint(c.r); const cb0 = c.tr.querySelector('input[type=checkbox]'); if (cb0) cb0.checked = sel.has(k0); return c.tr; }
         const p = withTick(p0); const k = key(p); const inst = { exchange: p.exchange || 'NSE', tradingsymbol: p.tradingsymbol, instrument_token: p.instrument_token };
         const cb = p.quantity ? h('input', { type: 'checkbox', checked: sel.has(k), title: 'Select for Exit selected (X)', onchange: () => { if (cb.checked) sel.add(k); else sel.delete(k); sumUp(); } }) : null;
         const r = { cur: p, base: p0, ltp: h('td', { class: 'n' }), un: h('td', { class: 'n' }), pnl: h('td', { class: 'n strong' }) }; refs.set(k, r); paint(r);
-        return h('tr', { class: p.quantity ? 'openpos' : 'closedpos', onmouseenter: () => { S.posHover = k; }, onmouseleave: () => { if (S.posHover === k) S.posHover = null; } },
+        const tr = h('tr', { class: p.quantity ? 'openpos' : 'closedpos', onmouseenter: () => { S.posHover = k; }, onmouseleave: () => { if (S.posHover === k) S.posHover = null; } },
           h('td', {}, cb), h('td', {}, p.product), h('td', {}, p.tradingsymbol, h('small', { class: 'mut' }, ' ' + (p.exchange || ''))), h('td', { class: 'n ' + (p.quantity > 0 ? 'up' : p.quantity < 0 ? 'dn' : 'mut') }, p.quantity), h('td', { class: 'n' }, inr(p.average_price)), r.ltp, r.un, h('td', { class: 'n ' + cls(p.realised) }, inr(p.realised)), r.pnl,
           h('td', { class: 'acts' }, p.quantity ? [h('button', { class: (p.quantity > 0 ? 'sell' : 'buy') + ' exit1', title: `${J.fastOn() ? 'One-click: ' : ''}cancel ${p.tradingsymbol}'s open orders (SL) and square off ${S.ST && S.ST.fast && S.ST.fast.exitHow === 'limit' ? 'with a LIMIT through the LTP' : 'at MARKET with protection'}`, onclick: (e) => J.exitPositions([p], e.isTrusted) }, 'Exit'),
             h('button', { title: 'Open the order window to exit part of it', onclick: async () => { const l = (await safe(T.invoke('search', { q: p.tradingsymbol }))) || []; const i = l.find((x) => x.tradingsymbol === p.tradingsymbol) || inst; openOrder(i, p.quantity > 0 ? 'SELL' : 'BUY', { qty: Math.abs(p.quantity), product: p.product, type: 'MARKET' }); } }, 'Partial'),
             h('button', { onclick: async () => { const l = (await safe(T.invoke('search', { q: p.tradingsymbol }))) || []; const i = l.find((x) => x.tradingsymbol === p.tradingsymbol) || inst; openOrder(i, p.quantity > 0 ? 'BUY' : 'SELL', { product: p.product }); } }, 'Add')] : h('span', { class: 'mut' }, 'closed')));
-      }));
+        rowCache.set(k, { tr, r, sig: sigOf(p0) }); return tr;
+      });
+      for (const k of [...rowCache.keys()]) if (!keep.has(k)) rowCache.delete(k);
+      const same = trs.length === body.children.length && trs.every((tr, i) => body.children[i] === tr);
+      if (!same) put(body, ...trs);
       sumUp();
     };
     const openN = () => net.filter((p) => p.quantity).length;
@@ -352,7 +387,7 @@
       net.length ? card(null, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Product', 'Instrument', 'Qty', 'Avg.', 'LTP', 'Unrealised', 'Realised', 'P&L', ''].map((x, k) => h('th', { class: k >= 3 && k <= 8 ? 'n' : '' }, x)))), body), h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, 'LTP and P&L move with live ticks. P&L includes estimated charges (STT, exchange, GST, stamp, DP). Exit cancels that symbol\'s open orders (stop-losses) first, then squares off. MIS positions are squared off by the broker near 15:20 IST.')) : card(null, h('div', { class: 'empty' }, "You don't have any positions yet. Hover a watchlist row and press B / S.")),
       !isLive() && net.length ? h('button', { onclick: async () => { if (confirm('Reset the paper account (orders, trades and positions)?')) { await call('resetPaper'); render(); } } }, 'Reset paper account') : null);
     draw(net);
-    let busy = false; const reload = async () => { if (busy || S.tab !== 'positions') return; busy = true; try { const p2 = await safe(T.invoke('positions')); if (p2) { const before = openN(); net = p2.net || []; if ((openN() > 0) !== (before > 0)) render(); else draw(net); } } finally { busy = false; } };
+    let busy = false; const reload = async () => { if (busy || S.tab !== 'positions') return; busy = true; try { const p2 = await safe(T.invoke('positions')); if (p2) { const before = openN(); net = p2.net || []; if ((openN() > 0) !== (before > 0)) whenIdle(() => { if (S.tab === 'positions') render(); }); else draw(net); } } finally { busy = false; } };
     V.positions.refresh = reload; V.positions.current = () => net;
     V.positions.onTicks = () => { let any = false; for (const r of refs.values()) { const n = withTick(r.base); if (n.live && n.last_price !== r.cur.last_price) { r.cur = n; paint(r); any = true; } } if (any) sumUp(); };
     viewTimer = setInterval(reload, 5000);
@@ -398,8 +433,15 @@
   };
 
   // ---------- render loop ----------
-  async function render() {
-    const root = $('#view'); clearInterval(viewTimer); viewTimer = null; destroyCharts();
+  let rendering = null; let renderAgain = false;
+  /** One render at a time: a render requested while one is running is coalesced into one more pass afterwards. */
+  function render() {
+    if (rendering) { renderAgain = true; return rendering; }
+    rendering = (async () => { try { do { renderAgain = false; await render1(); } while (renderAgain); } finally { rendering = null; } })();
+    return rendering;
+  }
+  async function render1() {
+    const root = $('#view'); root.dataset.view = S.tab; clearInterval(viewTimer); viewTimer = null; destroyCharts();
     for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].refresh = null; V[k].current = null; }
     put(root, ); root.scrollTop = 0;
     if (S.ST && !S.ST.disclaimerAccepted && S.tab !== 'about') { root.append(h('div', { class: 'disclaimer' }, S.ST.disclaimer), h('button', { class: 'pri', onclick: async () => { await call('acceptDisclaimer'); await refresh(); render(); } }, 'I understand and accept')); return; }
@@ -422,10 +464,17 @@
   T.on('trd:news', (n) => toast(`${n.symbol}: ${n.item.title}`));
   T.on('trd:tomorrow', (t) => { const first = !tomorrow; tomorrow = t; renderTabs(); if (first) toast(`Tomorrow's list is ready (${t.rows.length} symbols, ${t.counts.plans} plans).`); if (S.tab === 'tomorrow' && !document.activeElement.matches('input,select')) render(); });
   for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, () => { if (['rules', 'planner'].includes(S.tab) && !hasModal() && !document.activeElement.matches('input,select')) render(); });
+  // v0.11 QA (#7): background re-renders wait until the pointer is idle – a view rebuilt between mousedown and mouseup
+  // swallows that click (e.g. the second Cancel right after the first).
+  let ptrDown = false; let ptrAt = 0;
+  document.addEventListener('pointerdown', () => { ptrDown = true; ptrAt = performance.now(); }, true);
+  document.addEventListener('pointerup', () => { ptrDown = false; ptrAt = performance.now(); }, true);
+  function whenIdle(fn, gap = 350) { const tryRun = () => { const wait = ptrDown ? gap : ptrAt + gap - performance.now(); if (wait > 0) setTimeout(tryRun, Math.min(wait, gap)); else fn(); }; tryRun(); }
+  J.whenIdle = whenIdle;
   { let rt = 0; T.on('trd:order', (u) => {
     if (S.tab === 'positions' && V.positions.refresh) { clearTimeout(rt); rt = setTimeout(() => V.positions.refresh(), 60); return; }
     if (S.tab !== 'orders' || hasModal() || document.activeElement.matches('input,select')) return;
-    const what = V.orders.onOrder ? V.orders.onOrder(u || {}) : 'new'; if (what !== 'none') { clearTimeout(rt); rt = setTimeout(render, what === 'move' ? 250 : 0); }
+    const what = V.orders.onOrder ? V.orders.onOrder(u || {}) : 'new'; if (what !== 'none') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'orders') render(); }), what === 'move' ? 250 : 0); }
   }); }
 
   // ---------- keyboard ----------

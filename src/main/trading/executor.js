@@ -60,6 +60,20 @@ class Executor {
     if (t && (t.mods || 0) >= MAX_MODS) return { ok: false, code: 'mods', reason: `Kite allows ${MAX_MODS} modifications per order – cancel and place a new order.` };
     if (!this.guard.rateOk({ exit: source === 'exit' || source === 'manual' })) return { ok: false, code: 'rate', reason: 'Rate limit – modify retried on the next tick.' };
     this.guard.recordOp();
+    if (/^PAPERAMO/.test(id)) { // paper AMO: still held by Jiv until the open → change it in place; once released, modify the paper order it became
+      const a = this.paperAmo.find((x) => x.order_id === id);
+      if (a && a.status === 'AMO REQ RECEIVED') {
+        if (clean.order_type === 'MARKET') delete a.order.price; Object.assign(a.order, clean); if (t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }
+        this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: true });
+        this.onUpdate({ order_id: id, status: 'AMO REQ RECEIVED', filled_quantity: 0, modified: true, price: a.order.price, trigger_price: a.order.trigger_price, quantity: a.order.quantity }, t || null);
+        return { ok: true };
+      }
+      if (!(a && a.paperId)) { this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: false }); return { ok: false, reason: 'Order is not open.' }; }
+      const r2 = this.paper.modify(a.paperId, clean); this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: r2.ok });
+      if (r2.ok && t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }
+      if (r2.fill) this.emitAlias({ order_id: a.paperId, status: 'COMPLETE', filled_quantity: r2.fill.quantity, average_price: r2.fill.price });
+      return { ok: r2.ok, reason: r2.reason };
+    }
     if (/^PAPER/.test(id)) {
       const r = this.paper.modify(id, clean); this.audit({ kind: 'order', action: 'modify', live: false, source, order_id: id, patch: clean, ok: r.ok });
       if (r.ok && t) { Object.assign(t.order, clean); t.mods = (t.mods || 0) + 1; }

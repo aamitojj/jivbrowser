@@ -102,6 +102,11 @@ function createTrading(deps) {
   // deps.isPackaged comes from main.js (app.isPackaged). v0.11 QA fix: the old check read an electron app object that main never passed,
   // so the mock was silently off even in QA. Missing/undefined still means "packaged" (fail closed).
   const MOCK_KITE = mockConfig(process.env, { allow: mockAllowed({ isPackaged: deps.isPackaged }) });
+  // QA switches: only with the local mock (so never in a packaged build). JIV_QA_MARKET_OPEN=1 → NSE treated as open;
+  // JIV_QA_SEED=1 → PAPER gets 3 open positions (one with a stop-loss order) and a watchlist with INFY/SBIN/TCS.
+  const QA = Object.freeze({ marketOpen: !!MOCK_KITE && process.env.JIV_QA_MARKET_OPEN === '1', seed: !!MOCK_KITE && process.env.JIV_QA_SEED === '1' });
+  market.setQaMarketOpen(QA.marketOpen);
+  if (QA.marketOpen || QA.seed) console.warn(`[jiv-trade] QA switches: market-open override ${QA.marketOpen ? 'ON' : 'off'} · paper seed ${QA.seed ? 'ON' : 'off'}`);
   if (MOCK_KITE) console.warn(`[jiv-trade] MOCK Kite active (unpackaged QA build): REST ${MOCK_KITE.root} · WS ${MOCK_KITE.ws || '-'} · login ${MOCK_KITE.login || '-'}`);
   const kiteOpts = () => (MOCK_KITE ? { root: MOCK_KITE.root, ca: MOCK_KITE.ca } : {});
   if (MOCK_KITE && process.env.JIV_KITE_MOCK_APIKEY && process.env.JIV_KITE_MOCK_SECRET && !secrets().apiKey) setSecrets({ apiKey: process.env.JIV_KITE_MOCK_APIKEY, apiSecret: process.env.JIV_KITE_MOCK_SECRET });
@@ -157,6 +162,36 @@ function createTrading(deps) {
   async function logout() { try { if (kite) await kite.logout(); } catch { /* ignore */ } setSecrets({ accessToken: null, expiresAt: null }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('logout'); audit({ kind: 'session', action: 'logout' }); pushState(); return session_(); }
 
   // ---------- instruments ----------
+  /** Paper positions carry the instrument token (live LTP/P&L in Positions) and keep those tokens subscribed. */
+  function paperPositions() {
+    let added = false;
+    const out = paper.positions().map((p) => { const i = findSym(p.exchange, p.tradingsymbol); if (!i) return p; const tok = Number(i.instrument_token); if (p.quantity && !posSubs.has(tok)) { posSubs.add(tok); added = true; } return { ...p, instrument_token: tok }; });
+    if (added) resubscribe(); return out;
+  }
+  let qaSeeded = false;
+  /** QA seed (see QA above): runs once per launch, after the instruments are known; positions only if PAPER has none open. */
+  function qaSeed() {
+    if (!QA.seed || qaSeeded || S.mode !== 'paper') return null;
+    const inst = ['INFY', 'SBIN', 'TCS'].map((s) => findSym('NSE', s)); if (inst.some((x) => !x)) return null; // instruments not loaded yet
+    qaSeeded = true;
+    const wl = S.watchlists[0] || (S.watchlists[0] = { name: 'Watchlist', items: [] });
+    for (const i of inst) if (!wl.items.some((x) => Number(x.instrument_token) === Number(i.instrument_token))) wl.items.push({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token });
+    // top up whatever is missing, so a QA pass that exited some positions gets them back on the next launch
+    const FALLBACK = { INFY: 1525.3, SBIN: 812.35, TCS: 3120.4 }; // mock prices if no tick yet
+    const px = (i) => { const t = lastTick.get(i.instrument_token); return (t && t.last_price) || Number(i.last_price) || FALLBACK[i.tradingsymbol]; };
+    const mk = (i, o) => { paper.setTick(`${i.exchange}:${i.tradingsymbol}`, { last_price: px(i) }); return paper.place({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, tag: 'qaseed', ...o }); };
+    const openPos = (sym) => paper.positions().some((p) => p.tradingsymbol === sym && p.quantity);
+    const want = [[inst[0], 'BUY', 10, 'CNC'], [inst[1], 'BUY', 25, 'MIS'], [inst[2], 'SELL', 5, 'MIS']];
+    const added = [];
+    for (const [i, side, q, product] of want) if (!openPos(i.tradingsymbol)) { mk(i, { transaction_type: side, quantity: q, product, order_type: 'MARKET' }); added.push(i.tradingsymbol); }
+    const sbin = paper.positions().find((p) => p.tradingsymbol === 'SBIN' && p.quantity > 0);
+    if (sbin && !paper.openOrders().some((o) => o.tradingsymbol === 'SBIN' && /^SL/.test(o.order_type))) { mk(inst[1], { transaction_type: 'SELL', quantity: sbin.quantity, product: sbin.product, order_type: 'SL-M', trigger_price: prep.roundTick(px(inst[1]) * 0.98, Number(inst[1].tick_size) || 0.05, 'down') }); added.push('SBIN SL-M'); } // protective stop on SBIN
+    const seeded = added.length > 0;
+    for (const i of inst) posSubs.add(Number(i.instrument_token));
+    save(); resubscribe(); pushState(); audit({ kind: 'qa', action: 'seed', positions: seeded });
+    console.warn(`[jiv-trade] QA seed: watchlist INFY/SBIN/TCS · ${seeded ? 'added ' + added.join(', ') : 'PAPER positions + SBIN stop already present'}`);
+    return { seeded, added };
+  }
   async function loadInstruments(force) {
     const day = market.ist(now()).date; const file = path.join(userData, 'trading-instruments.json'); let cached = null;
     try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { cached = null; }
@@ -168,6 +203,7 @@ function createTrading(deps) {
     } else if (cached) instruments = cached.list;
     for (const i of instruments) tokenMap.set(i.instrument_token, i);
     instCache.load(instruments);
+    try { qaSeed(); } catch (e) { audit({ kind: 'qa', action: 'seed', error: e.message }); }
     return { count: instruments.length, day: cached && !force ? cached.day : day };
   }
   function search(q, { exchange, limit = 30 } = {}) {
@@ -653,7 +689,7 @@ function createTrading(deps) {
       compliance: ['From 1 Apr 2026 Zerodha accepts API orders only from your whitelisted static IP (Kite Connect developer dashboard → Profile → IP Whitelist; one change per week).', 'Kite/SEBI: at most 10 orders per second per client (place, modify and cancel all count) and 400 per minute; Jiv never exceeds 8/s and 300/min.', 'Market and SL-M orders must carry market protection; Jiv always sends it (automatic unless you set a %). Protection 0 is not allowed.', 'Max 25 modifications per order; then cancel and place a new one.'] };
   }
   function state() {
-    return { secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { qa: QA.marketOpen || QA.seed ? { ...QA } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -756,7 +792,7 @@ function createTrading(deps) {
     },
     fastStatus: () => fastStatus(),
     orders: async () => (S.mode === 'live' && kite ? kite.orders() : paper.orders().concat(exec.paperAmo.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })))),
-    positions: async () => { if (!(S.mode === 'live' && kite)) return { net: paper.positions(), day: paper.positions(), dayPnl: paper.dayPnl() }; const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
+    positions: async () => { if (!(S.mode === 'live' && kite)) { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
     holdings: async () => (kite ? kite.holdings() : []),
     margins: async () => (kite ? kite.margins() : null),
     gtts: async () => (S.mode === 'live' && kite ? kite.gtts() : exec.gttList()),
@@ -845,6 +881,6 @@ function createTrading(deps) {
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

@@ -94,17 +94,30 @@
   J.modifyOrder = modifyOrder;
 
   // ---------- open queue card (Orders tab) ----------
+  // v0.11 QA (#5): the card redraws itself from every trd:queue push (add / remove / fire) – table when there are rows,
+  // the empty note when there are none (no orphan header row) – and there is ONE listener for the whole session.
+  let qLive = null;
+  T.on('trd:queue', (l) => { if (qLive && document.body.contains(qLive.c)) qLive.set(l); });
   J.queueCard = async () => {
-    const q = (await safe(T.invoke('queueList'))) || { list: [] }; const body = h('tbody');
+    const q = (await safe(T.invoke('queueList'))) || { list: [] }; const holder = h('div', { class: 'qbody' });
     const cd = (at) => { const ms = at - (Date.now() + (q.clockOffset || 0)); if (ms <= 0) return 'now'; const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600); const mm = Math.floor((s % 3600) / 60); return `${hh ? hh + 'h ' : ''}${mm}m ${s % 60}s`; };
-    const draw = () => body.replaceChildren(...q.list.map((x) => h('tr', {}, h('td', {}, new Date(x.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })), h('td', {}, x.label), h('td', {}, x.order.order_type + (x.order.price ? ' @ ₹' + x.order.price : '')), h('td', {}, h('span', { class: 'tag ' + (x.mode === 'live' ? 'hi' : 'off') }, x.mode.toUpperCase())),
+    const row = (x) => h('tr', { 'data-qid': x.id }, h('td', {}, new Date(x.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })), h('td', {}, x.label), h('td', {}, x.order.order_type + (x.order.price ? ' @ ₹' + x.order.price : '')), h('td', {}, h('span', { class: 'tag ' + (x.mode === 'live' ? 'hi' : 'off') }, x.mode.toUpperCase())),
       h('td', {}, h('span', { class: 'tag ' + (x.state === 'sent' ? 'pos' : ['failed', 'expired'].includes(x.state) ? 'neg' : '') }, x.state), x.ackMs != null ? h('span', { class: 'mut' }, ` +${x.ackMs} ms after open`) : null, x.log && x.log.length ? h('div', { class: 'mut', style: 'font-size:11px' }, x.log[x.log.length - 1]) : null, x.result && x.result.plain ? h('div', { class: 'mut', style: 'font-size:11px' }, x.result.plain) : null),
-      h('td', { class: 'n cd', 'data-at': x.at }, ['queued', 'retrying'].includes(x.state) ? cd(x.at) : ''), h('td', {}, ['queued', 'retrying'].includes(x.state) ? h('button', { onclick: async () => { q.list = await call('queueRemove', { id: x.id }); draw(); } }, 'Remove') : null))));
-    draw(); const off = q.clockOffset == null ? 'clock not checked yet' : `PC clock ${q.clockOffset >= 0 ? 'behind' : 'ahead'} internet time by ${Math.abs(q.clockOffset)} ms (${q.clockSource}) – corrected`;
-    const c = card(['Open queue – fires at 09:15:00.000 IST', h('span', { class: 'mut', style: 'font-weight:400;font-size:12px;margin-left:8px' }, off)], q.list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Fires at', 'Order', 'Type', 'Mode', 'State', 'In', ''].map((x) => h('th', {}, x)))), body) : h('div', { class: 'empty' }, 'Nothing queued. Outside market hours the order window shows "⏰ Queue for 09:15".'),
+      h('td', { class: 'n cd', 'data-at': x.at }, ['queued', 'retrying'].includes(x.state) ? cd(x.at) : ''),
+      h('td', {}, ['queued', 'retrying'].includes(x.state) ? h('button', { onclick: async (e) => { e.currentTarget.disabled = true; try { set(await T.invoke('queueRemove', { id: x.id })); } catch (er) { e.currentTarget.disabled = false; toast(errText(er), 'err'); } } }, 'Remove') : null));
+    function set(list) {
+      q.list = Array.isArray(list) ? list : (list && list.list) || [];
+      holder.replaceChildren(q.list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Fires at', 'Order', 'Type', 'Mode', 'State', 'In', ''].map((x) => h('th', {}, x)))), h('tbody', {}, q.list.map(row)))
+        : h('div', { class: 'empty' }, 'Nothing queued. Outside market hours the order window shows "⏰ Queue for 09:15".'));
+      if (c.badge) c.badge.textContent = q.list.length ? ` (${q.list.length})` : '';
+    }
+    const off = q.clockOffset == null ? 'clock not checked yet' : `PC clock ${q.clockOffset >= 0 ? 'behind' : 'ahead'} internet time by ${Math.abs(q.clockOffset)} ms (${q.clockSource}) – corrected`;
+    const badge = h('span', { class: 'qn' });
+    const c = card(['Open queue', badge, ' – fires at 09:15:00.000 IST', h('span', { class: 'mut', style: 'font-weight:400;font-size:12px;margin-left:8px' }, off)], holder,
       h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, 'Jiv must be running (PC awake). A queued order fires only in the mode it was queued in. Retries (max 3) happen only when Zerodha clearly did not take the order (rate limit / market not open yet); after a timeout Jiv first looks the order up by its tag, so it is never sent twice.'));
+    c.badge = badge; c.id = 'openQueue'; set(q.list);
     c.tick = () => { for (const el of c.querySelectorAll('.cd[data-at]')) if (el.textContent) el.textContent = cd(Number(el.dataset.at)); };
-    T.on('trd:queue', (l) => { if (document.body.contains(c)) { q.list = l; draw(); } });
+    qLive = { c, set };
     return c;
   };
 

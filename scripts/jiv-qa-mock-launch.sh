@@ -16,4 +16,4 @@ export JIV_KITE_MOCK_APIKEY=${JIV_KITE_MOCK_APIKEY:-mockapikey01} JIV_KITE_MOCK_
 [ -r "$JIV_KITE_MOCK_CA" ] || { echo "mock CA $JIV_KITE_MOCK_CA missing – start scripts/mock-kite.js first" >&2; exit 1; }
 ELECTRON=./node_modules/electron/dist/electron
 [ -x "$ELECTRON" ] || ELECTRON=$(node -p "require('electron')")
-exec "$ELECTRON" .
+exec "$ELECTRON" . "$@"
