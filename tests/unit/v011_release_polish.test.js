@@ -86,3 +86,8 @@ test('renderer polish: positions header counts open vs closed, mode badge has a 
   assert.doesNotMatch(css, /#modePill::after/); assert.match(css, /#modePill \{ display:inline-block; width:124px;[^}]*text-overflow:ellipsis/);
   assert.match(js, /V\.dash\.onTicks = dashTicks;/); assert.match(js, /'Positions →'/); assert.match(js, /if \(S\.tab === 'dash'\) \{ clearTimeout\(rt\)/);
 });
+
+test('electron fuses: release builds disable --inspect, NODE_OPTIONS and ELECTRON_RUN_AS_NODE', () => {
+  const f = JSON.parse(read('package.json')).build.electronFuses;
+  assert.deepEqual(f, { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, enableNodeCliInspectArguments: false });
+});

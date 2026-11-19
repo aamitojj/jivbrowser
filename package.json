@@ -113,6 +113,11 @@
       "name": "jiv-browser"
     },
     "afterPack": "./scripts/after-pack.js",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
     "extraResources": [
       {
         "from": "vendor/tor/win-x64",
