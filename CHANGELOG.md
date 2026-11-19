@@ -1,4 +1,4 @@
-## 0.11.0 — unreleased (local build for QA)
+## 0.11.0 — 2026-11-19
 
 ### Jiv Trade: faster order placement and exits
 **Measured on a local mock Kite** with 20–60 ms round trips (`scripts/mock-kite.js` + `scripts/trade-bench.js`; full table in `docs/trade-latency-v0.11.0.md`). Medians in ms; human time such as confirm dialogs is excluded.
@@ -47,6 +47,21 @@
   - `node scripts/mock-kite.js` starts a loopback mock with REST over verified TLS (its own CA), WebSocket postbacks and ticks, a login page, a 10/s limit with 429, and a latency proxy.
   - The app uses it only when `JIV_KITE_MOCK_ROOT` (loopback https) and `JIV_KITE_MOCK_CA` are set in an unpackaged build. TLS verification is never disabled.
 - **Tests:** `tests/unit/v011_trade_speed.test.js` (22 tests), including an end-to-end mock-Kite test.
+
+### Desktop QA fixes and polish
+- Dashboard shows the Connect banner only when Kite is really not connected. Paper AMO, OPEN LIMIT and TRIGGER PENDING orders can be modified (live modify keeps the order's variety).
+- The margin estimate updates instantly. Orders render once after Cancel all, the open-queue card updates live, and the watchlist hands focus back after adding a symbol.
+- Re-renders wait for the pointer to go idle and reuse rows, so clicks are no longer dropped. Index cues follow NSE's nseindia.in redirect and are hidden when offline.
+- Kite secret storage text is platform-accurate (Windows DPAPI / macOS Keychain / Linux keyring / weaker fallback). Typed API key/secret survive a failed save.
+- Positions header shows open vs closed counts, e.g. "Positions (2 open · 1 closed)". Closed rows sit below, dimmed, and can be hidden.
+- The mode badge has a fixed-width slot, so PAPER/LIVE no longer shifts the tabs.
+- The Dashboard's open positions and Today's P&L follow ticks and link to Positions. A released paper AMO is listed once (tagged AMO), not twice.
+
+### Release-build lockdown
+- Packaged builds refuse `--remote-debugging-port/-pipe/-address`, `--remote-allow-origins` and `--inspect*`: the app exits before any window or port opens.
+- Packaged builds also strip `JIV_KITE_MOCK_*` and `JIV_QA_*` from the environment. The trading host additionally ignores the mock and the QA switches unless `app.isPackaged === false`.
+- Electron fuses: `runAsNode`, `NODE_OPTIONS` and `--inspect` arguments are disabled in release builds.
+- `scripts/` (mock Kite, QA launcher) is not packaged. Tests: `tests/unit/v011_release_polish.test.js`.
 
 ## 0.10.0 — 2026-11-15
 
