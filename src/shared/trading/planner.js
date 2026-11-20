@@ -1,4 +1,5 @@
 'use strict';
+const { rupee } = require('./fmt');
 /**
  * Pre-market Order Planner – a pure state machine. The host executes the returned actions and feeds events back.
  *
@@ -73,6 +74,16 @@ function slParams(p, qty, marketProtection = -1) {
 function targetParams(p, qty) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: exitSide(p), quantity: qty, product: p.product, order_type: 'LIMIT', price: num(p.target.price), validity: 'DAY', tag: TAG }; }
 function gttParams(p, qty, ltp) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, ltp: num(ltp) || refPrice(p), qty, product: p.product, side: p.side, target: num(p.target.price), stop: num(p.stop.trigger), ...(num(p.tick) > 0 ? { tick: num(p.tick) } : {}) }; }
 
+/** v0.12 QA round 2 (#8): a profit-plan entry is a price to REACH. BUY above the LTP (breakout) → SL-limit with trigger = entry
+ *  (waits until the price rises to it, instead of a LIMIT that fills at once); BUY at/below the LTP → plain LIMIT (stays OPEN
+ *  until the price comes down). Mirrored for SELL. Returns the entry spec to send. */
+function autoEntry(p, ltp) {
+  const e = p.entry || {}; const px = num(e.price); const l = num(ltp); if (!e.auto || !(px > 0) || !(l > 0)) return e;
+  const t = num(p.tick) > 0 ? num(p.tick) : 0.05; const r = (x, up) => Math.round((up ? Math.ceil(x / t - 1e-9) : Math.floor(x / t + 1e-9)) * t * 100) / 100;
+  if (p.side === 'BUY' && px > l) return { ...e, type: 'SL', trigger: px, price: r(px * 1.002, true) };
+  if (p.side === 'SELL' && px < l) return { ...e, type: 'SL', trigger: px, price: r(px * 0.998, false) };
+  return { ...e, type: 'LIMIT' };
+}
 class Planner {
   constructor({ now = () => Date.now(), marketProtection = -1 } = {}) { this.now = now; this.mp = marketProtection; this.plans = new Map(); this.byOrder = new Map(); this.seq = 0; }
   log(p, msg) { p.log.push({ t: this.now(), msg }); if (p.log.length > 100) p.log.shift(); }
@@ -91,6 +102,7 @@ class Planner {
   arm(id, { ltp } = {}) {
     const p = this.plans.get(id); if (!p) throw new Error('No such plan'); if (p.state !== 'draft') throw new Error('Plan already ' + p.state);
     if (p.mode === 'local') { p.state = 'armed'; this.log(p, 'armed – fires on the first qualifying tick after 09:15'); return []; }
+    if (p.entry && p.entry.auto && num(ltp) > 0) { const e2 = autoEntry(p, ltp); if (e2.type !== p.entry.type) { if (p.prebuiltBody) p.prebuiltBody.entry = undefined; this.log(p, `entry ${e2.type === 'SL' ? 'is beyond the price – stop-limit entry' : 'at/better than the price – LIMIT'}`); } p.entry = e2; p.prebuilt.entry = entryParams(p, this.mp); }
     const v = market.varietyNow(this.now(), p.exchange, { orderType: p.entry.type });
     if (!v.variety) throw new Error(v.reason || 'Orders cannot be placed right now.');
     p.state = 'entry_pending'; p.variety = v.variety; this.log(p, `sending entry as ${v.variety.toUpperCase()}${v.amo ? ' – ' + v.amo.note : ''}`);
@@ -116,7 +128,8 @@ class Planner {
       const ok = w.type === 'open' || (w.type === 'ltp_above' && px >= num(w.level)) || (w.type === 'ltp_below' && px <= num(w.level));
       if (!ok) continue;
       p.state = 'entry_pending'; p.variety = 'regular'; p.firedTick = tick.recv_ts || this.now();
-      this.log(p, `trigger met at ₹${px} – sending entry`);
+      if (p.entry && p.entry.auto) { const e2 = autoEntry(p, px); if (e2.type !== p.entry.type) this.log(p, e2.type === 'SL' ? `entry ${rupee(num(p.entry.price))} is beyond the price ${rupee(px)} – sending a stop-limit entry (waits for the price to reach it)` : 'entry at/better than the price – LIMIT stays open until filled'); if (e2.type !== p.entry.type && p.prebuiltBody) p.prebuiltBody.entry = undefined; p.entry = e2; p.prebuilt.entry = entryParams(p, this.mp); }
+      this.log(p, `trigger met at ${rupee(px)} – sending entry`);
       out.push({ op: 'place', role: 'entry', variety: 'regular', order: p.prebuilt.entry, plan: p.id, tick });
     }
     return out;
@@ -162,7 +175,7 @@ class Planner {
     if (role === 'sl' || role === 'target') {
       const other = role === 'sl' ? 'target' : 'sl';
       if (st === 'COMPLETE') {
-        p.state = 'done'; p.outcome = role === 'sl' ? 'stop' : 'target'; p.exitPrice = num(u.average_price); this.log(p, `${role === 'sl' ? 'stop-loss' : 'target'} filled at ₹${p.exitPrice} – cancelling the other leg`);
+        p.state = 'done'; p.outcome = role === 'sl' ? 'stop' : 'target'; p.exitPrice = num(u.average_price); this.log(p, `${role === 'sl' ? 'stop-loss' : 'target'} filled at ${rupee(p.exitPrice)} – cancelling the other leg`);
         return p.orders[other] ? [{ op: 'cancel', role: other, orderId: p.orders[other], plan: p.id }] : [];
       }
       if (st === 'REJECTED' || (st === 'CANCELLED' && !p.cancelling)) { p.state = 'unprotected'; return [{ op: 'alert', level: 'critical', text: `${p.tradingsymbol}: ${role} order ${st.toLowerCase()} (${u.status_message || ''}). Position may be unprotected.`, plan: p.id }]; }
@@ -170,7 +183,7 @@ class Planner {
     return [];
   }
   protect(p, qty, price) {
-    p.filledQty = qty; p.fillPrice = price; p.state = 'protecting'; this.log(p, `entry filled ${qty} @ ₹${price}`);
+    p.filledQty = qty; p.fillPrice = price; p.state = 'protecting'; this.log(p, `entry filled ${qty} @ ${rupee(price)}`);
     if (p.mode === 'server') {
       if (p.gttId) { p.state = 'protected'; return qty !== p.qty ? [{ op: 'alert', level: 'warn', text: `${p.tradingsymbol}: entry partly filled (${qty}/${p.qty}); upfront GTT is for ${p.qty}. Review it.`, plan: p.id }] : []; }
       return [{ op: 'gtt', role: 'oco', params: gttParams(p, qty, price), plan: p.id }];
@@ -191,12 +204,12 @@ class Planner {
     const p = this.plans.get(id); if (!p) throw new Error('No such plan'); if (FINAL.has(p.state)) throw new Error('Plan already ' + p.state);
     const t = num(trigger); if (!(t > 0)) throw new Error('Give a valid stop-loss price.');
     const ref = num(ltp) || num(p.fillPrice) || refPrice(p);
-    if (ref > 0 && p.side === 'BUY' && t >= ref) throw new Error(`For a BUY the stop-loss must be below the current price (₹${ref}).`);
-    if (ref > 0 && p.side === 'SELL' && t <= ref) throw new Error(`For a SELL the stop-loss must be above the current price (₹${ref}).`);
+    if (ref > 0 && p.side === 'BUY' && t >= ref) throw new Error(`For a BUY the stop-loss must be below the current price (${rupee(ref)}).`);
+    if (ref > 0 && p.side === 'SELL' && t <= ref) throw new Error(`For a SELL the stop-loss must be above the current price (${rupee(ref)}).`);
     const live = ['protected', 'protecting', 'unprotected'].includes(p.state);
     if (p.mode === 'server' && (p.gttId || live)) throw new Error('This plan\'s stop-loss is a GTT on Zerodha – change it in Kite → GTT (or cancel the plan and make a new one).');
     const old = num(p.stop.trigger); p.stop = { ...p.stop, trigger: t }; p.prebuilt.sl = slParams(p, p.qty, this.mp);
-    this.log(p, `stop-loss moved ₹${old} → ₹${t}`);
+    this.log(p, `stop-loss moved ${rupee(old)} → ${rupee(t)}`);
     if (!live) return { acts: [], old };
     const acts = [];
     if (p.orders.sl) { acts.push({ op: 'cancel', role: 'sl', orderId: p.orders.sl, plan: p.id }); this.byOrder.delete(String(p.orders.sl)); delete p.orders.sl; }
@@ -239,4 +252,4 @@ function pendingLegs(plans) {
   }
   return out;
 }
-module.exports = { pendingLegs, Planner, validatePlan, entryParams, slParams, targetParams, gttParams, ntpOffset, TAG };
+module.exports = { autoEntry, pendingLegs, Planner, validatePlan, entryParams, slParams, targetParams, gttParams, ntpOffset, TAG };

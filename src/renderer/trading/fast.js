@@ -4,7 +4,7 @@
    Loaded after pro.js, before trading.js. Talks to main only via window.trd; every order still goes through
    main's RiskGuard; one-click is opt-in per session and LIVE confirms in main unless it is on. */
 (function () {
-  const J = window.J; const { T, h, card, toast, call, safe, inr, S, V, openModal, closeModal, errText } = J;
+  const J = window.J; const { T, h, card, toast, call, safe, S, V, openModal, closeModal, errText } = J;
   const isLive = () => J.isLive();
   const fastOn = () => !!(S.ST && S.ST.fast && S.ST.fast.oneClick);
 
@@ -23,7 +23,7 @@
     r.placed = (id, ms) => { r.id = id ? String(id) : null; if (r.id) byId.set(r.id, r); if (!r.done) fin('sent', `placed in ${fmt(ms)}`); const early = r.id && pendingUpd.get(r.id); if (early) { pendingUpd.delete(r.id); upd(early); } };
     r.fail = (why) => fin('bad', 'not sent', why);
     r.update = (u) => {
-      if (u.status === 'COMPLETE') fin('ok', `filled${u.average_price ? ' @ ₹' + inr(u.average_price) : ''}`, `${fmt(performance.now() - r.t0)} from click`);
+      if (u.status === 'COMPLETE') fin('ok', `filled${u.average_price ? ' @ ' + J.rupee(u.average_price) : ''}`, `${fmt(performance.now() - r.t0)} from click`);
       else if (u.status === 'REJECTED') fin('bad', 'rejected', u.plain || u.status_message || '');
       else if (u.status === 'CANCELLED') fin('cx', 'cancelled');
       else if (!r.done) fin('sent', String(u.status || '').toLowerCase().replace(/_/g, ' ') || 'open');

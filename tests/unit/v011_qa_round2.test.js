@@ -96,7 +96,7 @@ test('QA switches work only in an unpackaged build with the local mock; never in
   try {
     for (const p of [true, undefined]) { const t = host(p, env); assert.equal(t.state().qa, null, `isPackaged=${p}`); assert.notEqual(market.status(AMO_TIME).session, 'open'); t._internals.useInstruments(INST); assert.equal(t._internals.paper.positions().length, 0, 'no seed'); }
     const { JIV_KITE_MOCK_ROOT: _r, ...noMock } = env; const t2 = host(false, noMock); assert.equal(t2.state().qa, null, 'no mock ⇒ no QA switches'); // eslint-disable-line no-unused-vars
-    const t = host(false, env); assert.deepEqual(t.state().qa, { marketOpen: true, seed: true });
+    const t = host(false, env); assert.deepEqual(t.state().qa, { marketOpen: true, marketClosed: false, seed: true });
     const st = market.status(AMO_TIME); assert.equal(st.session, 'open'); assert.equal(st.canTrade, true); assert.match(st.label, /QA override/);
     assert.equal(market.varietyNow(AMO_TIME).variety, 'regular');
   } finally { market.setQaMarketOpen(false); }
@@ -154,8 +154,9 @@ test('#3 margin: instant local estimate on every change, stale replies dropped; 
   assert.equal(marginEstimate({ quantity: 0, price: 10 }), null);
 });
 test('#4 renders are serialised (no duplicate Orders panel after Cancel all)', () => {
-  assert.match(TR, /function render\(\) \{\n {4}if \(rendering\) \{ renderAgain = true; return rendering; \}/);
-  assert.match(TR, /do \{ renderAgain = false; await render1\(\); \} while \(renderAgain\);/);
+  // v0.12 QA round 2: still serialised per tab; a different tab no longer waits for a slow view
+  assert.match(TR, /function render\(\) \{\n {4}if \(rendering && renderingTab === S\.tab\) \{ renderAgain = true; return rendering; \}/);
+  assert.match(TR, /do \{ renderAgain = false; await render1\(\); \} while \(renderAgain && S\.tab === myTab\);/);
 });
 test('#5 open queue card redraws from every trd:queue push (one listener) and shows the empty note, not an empty header', () => {
   assert.equal((FAST.match(/T\.on\('trd:queue'/g) || []).length, 1);

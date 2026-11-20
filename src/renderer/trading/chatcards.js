@@ -10,7 +10,8 @@
     return e;
   }
   const ok = (x) => x != null && x !== '' && Number.isFinite(Number(x));
-  const inr = (x, d = 2) => (!ok(x) ? '–' : '₹' + Number(x).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
+  // same format as src/shared/trading/fmt.js rupee() – "₹1,599.10", "−₹12.50" (this file also runs in the main window, without window.J)
+  const inr = (x, d = 2) => { if (!ok(x)) return '–'; const s2 = Number(x).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }); return s2.startsWith('-') ? '−₹' + s2.slice(1) : '₹' + s2; };
   const money = (x) => (!ok(x) ? '–' : (x >= 0 ? '+' : '−') + inr(Math.abs(x)));
   const pc = (x) => (!ok(x) ? '' : ` (${x >= 0 ? '+' : ''}${Number(x).toFixed(2)}%)`);
   const sideB = (s) => h('span', { class: 'jc-side ' + (s === 'SELL' ? 'sell' : 'buy') }, s);

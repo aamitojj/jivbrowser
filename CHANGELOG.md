@@ -1,5 +1,17 @@
 ## 0.12.0 — unreleased (local build for QA)
 
+### Desktop QA round 2 fixes
+- **No more ~60 s freeze after login.** The cause was the renderer: one slow view (Plan tomorrow waiting for the next-day analysis) held the render queue, so every tab stayed on its skeleton. Now a slow view never blocks another tab, Plan tomorrow never waits for the analysis, and the analysis runs in the background after login (3 symbols at a time, candles fetched once per symbol, news capped at 4 s, yields between symbols). Progress shows only in the Plan tomorrow card. QA builds log the time-to-interactive after login and the build's longest main-thread stall.
+- **Stop-loss shown = stop-loss moved.** The row, −/+ and "SL → cost" now use the same order (the newest open one); a just-modified price is shown at once; several SL / target orders for one position are flagged ("2 SLs!", with each price in the tooltip) and the toast says how many were not moved.
+- **Sent / queued plan rows are remembered** (across tab switches and restarts); sending the same plan again is blocked until you click "Place again". A cancelled plan can be placed again normally.
+- Plan tomorrow form edits survive tab switches.
+- One price format everywhere (₹1,599.10): toasts, confirmations, plan notes, planner log, SL/target fields.
+- Orders: new Price column (limit / trigger); Avg. price shows "–" until something is filled.
+- R:R shows the real after-charges value ("1:1.9 net"; the price R:R is in the tooltip).
+- "⏰ Queue for 09:15" is always offered on plan rows and for the whole day plan (outside market hours it is the only option). A profit-plan entry now waits for its price: BUY above the LTP goes as a stop-limit (trigger = entry), BUY at/below the LTP as a LIMIT that stays open (mirrored for SELL).
+- QA: `JIV_QA_MARKET_CLOSED=1` (or `JIV_QA_MARKET_OPEN=0`) treats the market as closed with the AMO window open and the next session on the next trading day (mock + unpackaged only, like the other QA switches).
+- Polish: tab labels reserve their bold width and the badge slot is fixed, so the tab row never shifts; dark-theme primary / buy / sell buttons have ≥ 4.5:1 contrast; SL/target fields show 2 decimals.
+
 ### Desktop QA round 1 fixes
 - **Plan tomorrow returned 0 rows ("Kite HTTP 200")** – the mock Kite answered `/instruments/historical/…` with the instruments CSV. It now returns the real Kite shape (`{status:'success', data:{candles:[[ts,o,h,l,c,v]…]}}`, ISO `+0530` stamps, weekdays, ending at the LTP). Jiv parses candles robustly (Kite arrays, bare arrays, objects, epoch s/ms; bad rows dropped; sorted) and a 200 that is not JSON now reads "Kite sent an unexpected reply… (not JSON)", never "HTTP 200". Ready trade plans / Bias split had the same cause.
 - **Literal "null" in Plan results and the Positions Target column** – every DOM insert in the Trade UI now drops null/undefined/false.

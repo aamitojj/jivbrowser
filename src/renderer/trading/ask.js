@@ -31,9 +31,9 @@
   async function goalCard() {
     let g = null; try { g = await T.invoke('goalState'); } catch { /* ignore */ }
     const s = (g && g.settings) || {}; const p = g && g.plan; const r = g && g.run;
-    const line = r && r.state === 'running' ? `Daily Goal is RUNNING (${g.mode.toUpperCase()}): net ₹${J.inr(r.pnl.net, 0)} of ₹${J.inr(s.target, 0)} target, max loss ₹${J.inr(s.maxLoss, 0)}.`
-      : p && !p.approvedAt ? `Today's plan is ready: ${p.trades.length} trade(s), ~₹${J.inr(p.totals.target, 0)} at targets, ₹${J.inr(p.totals.stop, 0)} at stops (after charges). Review it and click Approve on the Daily Goal tab.`
-        : `Daily Goal: set a target (now ₹${J.inr(s.target || 1000, 0)}) and a max loss (₹${J.inr(s.maxLoss || 500, 0)}); Jiv builds a small plan from the scanners and, after ONE approval click from you, runs it in ${g && g.mode === 'live' ? 'LIVE' : 'PAPER'} with stop-losses, a goal lock and a loss lock.`;
+    const line = r && r.state === 'running' ? `Daily Goal is RUNNING (${g.mode.toUpperCase()}): net ${J.rupee(r.pnl.net, 0)} of ${J.rupee(s.target, 0)} target, max loss ${J.rupee(s.maxLoss, 0)}.`
+      : p && !p.approvedAt ? `Today's plan is ready: ${p.trades.length} trade(s), ~${J.rupee(p.totals.target, 0)} at targets, ${J.rupee(p.totals.stop, 0)} at stops (after charges). Review it and click Approve on the Daily Goal tab.`
+        : `Daily Goal: set a target (now ${J.rupee(s.target || 1000, 0)}) and a max loss (${J.rupee(s.maxLoss || 500, 0)}); Jiv builds a small plan from the scanners and, after ONE approval click from you, runs it in ${g && g.mode === 'live' ? 'LIVE' : 'PAPER'} with stop-losses, a goal lock and a loss lock.`;
     return bubble('bot', line, h('div', { class: 'row' }, h('button', { class: 'pri', onclick: (e) => { if (e.isTrusted) J.go('goal'); } }, '🎯 Open Daily Goal'), h('span', { class: 'mut' }, 'No fixed daily income is guaranteed – most days will not hit the target exactly.')));
   }
   const CHIPS = ['What should I buy today?', '🎯 Daily Goal', 'Ideas for tomorrow', 'Smallcap ideas', 'Midcap ideas', 'Should I buy INFY?', 'Exit all positions', 'help'];

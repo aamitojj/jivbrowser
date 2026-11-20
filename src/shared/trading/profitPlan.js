@@ -15,7 +15,8 @@ const MARGIN = { MIS: 0.2, CNC: 1 }; // MIS ≈ 5× intraday leverage on equity 
 const DISCLAIMER = 'Calculated ideas, not investment advice. Profit is NOT guaranteed: prices can gap through a stop-loss, a limit entry may not fill, and the target may never be reached. Charges are estimates.';
 const n0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const r2 = (x) => Math.round(x * 100) / 100;
-const inr0 = (x) => '₹' + Math.round(Number(x) || 0).toLocaleString('en-IN');
+const { rupee } = require('./fmt');
+const inr0 = (x) => rupee(Number(x) || 0); // v0.12 QA round 2 (#5): one format everywhere – ₹1,599.10
 
 /** Round to the instrument tick. mode: 'near' | 'down' | 'up'. Result has no float noise (2 dp). */
 function roundTick(x, tick = 0.05, mode = 'near') {
@@ -69,7 +70,7 @@ function size({ side, entry, stop, target, lot = 1, product = 'MIS', exchange = 
   const qty = Math.max(0, Math.min(need, capQ, riskQ));
   const limitedBy = qty >= need ? null : riskQ <= capQ ? 'risk' : limQ < capQ0 ? 'limits' : 'capital';
   const out = { qty, needQty: need, capQty: capQ, riskQty: riskQ, limitedBy, meetsGoal: qty > 0 && qty >= need, rr: r2(reward / risk), marginPct: mp };
-  if (qty > 0) Object.assign(out, { profitAtTarget: r2(pnl(qty, target)), grossAtTarget: r2(qty * reward), lossAtStop: r2(-pnl(qty, stop)), grossAtStop: r2(qty * risk), margin: r2(qty * entry * mp), value: r2(qty * entry) });
+  if (qty > 0) Object.assign(out, { rrNet: Math.round((pnl(qty, target) / Math.max(0.01, -pnl(qty, stop))) * 10) / 10, profitAtTarget: r2(pnl(qty, target)), grossAtTarget: r2(qty * reward), lossAtStop: r2(-pnl(qty, stop)), grossAtStop: r2(qty * risk), margin: r2(qty * entry * mp), value: r2(qty * entry) });
   out.needRisk = r2(-pnl(need, stop));
   return out;
 }
@@ -95,11 +96,11 @@ function bracket({ side, entry, lv, tick = 0.05, minRR = 2, atrMult = 1.2 }) {
   let stop;
   if (side === 'BUY') {
     const atrStop = entry - atrMult * atr; const sw = lv && lv.support != null ? lv.support - 0.1 * atr : null;
-    if (sw != null && entry - sw >= 0.5 * atr && entry - sw <= 2 * atr) { stop = sw; why.push(`stop just below the recent swing low ₹${r2(lv.support)}`); } else { stop = atrStop; why.push(`stop ${atrMult}× ATR (₹${r2(atr)}) below entry`); }
+    if (sw != null && entry - sw >= 0.5 * atr && entry - sw <= 2 * atr) { stop = sw; why.push(`stop just below the recent swing low ${rupee(r2(lv.support))}`); } else { stop = atrStop; why.push(`stop ${atrMult}× ATR (${rupee(r2(atr))}) below entry`); }
     stop = roundTick(stop, tick, 'down');
   } else {
     const atrStop = entry + atrMult * atr; const sw = lv && lv.resistance != null ? lv.resistance + 0.1 * atr : null;
-    if (sw != null && sw - entry >= 0.5 * atr && sw - entry <= 2 * atr) { stop = sw; why.push(`stop just above the recent swing high ₹${r2(lv.resistance)}`); } else { stop = atrStop; why.push(`stop ${atrMult}× ATR (₹${r2(atr)}) above entry`); }
+    if (sw != null && sw - entry >= 0.5 * atr && sw - entry <= 2 * atr) { stop = sw; why.push(`stop just above the recent swing high ${rupee(r2(lv.resistance))}`); } else { stop = atrStop; why.push(`stop ${atrMult}× ATR (${rupee(r2(atr))}) above entry`); }
     stop = roundTick(stop, tick, 'up');
   }
   const risk = Math.abs(entry - stop);
@@ -135,8 +136,8 @@ function candidate(row, o) {
   const maxRisk = Math.min(o.maxRiskTrade, o.maxRiskDay);
   const s = size({ side: d.side, entry, stop: b.stop, target: b.target, lot, product: o.product, exchange: base.exchange, profit: o.profit, capital: o.capital, maxRisk, maxValue: o.limits && o.limits.maxOrderValue, maxQty: o.limits && o.limits.maxQty });
   let conf = n0(row.confidence) || (row.setup ? n0(row.setup.confidence) : 0) || 40; const why = [...d.why, ...b.why]; const warns = [];
-  if (d.side === 'BUY' && lv.resistance != null && lv.resistance > entry && lv.resistance < b.target) { conf -= 10; warns.push(`resistance at ₹${r2(lv.resistance)} sits before the target – the move may stall there`); }
-  if (d.side === 'SELL' && lv.support != null && lv.support < entry && lv.support > b.target) { conf -= 10; warns.push(`support at ₹${r2(lv.support)} sits before the target – the move may stall there`); }
+  if (d.side === 'BUY' && lv.resistance != null && lv.resistance > entry && lv.resistance < b.target) { conf -= 10; warns.push(`resistance at ${rupee(r2(lv.resistance))} sits before the target – the move may stall there`); }
+  if (d.side === 'SELL' && lv.support != null && lv.support < entry && lv.support > b.target) { conf -= 10; warns.push(`support at ${rupee(r2(lv.support))} sits before the target – the move may stall there`); }
   if (row.eventRisk === 'today' || row.eventRisk === 'high') { conf -= 15; warns.push('company event within a day – large, unpredictable move possible'); }
   if (lv.volRatio != null && lv.volRatio < 0.5) { conf -= 5; warns.push('volume was thin yesterday'); } else if (lv.volRatio != null && lv.volRatio >= 1.5) why.push(`volume ${lv.volRatio}× its 20-day average`);
   if (lv.gapPct != null && Math.abs(lv.gapPct) >= 3) warns.push(`gapped ${lv.gapPct > 0 ? 'up' : 'down'} ${Math.abs(lv.gapPct)}% last session`);
@@ -209,10 +210,10 @@ function nudge({ side, leg, price, ticks, tick = 0.05, ltp }) {
   const t = n0(tick) > 0 ? n0(tick) : 0.05; const p = roundTick(n0(price) + n0(ticks) * t, t); const l = n0(ltp);
   if (!(p > 0)) throw new Error('Price must be above zero.');
   if (l > 0) {
-    if (leg === 'sl' && side === 'long' && p >= l) throw new Error(`Stop-loss must stay below the last price ₹${l}.`);
-    if (leg === 'sl' && side === 'short' && p <= l) throw new Error(`Stop-loss must stay above the last price ₹${l}.`);
-    if (leg === 'target' && side === 'long' && p <= l) throw new Error(`Target must stay above the last price ₹${l}.`);
-    if (leg === 'target' && side === 'short' && p >= l) throw new Error(`Target must stay below the last price ₹${l}.`);
+    if (leg === 'sl' && side === 'long' && p >= l) throw new Error(`Stop-loss must stay below the last price ${rupee(l)}.`);
+    if (leg === 'sl' && side === 'short' && p <= l) throw new Error(`Stop-loss must stay above the last price ${rupee(l)}.`);
+    if (leg === 'target' && side === 'long' && p <= l) throw new Error(`Target must stay above the last price ${rupee(l)}.`);
+    if (leg === 'target' && side === 'short' && p >= l) throw new Error(`Target must stay below the last price ${rupee(l)}.`);
   }
   return p;
 }
@@ -229,8 +230,8 @@ function defaultExit({ side, leg, avg, ltp, atr, tick = 0.05, rr = 2, atrMult = 
 function slToCost({ side, avg, ltp, tick = 0.05 }) {
   const t = n0(tick) > 0 ? n0(tick) : 0.05; const a = n0(avg); const l = n0(ltp); if (!(a > 0) || !(l > 0)) throw new Error('Need the average price and a live price.');
   const p = side === 'long' ? roundTick(a, t, 'up') : roundTick(a, t, 'down');
-  if (side === 'long' && !(l > p)) throw new Error(`Price ₹${l} is not above your cost ₹${p} yet – a stop at cost would trigger at once.`);
-  if (side === 'short' && !(l < p)) throw new Error(`Price ₹${l} is not below your cost ₹${p} yet – a stop at cost would trigger at once.`);
+  if (side === 'long' && !(l > p)) throw new Error(`Price ${rupee(l)} is not above your cost ${rupee(p)} yet – a stop at cost would trigger at once.`);
+  if (side === 'short' && !(l < p)) throw new Error(`Price ${rupee(l)} is not below your cost ${rupee(p)} yet – a stop at cost would trigger at once.`);
   return p;
 }
 
@@ -259,7 +260,7 @@ function applyAi(p, text, { isSafe } = {}) {
 /** Planner input for one candidate. MIS → local OCO (entry, then SL-M + LIMIT target; one fills → Jiv cancels the other); CNC → server GTT OCO after the entry fills. */
 function toPlannerInput(c, { source = 'Profit plan' } = {}) {
   return { mode: c.product === 'MIS' ? 'local' : 'server', exchange: c.exchange, tradingsymbol: c.symbol, instrument_token: c.instrument_token, side: c.side, qty: c.qty, product: c.product, tick: c.tick,
-    entry: { type: 'LIMIT', price: c.entry }, stop: { type: 'SL-M', trigger: c.stop }, target: { price: c.target }, source, note: `${source}: ${c.side} ${c.qty} @ ₹${c.entry}, SL ₹${c.stop}, target ₹${c.target}` };
+    entry: { type: 'LIMIT', price: c.entry, auto: true }, stop: { type: 'SL-M', trigger: c.stop }, target: { price: c.target }, source, note: `${source}: ${c.side} ${c.qty} @ ${rupee(c.entry)}, SL ${rupee(c.stop)}, target ${rupee(c.target)}` };
 }
 
 module.exports = { DEFAULTS, DISCLAIMER, MARGIN, roundTick, roundLot, levels, defaultExit, size, bracket, directionOf, candidate, normalise, rank, dayPick, plan, calc, nudge, slToCost, aiPayload, AI_PROMPT, applyAi, toPlannerInput, explainSize, explainWhy };

@@ -122,14 +122,14 @@ test('4 max risk per trade above max risk per day → clamped with a clear note 
   assert.equal(o.maxRiskTrade, 400); assert.equal(o.riskClamped, 900);
   const lv = { atr: 10, support: 1480, resistance: 1530, close: 1500, gapPct: 0, volRatio: 1 };
   const p = P.plan([{ symbol: 'AAA', lv, bias: 'Bullish', confidence: 60 }], { profit: 500, capital: 1e6, maxRiskTrade: 900, maxRiskDay: 400 });
-  assert.ok(p.notes.some((n) => /per trade \(₹900\) was above max risk per day \(₹400\).*capped at ₹400/.test(n)), p.notes.join(' | '));
+  assert.ok(p.notes.some((n) => /per trade \(₹900\.00\) was above max risk per day \(₹400\.00\).*capped at ₹400\.00/.test(n)), p.notes.join(' | '));
   assert.match(read('src/renderer/trading/plan.js'), /is above max risk per day/);
 });
 
 // ---------- 5: profit calculator wording ----------
 test('5 calculator: "after charges" + gross; capped size → one line + a why expander; product remembered', () => {
   const r = P.calc({ side: 'BUY', entry: 1500, stop: 1485, profit: 5000, maxRisk: 500, product: 'MIS' });
-  assert.match(r.text, /target ≈ ₹[\d,]+ after charges \(₹[\d,]+ gross\)/); assert.ok(r.grossAtTarget > r.profitAtTarget);
+  assert.match(r.text, /target ≈ ₹[\d,]+\.\d\d after charges \(₹[\d,]+\.\d\d gross\)/); assert.ok(r.grossAtTarget > r.profitAtTarget);
   assert.ok(!r.text.includes('\n') && r.text.length < 160, r.text); assert.match(r.why, /needs \d+ shares/);
   const ok = P.calc({ side: 'BUY', entry: 1500, stop: 1485, profit: 400, product: 'MIS' }); assert.equal(ok.why, null);
   const s = read('src/renderer/trading/trading.js');

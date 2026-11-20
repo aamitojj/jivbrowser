@@ -25,12 +25,16 @@ function kindOf(exchange) { const e = String(exchange || 'NSE').toUpperCase(); i
 function isHoliday(date, extra = {}) { return HOLIDAYS_2026[date] || extra[date] || null; }
 
 // QA only (unpackaged build + local mock Kite + JIV_QA_MARKET_OPEN=1, switched on by the trading host): treat the market as open.
-let qaOpen = false;
-function setQaMarketOpen(on) { qaOpen = !!on; return qaOpen; }
+let qaOpen = false; let qaClosed = false;
+function setQaMarketOpen(on) { qaOpen = !!on; if (qaOpen) qaClosed = false; return qaOpen; }
+// QA only (JIV_QA_MARKET_CLOSED=1, same gates): treat NSE/BSE/NFO as closed for the next session (AMO window open) so the
+// 09:15 queue and the "waits for entry fill" rows can be tested at any hour.
+function setQaMarketClosed(on) { qaClosed = !!on; if (qaClosed) qaOpen = false; return qaClosed; }
 /** {session:'open'|'pre-open'|'closing'|'post-close'|'closed'|'holiday'|'weekend', canTrade, label} */
 function status(now = Date.now(), exchange = 'NSE', extraHolidays = {}) {
   const t = ist(now); const kind = kindOf(exchange);
   if (qaOpen) return { session: 'open', canTrade: true, label: 'Market open (QA override)', date: t.date, qa: true };
+  if (qaClosed && kind !== 'mcx') return { session: 'closed', canTrade: false, label: 'Market closed (QA override)', date: t.date, qa: true };
   const hol = kind === 'mcx' ? null : isHoliday(t.date, extraHolidays); // MCX keeps an evening session on many holidays
   if (t.dow === 0 || t.dow === 6) return { session: 'weekend', canTrade: false, label: SPECIAL_SESSIONS[t.date] ? `Weekend – ${SPECIAL_SESSIONS[t.date]}` : 'Weekend – market closed', date: t.date };
   if (hol) return { session: 'holiday', canTrade: false, label: `Holiday: ${hol}`, date: t.date };
@@ -53,6 +57,7 @@ function nextKiteExpiry(from = Date.now()) {
 const AMO = { equity: [hm(16, 0), hm(8, 58)], fo: [hm(15, 45), hm(9, 11)], cds: [hm(17, 0), hm(8, 59)] };
 function amoWindow(now = Date.now(), exchange = 'NSE', { orderType = 'LIMIT', validity = 'DAY' } = {}) {
   const t = ist(now); const kind = kindOf(exchange);
+  if (qaClosed && kind !== 'mcx') { const late = kind === 'fo' || (kind === 'equity' && (/^SL/.test(orderType) || validity === 'IOC')); return { canPlace: true, qa: true, sendsAt: late ? '09:15' : '09:00', note: (late ? 'Sent to the exchange at 09:15' : 'Sent to the exchange at 09:00') + ' (QA: market-closed override).' }; }
   let win = AMO[kind];
   if (kind === 'mcx') win = [t.m >= 3 && t.m <= 10 ? hm(23, 30) : hm(23, 55), hm(8, 58)];
   if (t.min >= hm(1, 0) && t.min < hm(5, 30)) return { canPlace: false, reason: 'AMOs cannot be placed 01:00–05:30 (Zerodha maintenance).' };
@@ -71,7 +76,7 @@ function varietyNow(now = Date.now(), exchange = 'NSE', o = {}) {
 /** ms until next 09:15 IST open on a trading day (for countdowns). */
 function msToOpen(now = Date.now(), exchange = 'NSE', at = hm(9, 15)) {
   if (qaOpen) return 0;
-  for (let d = 0; d < 10; d++) {
+  for (let d = qaClosed ? 1 : 0; d < 10; d++) {
     const dayStart = Math.floor((now + IST) / 86400e3) * 86400e3 + d * 86400e3; const open = dayStart + at * 60e3 - IST;
     const t = ist(open); if (open <= now || t.dow === 0 || t.dow === 6 || (kindOf(exchange) !== 'mcx' && isHoliday(t.date))) continue;
     return open - now;
@@ -79,4 +84,5 @@ function msToOpen(now = Date.now(), exchange = 'NSE', at = hm(9, 15)) {
   return null;
 }
 
-module.exports = { setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf };
+function qaState() { return { open: qaOpen, closed: qaClosed }; }
+module.exports = { setQaMarketClosed, qaState, setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf };

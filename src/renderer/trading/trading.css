@@ -268,3 +268,17 @@ details.sm summary, .pc details summary { cursor: pointer; color: var(--muted, #
 .badgeN { display:inline-block; min-width:18px; box-sizing:border-box; text-align:center; } .badgeN.zero { visibility:hidden; }
 /* v0.12 QA (#11): dark-theme contrast for text tokens (WCAG AA ≥ 4.5 on panel / panel2) */
 body.dark { --mut:#8d95a0; --up:#22b47c; --dn:#f2676b; --warn:#d69a3c; --acc:#6b9af2; }
+/* v0.12 QA round 2 */
+/* #9 tab row never shifts: every label reserves its bold width (hidden bold copy), the badge slot is a fixed width */
+#tabs button .tl { display:inline-flex; flex-direction:column; align-items:center; }
+#tabs button .tl::after { content:attr(data-t); font-weight:600; height:0; overflow:hidden; visibility:hidden; pointer-events:none; user-select:none; }
+.badgeN { width:22px; min-width:22px; padding:0; }
+/* #9 dark theme: primary / buy / sell buttons keep white text at ≥ 4.5:1 (they looked washed out) */
+body.dark button.pri { background:#2f6fdf; border-color:#2f6fdf; color:#fff; } body.dark button.pri:hover { background:#2a63d6; filter:none; }
+body.dark button.buy { background:#2a63d6; border-color:#2a63d6; } body.dark button.buy:hover { background:#2459c4; }
+body.dark button.sell { background:#c2540a; border-color:#c2540a; } body.dark button.sell:hover { background:#ad4a08; }
+body.dark button.pri:disabled, body.dark button.buy:disabled, body.dark button.sell:disabled { opacity:.55; }
+.pp-prog { width:120px; height:6px; margin-left:8px; vertical-align:middle; }
+.tag.sent { margin-right:6px; }
+.tag.legmany { margin:0 6px 0 2px; cursor:help; }
+.vhost { min-width:0; }

@@ -13,10 +13,12 @@
   } /* end null guard */
   const ok = (x) => x != null && x !== '' && Number.isFinite(Number(x));
   const inr = (x, d = 2) => (!ok(x) ? '–' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
+  // v0.12 QA round 2 (#5): the one price format – identical to src/shared/trading/fmt.js rupee() (a test keeps them equal)
+  const rupee = (x, d = 2) => { const s2 = inr(x, d); if (s2 === '–') return s2; return s2.startsWith('-') ? '−₹' + s2.slice(1) : '₹' + s2; };
   const pct = (x, d = 2) => (!ok(x) ? '–' : (x > 0 ? '+' : '') + Number(x).toFixed(d) + '%');
   const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'dn' : '');
   const tm = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '–');
-  const crore = (x) => (!ok(x) ? '–' : '₹' + inr(Number(x) / 1e7, 0) + ' Cr');
+  const crore = (x) => (!ok(x) ? '–' : rupee(Number(x) / 1e7, 0) + ' Cr');
   const compact = (x) => { if (!ok(x)) return '–'; const n = Number(x); if (n >= 1e7) return (n / 1e7).toFixed(2) + ' Cr'; if (n >= 1e5) return (n / 1e5).toFixed(2) + ' L'; if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'; return String(Math.round(n)); };
   function h(tag, attrs, ...kids) {
     const e = document.createElement(tag);
@@ -131,7 +133,7 @@
     const btn = (kind, label) => h('button', { disabled: !st.actionable || (kind === 'gtt' && !st.gttInput), onclick: async () => { const r = await call('setupCreate', { setup: st, kind }); toast(r && r.note ? r.note : kind === 'gtt' ? `GTT created: ${r && r.id}` : 'Done'); } }, label);
     return h('div', {},
       h('div', { class: 'row' }, h('span', { class: 'big ' + dirCls }, st.direction === 'NONE' ? 'NO TRADE' : st.direction), h('span', { class: 'tag' }, `Confidence ${st.confidence}/100`), h('span', { class: 'tag' }, `Signal agreement ${Math.round((st.agreement || 0) * 100)}%`), h('span', { class: 'tag ' + (st.eventRisk === 'today' || st.eventRisk === 'high' ? 'hi' : '') }, `Event risk: ${st.eventRisk}`)),
-      st.entry ? table(['Entry', 'Trigger', 'Stop (1.5 ATR)', 'Target 1', 'Target 2', 'R:R', 'Qty', 'Value ₹', 'Risk ₹', 'Est. charges ₹'], [h('tr', {}, h('td', {}, `${st.entryType} ₹${st.entry}`), h('td', {}, st.trigger ? '₹' + st.trigger : '–'), h('td', { class: 'dn' }, '₹' + st.stop), h('td', { class: 'up' }, '₹' + st.targets[0]), h('td', { class: 'up' }, '₹' + st.targets[1]), h('td', { class: 'n' }, st.rr), h('td', { class: 'n' }, st.qty), h('td', { class: 'n' }, inr(st.value, 0)), h('td', { class: 'n' }, inr(st.riskAmount, 0)), h('td', { class: 'n' }, inr(st.estCharges)))]) : null,
+      st.entry ? table(['Entry', 'Trigger', 'Stop (1.5 ATR)', 'Target 1', 'Target 2', 'R:R', 'Qty', 'Value ₹', 'Risk ₹', 'Est. charges ₹'], [h('tr', {}, h('td', {}, `${st.entryType} ${rupee(st.entry)}`), h('td', {}, st.trigger ? rupee(st.trigger) : '–'), h('td', { class: 'dn' }, rupee(st.stop)), h('td', { class: 'up' }, rupee(st.targets[0])), h('td', { class: 'up' }, rupee(st.targets[1])), h('td', { class: 'n' }, st.rr), h('td', { class: 'n' }, st.qty), h('td', { class: 'n' }, inr(st.value, 0)), h('td', { class: 'n' }, inr(st.riskAmount, 0)), h('td', { class: 'n' }, inr(st.estCharges)))]) : null,
       st.qtyNotes && st.qtyNotes.length ? h('div', { class: 'mut' }, 'Qty: ' + st.qtyNotes.join('; ')) : null,
       h('h4', {}, 'Why'), h('ul', {}, st.reasons.map((r) => h('li', {}, r))),
       st.warnings.length ? h('div', {}, h('h4', { class: 'warn' }, 'Warnings'), h('ul', {}, st.warnings.map((r) => h('li', { class: 'warn' }, r)))) : null,
@@ -163,5 +165,5 @@
     if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
     return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
   }
-  window.J = { fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  window.J = { rupee, fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();

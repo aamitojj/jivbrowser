@@ -45,7 +45,7 @@ test('size: quantity makes the profit AFTER charges; whole lots; never above max
   const r = P.size({ side: 'BUY', entry: 1500, stop: 1470, target: 1560, product: 'MIS', profit: 3000, capital: 1e6, maxRisk: 600 });
   assert.equal(r.meetsGoal, false); assert.equal(r.limitedBy, 'risk'); assert.ok(r.lossAtStop <= 600, `${r.lossAtStop}`); assert.ok(r.needRisk > 600);
   assert.ok(legNet({ side: 'BUY', qty: r.qty + 1, entry: 1500, exitPx: 1470, product: 'MIS' }).net < -600, 'one more share would break the risk cap');
-  assert.match(P.explainSize(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /^Capped at \d+ by your max risk: target ≈ ₹[\d,]+ after charges \(₹[\d,]+ gross\)/);
+  assert.match(P.explainSize(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /^Capped at \d+ by your max risk: target ≈ ₹[\d,]+\.\d\d after charges \(₹[\d,]+\.\d\d gross\)/);
   assert.match(P.explainWhy(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /sized the trade down instead of raising your risk/);
   // capital cap (CNC = full value)
   const c = P.size({ side: 'BUY', entry: 1500, stop: 1470, target: 1560, product: 'CNC', profit: 5000, capital: 30000, maxRisk: 1e6 });
@@ -79,7 +79,7 @@ test('plan: direction rules (CNC never shorts, sentiment can veto), day plan wit
   const mis = P.plan(rows, { profit: 500, capital: 500000, maxRiskTrade: 800, maxRiskDay: 400, product: 'MIS' });
   assert.deepEqual(mis.candidates.map((c) => c.symbol).sort(), ['AAA', 'BBB']);
   assert.ok(mis.day.riskUsed <= 400); assert.equal(mis.day.picked.length, 1, 'two trades would exceed ₹400 at the stops');
-  for (const c of mis.candidates) { assert.ok(c.lossAtStop <= 400, 'per-trade risk ≤ min(trade, day)'); assert.ok(onTick(c.entry) && onTick(c.stop) && onTick(c.target)); assert.match(c.sizing, /shares: target ≈ ₹[\d,]+ after charges/); }
+  for (const c of mis.candidates) { assert.ok(c.lossAtStop <= 400, 'per-trade risk ≤ min(trade, day)'); assert.ok(onTick(c.entry) && onTick(c.stop) && onTick(c.target)); assert.match(c.sizing, /shares: target ≈ ₹[\d,]+\.\d\d after charges/); }
   assert.equal(mis.candidates[0].confidence >= mis.candidates[1].confidence, true, 'both reach the goal → higher confidence first');
   const hard = P.plan(rows, { profit: 50000, capital: 500000, maxRiskTrade: 300, product: 'MIS' });
   assert.ok(hard.notes.some((n) => /will not raise the risk/.test(n))); assert.ok(hard.candidates.every((c) => !c.meetsGoal && c.lossAtStop <= 300));
@@ -185,7 +185,8 @@ test('host: Place plan (PAPER) arms a local OCO bracket; ⏰ queue holds the ent
   const r = await t.H.profitPlace({ symbols: ['INFY'], isTrusted: true }); assert.equal(r[0].ok, true, r[0].error);
   const p = planner.get(r[0].id); assert.equal(p.state, 'armed'); assert.equal(p.mode, 'local'); assert.equal(p.qty, c.qty);
   assert.equal(p.prebuilt.sl.order_type, 'SL-M'); assert.equal(p.prebuilt.sl.trigger_price, c.stop); assert.equal(p.prebuilt.target.price, c.target);
-  const q = await t.H.profitPlace({ all: true, queue: true, isTrusted: true }); const pq = planner.get(q[0].id);
+  const d = await t.H.profitPlace({ all: true, queue: true, isTrusted: true }); assert.equal(d[0].dup, true, 'already sent → not sent twice');
+  const q = await t.H.profitPlace({ all: true, queue: true, replace: true, isTrusted: true }); const pq = planner.get(q[0].id);
   assert.ok(pq.notBefore > Date.now()); assert.equal(new Date(pq.notBefore).toISOString().slice(11, 16), '03:45', '09:15 IST');
 });
 
@@ -208,10 +209,10 @@ test('renderer: plan card, profit calculator, SL/target nudges, skeleton, focus 
   const js = read('src/renderer/trading/trading.js'); const css = read('src/renderer/trading/trading.css'); const html = read('src/renderer/trading/index.html'); const plan = read('src/renderer/trading/plan.js');
   assert.match(html, /<script src="plan\.js"><\/script>\s*<script src="trading\.js">/);
   assert.match(js, /if \(J\.profitPlanCard\) root\.append\(await J\.profitPlanCard\(\)\)/);
-  assert.match(plan, /T\.invoke\('profitPlace', \{ symbols, all, queue, isTrusted: e\.isTrusted \}\)/); assert.match(plan, /Not guaranteed · not investment advice/);
+  assert.match(plan, /T\.invoke\('profitPlace', \{ symbols, all, queue, replace, isTrusted: e\.isTrusted \}\)/); assert.match(plan, /Not guaranteed · not investment advice/);
   assert.match(js, /T\.invoke\('profitCalc', \{ exchange: inst\.exchange, tradingsymbol: inst\.tradingsymbol, side: sd, entry: px/);
   assert.match(js, /T\.invoke\('adjustExit', \{[^}]*isTrusted: e\.isTrusted/); assert.match(js, /'SL → cost'/);
-  assert.match(js, /put\(root, skeleton\(\)\)/); assert.match(css, /\.skel-view \{ opacity:0; animation:fadeIn 160ms ease-out 120ms forwards; \}/);
+  assert.match(js, /put\(view, skeleton\(\), root\)/); assert.match(css, /\.skel-view \{ opacity:0; animation:fadeIn 160ms ease-out 120ms forwards; \}/);
   assert.match(css, /:focus-visible \{ outline:none; box-shadow:var\(--ring\); \}/); assert.match(css, /prefers-reduced-motion/);
   assert.match(js, /const MAIN = \[\['dash', 'Dashboard'\], \['orders', 'Orders'\], \['positions', 'Positions'\]/);
   for (const v of ['depth', 'rules', 'journal', 'tools']) assert.match(js, new RegExp(`const MORE = \\[[^\\n]*\\['${v}',`));
