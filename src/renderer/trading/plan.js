@@ -51,7 +51,7 @@
         h('td', { class: 'n up' }, c.qty ? '₹' + inr(c.profitAtTarget) : '–'), h('td', { class: 'n dn' }, c.qty ? '₹' + inr(c.lossAtStop) : '–'),
         h('td', { class: 'n' }, `1:${c.rr}`), h('td', { class: 'n' }, c.qty ? '₹' + inr(c.margin) : '–'),
         h('td', { class: 'n' }, h('span', { class: 'conf', style: `--c:${c.confidence}` }, String(c.confidence))),
-        h('td', { class: 'why' }, h('div', { class: c.meetsGoal ? '' : 'warn' }, c.sizing), c.aiNote ? h('div', { class: 'ai' }, '🤖 ' + c.aiNote) : null, h('div', { class: 'mut sm' }, [...c.why, ...c.warns].join(' · '))),
+        h('td', { class: 'why' }, h('div', { class: c.meetsGoal ? '' : 'warn' }, c.sizing), c.sizingWhy ? h('details', { class: 'sm' }, h('summary', {}, 'why?'), c.sizingWhy) : null, c.aiNote ? h('div', { class: 'ai' }, '🤖 ' + c.aiNote) : null, h('div', { class: 'mut sm' }, [...c.why, ...c.warns].join(' · '))),
         h('td', { class: 'acts' }, h('button', { class: c.side === 'BUY' ? 'buy' : 'sell', disabled: !(c.qty > 0), title: closed ? 'Hold the entry until 09:15, then stop-loss + target as OCO' : 'Entry now, then stop-loss + target as OCO', onclick: (e) => place(e, [c.symbol], false, closed) }, closed ? '⏰ Queue' : 'Place'),
           h('button', { title: 'Open the order window with these numbers to edit them', disabled: !(c.qty > 0), onclick: () => editInOrder(c) }, 'Edit'))));
       out.replaceChildren(head, notes.length ? h('div', { class: 'pp-notes' }, notes.map((x) => h('div', {}, x))) : null, p.aiSummary ? h('div', { class: 'ai pp-ai' }, '🤖 ' + p.aiSummary) : null,
@@ -65,8 +65,12 @@
       J.openOrder(inst, c.side, { qty: c.qty, price: c.entry, stop: c.stop, target: c.target, product: c.product, type: 'LIMIT' });
     }
     draw();
-    return card(['🎯 Plan tomorrow for a profit target', h('span', { class: 'grow' }), h('span', { class: 'advice' }, 'Not guaranteed · not investment advice')],
+    const riskWarn = h('div', { class: 'warn sm pp-riskwarn' });
+    const checkRisk = () => { const a = Number(rTrade.value); const b = Number(rDay.value); riskWarn.textContent = a > 0 && b > 0 && a > b ? `Max risk per trade (₹${inr(a, 0)}) is above max risk per day (₹${inr(b, 0)}) – each trade will be capped at ₹${inr(b, 0)}.` : ''; };
+    rTrade.addEventListener('input', checkRisk); rDay.addEventListener('input', checkRisk); checkRisk();
+    return card(['🎯 Plan tomorrow', h('span', { class: 'grow' }), h('span', { class: 'advice' }, 'Not guaranteed · not investment advice')],
       h('div', { class: 'row pp-in' }, h('label', {}, 'Profit ₹', profit), h('label', {}, 'Capital ₹', capital), h('label', {}, 'Max risk/trade ₹', rTrade), h('label', {}, 'Max risk/day ₹', rDay), h('label', {}, 'Min R:R 1 :', rr), prod),
+      riskWarn,
       h('div', { class: 'row pp-in' }, h('label', {}, 'Stocks', syms), h('label', { title: 'Also scan the post-close ideas of this index (watchlist + holdings + positions are always included)' }, scan, 'add', uni, 'ideas'), h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Re-read prices and rebuild the next-day list', onclick: () => run(true) }, '↻ fresh data'), go),
       status, out);
   };

@@ -195,7 +195,8 @@ button, input, select { border-radius:var(--r-sm); }
 :focus-visible { outline:none; box-shadow:var(--ring); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { border-color:var(--acc); box-shadow:var(--ring); }
 #tabs button:focus-visible { box-shadow:inset var(--ring); }
-.wl-list:focus-visible { box-shadow:inset var(--ring); }
+/* v0.12 QA (#8): no ring around the whole (possibly empty) list – the keyboard row highlight (.wr.sel) shows focus */
+.wl-list:focus, .wl-list:focus-visible { box-shadow:none; outline:none; }
 /* header: quieter, aligned */
 #top { gap:12px; box-shadow:none; }
 #tabs button { font-size:var(--fs); padding:0 10px; color:var(--text); }
@@ -256,3 +257,14 @@ table.pp .conf { display:inline-block; min-width:30px; text-align:center; border
 .sm { font-size:var(--fs-xs); }
 .tag.ok { color:var(--up); background:var(--upBg); border-color:transparent; }
 .pp-disc { margin-top:10px; }
+
+/* v0.12 QA round 1 */
+tr.child td { background: color-mix(in srgb, var(--panel, #fff) 92%, var(--muted, #888)); font-size: 12px; }
+tr.child td:first-child { text-align: right; }
+.tag.ost.wait { background: transparent; border: 1px dashed var(--muted, #888); color: var(--muted, #888); }
+button.tk.wide { width: auto; padding: 0 8px; font-size: 11.5px; }
+.pp-riskwarn:empty { display: none; }
+details.sm summary, .pc details summary { cursor: pointer; color: var(--muted, #888); font-size: 11.5px; }
+.badgeN { display:inline-block; min-width:18px; box-sizing:border-box; text-align:center; } .badgeN.zero { visibility:hidden; }
+/* v0.12 QA (#11): dark-theme contrast for text tokens (WCAG AA ≥ 4.5 on panel / panel2) */
+body.dark { --mut:#8d95a0; --up:#22b47c; --dn:#f2676b; --warn:#d69a3c; --acc:#6b9af2; }

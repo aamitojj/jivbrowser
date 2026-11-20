@@ -78,7 +78,7 @@
   /** inline modify: price / trigger / qty */
   function modifyOrder(o) {
     const n = (v) => h('input', { type: 'number', step: 'any', value: v == null ? '' : v, style: 'width:110px' });
-    const px = n(o.price || ''); const tg = n(o.trigger_price || ''); const q = n(o.quantity); const isSl = ['SL', 'SL-M'].includes(o.order_type); const hasPx = ['LIMIT', 'SL'].includes(o.order_type);
+    const tk = Number(o.tick_size) || 0.05; const px = J.priceInput(o.price || '', tk, 110); const tg = J.priceInput(o.trigger_price || '', tk, 110); const q = n(o.quantity); const isSl = ['SL', 'SL-M'].includes(o.order_type); const hasPx = ['LIMIT', 'SL'].includes(o.order_type);
     const save = async (e) => {
       const patch = {}; if (hasPx && px.value !== '' && Number(px.value) !== Number(o.price)) patch.price = Number(px.value); if (isSl && tg.value !== '' && Number(tg.value) !== Number(o.trigger_price)) patch.trigger_price = Number(tg.value); if (Number(q.value) !== Number(o.quantity)) patch.quantity = Number(q.value);
       if (!Object.keys(patch).length) { closeModal(); return; }

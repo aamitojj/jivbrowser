@@ -33,6 +33,34 @@ const INSTRUMENTS = [
 ];
 const OPEN = ['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED'];
 
+/**
+ * Real Kite shape: GET /instruments/historical/{token}/{interval}?from=yyyy-mm-dd hh:mm:ss&to=… →
+ * { status:'success', data:{ candles:[["2026-11-19T00:00:00+0530", open, high, low, close, volume], …] } }.
+ * Deterministic per token (seeded walk that ends at the current mock LTP); weekdays only; intraday 09:15–15:29 IST.
+ */
+function historicalCandles(inst, interval, from, to, ltp) {
+  const step = { minute: 1, '3minute': 3, '5minute': 5, '10minute': 10, '15minute': 15, '30minute': 30, '60minute': 60, day: 1440 }[interval]; if (!step) return [];
+  const ist = (s) => Date.parse(String(s).replace(' ', 'T') + (String(s).length <= 10 ? 'T00:00:00' : '') + '+05:30');
+  const t0 = ist(from); const t1 = Math.min(ist(to), Date.now() + 5.5 * 3600e3); if (!(t1 > t0)) return [];
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = (ms) => { const d = new Date(ms + 5.5 * 3600e3); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:00+0530`; };
+  const times = [];
+  for (let day = Math.floor((t0 + 5.5 * 3600e3) / 86400e3) * 86400e3 - 5.5 * 3600e3; day <= t1; day += 86400e3) {
+    const dow = new Date(day + 5.5 * 3600e3).getUTCDay(); if (dow === 0 || dow === 6) continue;
+    if (step === 1440) { if (day >= t0 - 86400e3) times.push(day); continue; }
+    for (let m = 555; m < 930; m += step) { const t = day + m * 60e3; if (t >= t0 && t <= t1) times.push(t); }
+  }
+  const keep = times.slice(-2000); let seed = inst.instrument_token % 2147483647 || 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const vol = step === 1440 ? 0.016 : 0.0015 * Math.sqrt(step); const drift = (inst.instrument_token % 3 === 0 ? -1 : 1) * vol * 0.12;
+  const rets = keep.map(() => drift + (rnd() - 0.5) * 2 * vol); let px = Number(ltp) || inst.last_price; const closes = new Array(keep.length);
+  for (let k = keep.length - 1; k >= 0; k--) { closes[k] = px; px = px / (1 + rets[k]); }
+  const r2 = (x) => Math.round(x / inst.tick_size) * inst.tick_size;
+  return keep.map((t, k) => {
+    const c = closes[k]; const o = k ? closes[k - 1] * (1 + (rnd() - 0.5) * vol * 0.6) : c * (1 - rets[k]); const hi = Math.max(o, c) * (1 + rnd() * vol * 0.8); const lo = Math.min(o, c) * (1 - rnd() * vol * 0.8);
+    return [stamp(t), +r2(o).toFixed(2), +r2(hi).toFixed(2), +r2(lo).toFixed(2), +r2(c).toFixed(2), Math.round((step === 1440 ? 2e6 : 2e4) * (0.5 + rnd()))];
+  });
+}
+
 // ---------- certs (self-signed CA + leaf for 127.0.0.1/localhost) ----------
 function ensureCerts(dir) {
   fs.mkdirSync(dir, { recursive: true }); const f = (n) => path.join(dir, n);
@@ -162,6 +190,12 @@ async function startMockKite(opts = {}) {
     if (p === '/gtt/triggers' && m === 'GET') return send(200, []);
     if (p === '/margins/orders') { let list = []; try { list = JSON.parse(body); } catch { /* ignore */ } return send(200, list.map((x) => ({ type: 'equity', tradingsymbol: x.tradingsymbol, exchange: x.exchange, total: +(x.quantity * (st.ltp.get((bySym(x.exchange, x.tradingsymbol) || {}).instrument_token) || x.price || 0) / (x.product === 'MIS' ? 5 : 1)).toFixed(2), charges: { total: 12.5 } })));
     }
+    const hm = p.match(/^\/instruments\/historical\/(\d+)\/([a-z0-9]+)$/);
+    if (hm && m === 'GET') {
+      const i = INSTRUMENTS.find((x) => x.instrument_token === Number(hm[1])); if (!i) return send(400, 'Invalid instrument token', 'InputException');
+      const from = u.searchParams.get('from'); const to = u.searchParams.get('to'); if (!from || !to) return send(400, 'Missing from/to', 'InputException');
+      return send(200, { candles: historicalCandles(i, hm[2], from, to, st.ltp.get(i.instrument_token)) });
+    }
     if (p.startsWith('/instruments')) { const ex = p.split('/')[2]; const head = 'instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange'; const rows = INSTRUMENTS.filter((i) => !ex || i.exchange === ex).map((i) => [i.instrument_token, i.exchange_token, i.tradingsymbol, `"${i.name}"`, i.last_price, i.expiry || '', 0, i.tick_size, i.lot_size, i.instrument_type, i.segment, i.exchange].join(',')); const s = [head, ...rows].join('\n') + '\n'; res.writeHead(200, { 'Content-Type': 'text/csv' }); return res.end(s); }
     if (p === '/quote' || p === '/quote/ltp' || p === '/quote/ohlc') { const out = {}; for (const k of u.searchParams.getAll('i')) { const [ex, s] = k.split(':'); const i = bySym(ex, s); if (i) { const l = st.ltp.get(i.instrument_token); out[k] = { instrument_token: i.instrument_token, last_price: l, ohlc: { open: i.last_price, high: Math.max(l, i.last_price), low: Math.min(l, i.last_price), close: i.last_price }, net_change: +(l - i.last_price).toFixed(2), volume: 100000 }; } } return send(200, out); }
     return send(404, 'Not found', 'GeneralException');
@@ -225,7 +259,7 @@ async function startMockKite(opts = {}) {
   return ctl;
 }
 
-module.exports = { startMockKite, MOCK, INSTRUMENTS, latencyProxy, ensureCerts };
+module.exports = { historicalCandles, startMockKite, MOCK, INSTRUMENTS, latencyProxy, ensureCerts };
 
 if (require.main === module) {
   const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : d; };

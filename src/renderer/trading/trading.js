@@ -17,10 +17,12 @@
   // if the header is still too wide (long active Pro label, Connect Zerodha pill, 125% scaling) fold these too, in this order
   const FOLD2 = ['planner', 'holdings', 'depth', 'positions'];
   let tabsKey = '';
+  // v0.12 QA (#7): the badge always takes its width (hidden at 0) so the tab row never shifts when the count arrives
+  const tabBadge = (n) => h('span', { class: 'badgeN' + (Number(n) > 0 ? '' : ' zero'), 'aria-hidden': Number(n) > 0 ? null : 'true', title: Number(n) > 0 ? `${n} ready trade plan(s)` : null }, String(Number(n) > 0 ? n : 0));
   function renderTabs(force) {
     // v0.11 QA: only rebuild when something that changes the tabs changed – rebuilding the buttons between mousedown and
     // mouseup drops the click, and the fold loop below forces a layout per try.
-    const right = $('#top .right'); const key = [S.tab, window.innerWidth, right ? Math.round(right.getBoundingClientRect().width) : 0, tomorrow && tomorrow.rows ? tomorrow.rows.length : 0, pendingProposals, (J.PRO_TABS || []).length].join('|');
+    const right = $('#top .right'); const key = [S.tab, window.innerWidth, right ? Math.round(right.getBoundingClientRect().width) : 0, tomorrow && tomorrow.counts ? tomorrow.counts.plans : 0, pendingProposals, (J.PRO_TABS || []).length].join('|');
     if (!force && key === tabsKey) return; tabsKey = key;
     // wide windows start with nothing folded but still fold (same order) if the pills make the header overflow
     const ORDER = [...FOLD, ...FOLD2];
@@ -33,7 +35,7 @@
     const MAINV = MAIN.filter(([id]) => !fold.includes(id)); const MOREV = [...MAIN.filter(([id]) => fold.includes(id)), ...MORE];
     const inMore = MOREV.some(([id]) => id === S.tab); const moreLab = inMore ? MOREV.find(([id]) => id === S.tab)[1] + ' ▾' : 'More ▾';
     const PRO = J.PRO_TABS || []; const inPro = PRO.some(([id]) => id === S.tab); const proLab = inPro ? PRO.find(([id]) => id === S.tab)[1] + ' ▾' : 'Pro ▾';
-    put($('#tabs'), ...MAINV.map(([id, lab]) => h('button', { class: S.tab === id ? 'on' : '', 'data-tab': id, onclick: () => go(id) }, lab, id === 'tomorrow' && tomorrow && tomorrow.counts ? h('span', { class: 'badgeN' }, tomorrow.rows.length) : null)),
+    put($('#tabs'), ...MAINV.map(([id, lab]) => h('button', { class: S.tab === id ? 'on' : '', 'data-tab': id, onclick: () => go(id) }, lab, id === 'tomorrow' ? tabBadge(tomorrow && tomorrow.counts ? tomorrow.counts.plans : 0) : null)),
       PRO.length ? h('button', { class: inPro ? 'on' : '', 'data-tab': 'pro', onclick: (e) => openMenu(e.currentTarget, PRO.map(([id, lab]) => [lab, () => go(id)])) }, proLab) : null,
       h('button', { class: inMore ? 'on' : '', 'data-tab': 'more', onclick: (e) => openMenu(e.currentTarget, MOREV.map(([id, lab]) => [lab + (id === 'proposals' && pendingProposals ? ` (${pendingProposals})` : ''), () => go(id)])) }, moreLab));
   }
@@ -153,11 +155,12 @@
   function openOrder(inst, side = 'BUY', preset = {}) {
     if (!inst) return toast('Select a symbol first.', 'err');
     const t = S.ticks.get(inst.instrument_token) || {}; let sd = side; const ltp = t.last_price;
-    const st = { product: preset.product || 'CNC', type: preset.type || 'LIMIT' };
-    const qty = num(preset.qty || 1); qty.min = 1; const price = num(preset.price ?? (ltp != null ? ltp : '')); const trig = num(preset.trigger ?? '');
+    let lastProd = null; try { lastProd = localStorage.getItem('jiv.trade.lastProduct'); } catch { lastProd = null; }
+    const st = { product: preset.product || (['MIS', 'CNC'].includes(lastProd) ? lastProd : 'CNC'), type: preset.type || 'LIMIT' }; // v0.12 QA (#5): remembers the last product
+    const qty = num(preset.qty || 1); qty.min = 1; const pxTick = Number(inst.tick_size) || 0.05; const price = J.priceInput(preset.price ?? (ltp != null ? ltp : ''), pxTick); const trig = J.priceInput(preset.trigger ?? '', pxTick);
     const useSl = h('input', { type: 'checkbox', checked: !!preset.stop }); const slT = num(preset.stop ?? ''); const useTg = h('input', { type: 'checkbox', checked: !!preset.target }); const tgP = num(preset.target ?? '');
     const marginEl = h('div', { class: 'm' }, 'Margin required –'); const amoEl = h('div', { class: 'note' }); const ltpEl = h('span', { class: 'ex' });
-    const radio = (name, opts, key) => h('div', { class: 'radios' }, opts.map(([v, lab, tip]) => h('label', { title: tip || '' }, h('input', { type: 'radio', name, value: v, checked: st[key] === v, onchange: () => { st[key] = v; sync(); } }), lab)));
+    const radio = (name, opts, key) => h('div', { class: 'radios' }, opts.map(([v, lab, tip]) => h('label', { title: tip || '' }, h('input', { type: 'radio', name, value: v, checked: st[key] === v, onchange: () => { st[key] = v; if (key === 'product') { try { localStorage.setItem('jiv.trade.lastProduct', v); } catch { /* ignore */ } } sync(); } }), lab)));
     const sw = h('div', { class: 'switch' + (sd === 'SELL' ? ' on' : ''), title: 'Toggle Buy / Sell', onclick: () => { sd = sd === 'BUY' ? 'SELL' : 'BUY'; sync(); } });
     const submit = h('button', { class: 'buy', onclick: (e) => place(e.isTrusted) });
     // v0.11 quick qty presets (lots for F&O) + tick/lot hint; "Queue for 09:15" when the market is not open
@@ -178,7 +181,7 @@
       if (seq !== pcSeq || !ow.isConnected || !r) return;
       if (r.err) { pcOut.textContent = r.err; return; }
       pcLock = true; if (r.qty > 0) qty.value = r.qty; useSl.checked = true; slT.value = r.stop; useTg.checked = true; tgP.value = r.target; pcLock = false;
-      put(pcOut, h('b', { class: r.meetsGoal ? 'up' : 'warn' }, r.meetsGoal ? '✓ ' : '⚠ '), `${r.text} Stop from ${r.basis}; R:R ${r.rr}. `, h('span', { class: 'mut' }, 'Not guaranteed.'));
+      put(pcOut, h('div', {}, h('b', { class: r.meetsGoal ? 'up' : 'warn' }, r.meetsGoal ? '✓ ' : '⚠ '), r.text), h('div', { class: 'mut' }, `Stop from ${r.basis} · R:R 1:${r.rr} · not guaranteed`), r.why ? h('details', {}, h('summary', {}, 'why?'), r.why) : null);
       sync();
     };
     const pcKeyOf = () => `${sd}|${st.product}`; let pcKey = '';
@@ -298,6 +301,7 @@
   J.posLive = posLive;
   V.dash = async (root) => {
     const [pos, mg, st] = await Promise.all([safe(T.invoke('positions')), safe(T.invoke('margins')), call('state')]);
+    const loadingPos = !!(st.ready && (st.ready.seedPending || !st.ready.instruments)); // v0.12 QA (#9): no '0 open positions' while still loading
     const net = (pos && pos.net) || []; const pnl = net.reduce((s, p) => s + (Number(p.pnl) || 0), 0); const open = net.filter((p) => p.quantity);
     const items = wlItems(); const movers = items.map((i) => ({ i, t: S.ticks.get(i.instrument_token) })).filter((x) => x.t);
     movers.sort((a, b) => b.t.change_pct - a.t.change_pct);
@@ -308,15 +312,15 @@
     const mvRow = (x) => h('tr', { onclick: () => { S.selected = x.i; openDetail(x.i); }, style: 'cursor:pointer' }, h('td', {}, x.i.tradingsymbol), h('td', { class: 'n' }, inr(x.t.last_price)), h('td', { class: 'n ' + cls(x.t.change_pct) }, pct(x.t.change_pct)));
     const c = cuesCache;
     root.append(J.kiteBanner(st.session) || '', greet,
-      h('div', { class: 'grid g4' }, stat(isLive() ? 'Equity margin available' : 'Paper account', mg && mg.equity ? '₹' + inr(mg.equity.net) : isLive() ? '–' : 'Simulated', isLive() ? 'From Kite /margins' : 'No real money moves in paper mode'), stat("Today's P&L", '₹' + inr(pnl), `${open.length} open position(s)`, cls(pnl)), stat('Orders today', `${st.guard.ordersToday} / ${st.guard.limits.maxOrdersPerDay}`, st.guard.killed ? 'KILL SWITCH ON' : st.guard.halted ? 'HALTED – daily loss limit' : 'Within safety limits'), stat('Automation', `${armedRules} rule(s) · ${livePlans} plan(s)`, 'armed and watching ticks')),
+      h('div', { class: 'grid g4' }, stat(isLive() ? 'Equity margin available' : 'Paper account', mg && mg.equity ? '₹' + inr(mg.equity.net) : isLive() ? '–' : 'Simulated', isLive() ? 'From Kite /margins' : 'No real money moves in paper mode'), stat("Today's P&L", '₹' + inr(pnl), loadingPos ? 'loading positions…' : `${open.length} open position(s)`, cls(pnl)), stat('Orders today', `${st.guard.ordersToday} / ${st.guard.limits.maxOrdersPerDay}`, st.guard.killed ? 'KILL SWITCH ON' : st.guard.halted ? 'HALTED – daily loss limit' : 'Within safety limits'), stat('Automation', `${armedRules} rule(s) · ${livePlans} plan(s)`, 'armed and watching ticks')),
       h('div', { class: 'grid g2' },
         card(['Market overview', h('span', { class: 'grow' }), h('button', { class: 'link', onclick: loadCues }, '↻')], kv([['NIFTY 50 (close)', c && c.nifty ? inr(c.nifty.close) : '–'], ['Change', c && c.nifty ? pct(c.nifty.pct) : '–', c && c.nifty ? cls(c.nifty.pct) : ''], ['GIFT NIFTY', c && c.gift ? inr(c.gift.last) : '–'], ['GIFT change', c && c.gift ? pct(c.gift.pct) : '–', c && c.gift ? cls(c.gift.pct) : ''], ['Implied Nifty gap', c && c.impliedGapPct != null ? pct(c.impliedGapPct) : '–', c ? cls(c.impliedGapPct) : ''], ['NSE session', st.market.nse.label], ['AMO window', st.market.amo.open ? 'OPEN' : 'closed'], ['Next open in', st.market.msToOpen > 0 ? `${Math.floor(st.market.msToOpen / 3600e3)}h ${Math.floor((st.market.msToOpen % 3600e3) / 60e3)}m` : '–']]), h('div', { class: 'mut', style: 'font-size:11px;margin-top:8px' }, (c && c.notes ? c.notes.join(' ') : '') + ' Source: NSE public market status (unofficial).')),
         card([`${selName()} · daily`, h('span', { class: 'grow' }), S.selected ? h('button', { class: 'link', onclick: () => go('chart') }, 'Full chart →') : null], chartEl)),
       h('div', { class: 'grid g3' },
         card('Top gainers (watchlist)', table(['Symbol', 'LTP', 'Chg %'], movers.slice(0, 5).filter((x) => x.t.change_pct >= 0).map(mvRow), 'Waiting for ticks…')),
         card('Top losers (watchlist)', table(['Symbol', 'LTP', 'Chg %'], movers.slice().reverse().slice(0, 5).filter((x) => x.t.change_pct < 0).map(mvRow), 'No losers right now.')),
-        card(['Tomorrow', h('span', { class: 'grow' }), h('button', { class: 'link', onclick: () => go('tomorrow') }, 'Open →')], tomorrow ? h('div', {}, h('div', { class: 'row' }, h('span', { class: 'bias Bullish' }, `${tomorrow.counts.bullish} bullish`), h('span', { class: 'bias Bearish' }, `${tomorrow.counts.bearish} bearish`), h('span', { class: 'bias Neutral' }, `${tomorrow.counts.neutral} neutral`)), h('div', { class: 'mut' }, `For ${tomorrow.forDate || 'next session'} · built ${tm(tomorrow.at)} · ${tomorrow.counts.plans} ready plan(s)`)) : h('div', { class: 'mut' }, 'Auto-built after 15:45 IST on trading days, or build it now in the Tomorrow tab.'))),
-      card(['Open positions', h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Exit, select and manage positions', onclick: () => go('positions') }, 'Positions →')], table(['Symbol', 'Product', 'Qty', 'Avg', 'LTP', 'P&L'], open.map(dRow), 'No open positions. Hover a watchlist row and press B / S to trade.')));
+        card(['Plan tomorrow', h('span', { class: 'grow' }), h('button', { class: 'link', onclick: () => go('tomorrow') }, 'Open →')], tomorrow ? h('div', {}, h('div', { class: 'row' }, h('span', { class: 'bias Bullish' }, `${tomorrow.counts.bullish} bullish`), h('span', { class: 'bias Bearish' }, `${tomorrow.counts.bearish} bearish`), h('span', { class: 'bias Neutral' }, `${tomorrow.counts.neutral} neutral`)), h('div', { class: 'mut' }, `For ${tomorrow.forDate || 'next session'} · built ${tm(tomorrow.at)} · ${tomorrow.counts.plans} ready plan(s)`)) : h('div', { class: 'mut' }, 'Auto-built after 15:45 IST on trading days, or build it now in the Tomorrow tab.'))),
+      card(['Open positions', h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Exit, select and manage positions', onclick: () => go('positions') }, 'Positions →')], loadingPos ? h('div', { class: 'skel-view', style: 'opacity:1;animation:none', title: 'Loading positions…' }, h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }), h('div', { class: 'sk w80' })) : table(['Symbol', 'Product', 'Qty', 'Avg', 'LTP', 'P&L'], open.map(dRow), 'No open positions. Hover a watchlist row and press B / S to trade.')));
     // v0.11 QA polish: the Dashboard's open positions + Today's P&L follow the tick stream like the Positions page
     const pnlV = [...root.querySelectorAll('.card.stat')].find((c) => c.querySelector('.k') && c.querySelector('.k').textContent === "Today's P&L"); const pnlEl = pnlV && pnlV.querySelector('.v');
     const dashTicks = () => { let tot = 0; for (const p of net) if (!p.quantity) tot += Number(p.pnl) || 0; for (const r of dRefs) { const n = posLive(r.base); setT(r.ltp, inr(n.last_price)); setT(r.pnl, inr(n.pnl)); setC(r.pnl, 'n ' + cls(n.pnl)); tot += Number(n.pnl) || 0; } if (pnlEl) { setT(pnlEl, '₹' + inr(tot)); setC(pnlEl, 'v ' + cls(tot)); } };
@@ -358,13 +362,19 @@
 
   const OPEN_ST = ['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED', 'open', 'PENDING'];
   V.orders = async (root) => {
-    const [ord, gtts] = await Promise.all([safe(T.invoke('orders')), safe(T.invoke('gtts'))]);
+    const [ord, gtts, pl] = await Promise.all([safe(T.invoke('orders')), safe(T.invoke('gtts')), safe(T.invoke('pendingLegs'))]);
     const all = (ord || []).slice().reverse(); const pend = all.filter((o) => OPEN_ST.includes(o.status)); const done = all.filter((o) => !OPEN_ST.includes(o.status));
     const oRow = (o, canCancel) => h('tr', {}, h('td', { class: 'mut' }, o.order_timestamp || tm(o.ts)), h('td', {}, h('span', { class: 'tag ' + (o.transaction_type === 'BUY' ? 'off' : 'hi') }, o.transaction_type)), h('td', {}, o.tradingsymbol, h('small', { class: 'mut' }, ' ' + (o.exchange || ''))), h('td', {}, o.product), h('td', { class: 'n' }, `${o.filled_quantity || 0} / ${o.quantity}`), h('td', {}, o.order_type + (o.variety === 'amo' ? ' · AMO' : '')), h('td', { class: 'n' }, inr(o.average_price || o.price)), h('td', {}, h('span', { class: 'tag ost ' + (o.status === 'COMPLETE' ? 'pos' : o.status === 'REJECTED' || o.status === 'CANCELLED' ? 'neg' : ''), 'data-oid': o.order_id }, o.status), o.status_message ? h('div', { class: 'mut', style: 'font-size:11px' }, o.status_message) : null), h('td', { class: 'mut' }, o.tag || ''), h('td', { class: 'acts' }, canCancel ? [h('button', { title: 'Change price / trigger / qty', onclick: () => J.modifyOrder(o) }, 'Modify'), h('button', { onclick: async (e) => { const b = e.currentTarget; const st = b.closest('tr').querySelector('.tag.ost'); b.disabled = true; if (st) st.textContent = 'cancelling…'; const c0 = performance.now(); try { await T.invoke('cancelOrder', { id: o.order_id, variety: o.variety }); if (st) { st.textContent = `CANCELLED · ${Math.round(performance.now() - c0)} ms`; st.className = 'tag ost neg'; } } catch (er) { b.disabled = false; if (st) st.textContent = o.status; toast(errText(er), 'err'); } } }, 'Cancel')] : null));
     const heads = ['Time', 'Type', 'Instrument', 'Product', 'Qty', 'Order', 'Avg. price', 'Status', 'Tag', ''];
+    // v0.12 QA (#6): a plan's SL / target legs sit under their entry as pending child rows until the entry fills
+    const legRows = (b) => b.legs.map((l) => h('tr', { class: 'child' }, h('td', { class: 'mut' }, '└'), h('td', {}, h('span', { class: 'tag ' + (l.transaction_type === 'BUY' ? 'off' : 'hi') }, l.transaction_type)), h('td', {}, l.label, h('small', { class: 'mut' }, ' ' + b.tradingsymbol)), h('td', {}, b.product), h('td', { class: 'n' }, `0 / ${l.quantity}`), h('td', {}, l.order_type), h('td', { class: 'n' }, inr(l.role === 'sl' ? l.trigger_price : l.price)), h('td', {}, h('span', { class: 'tag ost wait' }, b.status)), h('td', { class: 'mut' }, 'plan'), h('td', {})));
+    const brk = (pl || []); const byEntry = new Map(brk.filter((b) => b.entryOrderId).map((b) => [b.entryOrderId, b]));
+    const queued = brk.filter((b) => !b.entryOrderId || !pend.some((o) => String(o.order_id) === b.entryOrderId));
+    const pendRows = pend.flatMap((o) => { const b = byEntry.get(String(o.order_id)); return b ? [oRow(o, true), ...legRows(b)] : [oRow(o, true)]; });
+    const qRows = queued.flatMap((b) => [h('tr', { class: 'parent' }, h('td', { class: 'mut' }, b.notBefore ? 'queued' : '–'), h('td', {}, h('span', { class: 'tag ' + (b.side === 'BUY' ? 'off' : 'hi') }, b.side)), h('td', {}, b.tradingsymbol, h('small', { class: 'mut' }, ' ' + (b.exchange || ''))), h('td', {}, b.product), h('td', { class: 'n' }, `0 / ${b.qty}`), h('td', {}, (b.entry && b.entry.order_type) || 'MARKET'), h('td', { class: 'n' }, b.entry && b.entry.price ? inr(b.entry.price) : '–'), h('td', {}, h('span', { class: 'tag ost wait' }, b.state === 'armed' ? 'waits for 09:15' : 'sending…')), h('td', { class: 'mut' }, 'plan'), h('td', {})), ...legRows(b)]);
     const qCard = await J.queueCard();
     root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Orders'), J.modeBadge(), h('span', { class: 'grow' }), h('span', { class: 'mut' }, `${S.ST.guard.ordersToday}/${S.ST.guard.limits.maxOrdersPerDay} orders today`), pend.length ? h('button', { class: 'danger', title: 'Cancel every open and trigger-pending order (parallel, ≤8/s)', onclick: (e) => J.cancelAll(e.isTrusted) }, `Cancel all (${pend.length})`) : null),
-      card(`Open orders (${pend.length})`, table(heads, pend.map((o) => oRow(o, true)), 'No open orders.')), qCard,
+      card(`Open orders (${pend.length})`, table(heads, [...pendRows, ...qRows], 'No open orders.')), qCard,
       card(`Executed / closed (${done.length})`, table(heads, done.map((o) => oRow(o, false)), 'No executed orders yet.')),
       card('GTT (good till triggered)', table(['ID', 'Symbol', 'Type', 'Triggers', 'Status', ''], (gtts || []).map((g) => h('tr', {}, h('td', {}, g.id), h('td', {}, (g.condition && g.condition.tradingsymbol) || g.tradingsymbol), h('td', {}, g.type || 'two-leg'), h('td', {}, ((g.condition && g.condition.trigger_values) || [g.stop, g.target]).join(' / ')), h('td', {}, g.status), h('td', {}, g.status === 'active' ? h('button', { onclick: async () => { await call('deleteGtt', { id: g.id }); render(); } }, 'Delete') : null))), 'No GTTs. CNC plans create a GTT OCO after the entry fills.')));
     // order events update status cells in place (no re-fetch); the 3 s poll only catches orders placed elsewhere (Kite web/app)
@@ -397,8 +407,9 @@
     const paintLegs = (r, p) => {
       if (!r.legs) return; const l = p.quantity ? legs[legKey(p)] || {} : {}; const sig = `${p.quantity}|${l.sl}|${l.target}`; if (r.legsSig === sig) return; r.legsSig = sig;
       if (!p.quantity) { r.legs.replaceChildren(); return; }
-      const nud = (leg, val, label) => h('span', { class: 'leg' }, h('span', { class: 'mut' }, label + ' '), val != null ? [h('button', { class: 'tk', title: 'One tick lower', onclick: (e) => adj(e, p, { leg, ticks: -1 }) }, '−'), h('b', { class: 'n' }, inr(val)), h('button', { class: 'tk', title: 'One tick higher', onclick: (e) => adj(e, p, { leg, ticks: 1 }) }, '+')] : h('span', { class: 'mut' }, '–'));
-      r.legs.replaceChildren(nud('sl', l.sl, 'SL'), nud('target', l.target, 'T'), l.sl != null ? h('button', { class: 'tk wide', title: 'Move the stop-loss to your average price (break-even) – only when the price is already beyond it', onclick: (e) => adj(e, p, { toCost: true }) }, 'SL → cost') : null);
+      const add = async (e, leg) => { const b = e.currentTarget; b.disabled = true; try { const r = await T.invoke('addExit', { exchange: p.exchange || 'NSE', tradingsymbol: p.tradingsymbol, product: p.product, leg, isTrusted: e.isTrusted }); toast(`${p.tradingsymbol}: ${leg === 'sl' ? 'stop-loss' : 'target'} added at ₹${inr(r.price)}${r.linked ? ' – linked with the other leg (one fills → the other is cancelled)' : ''}`); legs = (await safe(T.invoke('exitLegs'))) || legs; draw(net); } catch (x) { if (!/Cancelled/.test(errText(x))) toast(errText(x), 'err'); } finally { b.disabled = false; } };
+      const nud = (leg, val, label) => h('span', { class: 'leg' }, h('span', { class: 'mut' }, label + ' '), Number.isFinite(Number(val)) && val != null ? [h('button', { class: 'tk', title: 'One tick lower', onclick: (e) => adj(e, p, { leg, ticks: -1 }) }, '−'), h('b', { class: 'n' }, inr(val)), h('button', { class: 'tk', title: 'One tick higher', onclick: (e) => adj(e, p, { leg, ticks: 1 }) }, '+')] : h('button', { class: 'tk wide', title: leg === 'sl' ? 'Place a stop-loss (SL-M) 1.2× ATR away (1% if no ATR); then use −/+' : 'Place a LIMIT target at your reward:risk (ATR-based); then use −/+', onclick: (e) => add(e, leg) }, leg === 'sl' ? '+ Add SL' : '+ Add target'));
+      put(r.legs, nud('sl', l.sl, 'SL'), nud('target', l.target, 'T'), l.sl != null ? h('button', { class: 'tk wide', title: 'Move the stop-loss to your average price (break-even) – only when the price is already beyond it', onclick: (e) => adj(e, p, { toCost: true }) }, 'SL → cost') : null);
     };
     const sigOf = (p) => [p.quantity, p.average_price, p.realised, p.product, p.instrument_token].join('|');
     const countEl = h('span', { class: 'strong', style: 'font-size:18px' }); const closedBtn = h('span', { class: 'link pos-closed-toggle', onclick: () => { S.hideClosedPos = !S.hideClosedPos; draw(net); } });
@@ -455,7 +466,7 @@
     const t = tomorrow || (await safe(T.invoke('tomorrow', {}))); if (t && t.rows) tomorrow = t;
     const incl = h('input', { type: 'checkbox' }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']]); const status = h('span', { class: 'mut' });
     const rebuild = h('button', { class: 'pri', onclick: async () => { rebuild.disabled = true; status.textContent = 'Analysing every watchlist, holding and position symbol (history, setup, pivots, events, global cues)…'; try { tomorrow = await T.invoke('tomorrow', { rebuild: true, includeEod: incl.checked, universe: uni.value }); renderTabs(); render(); } catch (e) { status.textContent = errText(e); rebuild.disabled = false; } } }, tomorrow ? 'Rebuild now' : 'Build next-day list');
-    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, rebuild), status);
+    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, rebuild), status);
     if (J.profitPlanCard) root.append(await J.profitPlanCard());
     if (!tomorrow || !tomorrow.rows) { root.append(card(null, h('div', { class: 'empty' }, 'The next-day list is built automatically after 15:45 IST on trading days from your watchlists, holdings and positions. Click "Build next-day list" to build it now.'))); return; }
     const c = tomorrow.cues || {};
@@ -508,7 +519,11 @@
   // ---------- events from main (ticks are already coalesced to ≤5/s in main; DOM work batched per frame) ----------
   const dirty = new Set();
   T.on('trd:ticks', (arr) => { for (const t of arr) { S.ticks.set(t.instrument_token, t); dirty.add(t.instrument_token); } onFrame('ticks', () => { updateWlTicks(dirty); dirty.clear(); const v = V[S.tab]; if (v && v.onTicks) v.onTicks(); updateDetail(); }); });
-  T.on('trd:state', (s) => { const prevWl = S.ST && S.ST.watchlists; S.ST = s; renderHeader(); if (!prevWl) { renderWlTabs(); drawWl(); } });
+  // v0.12 QA (#9): redraw the watchlist whenever its content changes (e.g. instruments / QA seed arriving after connect) –
+  // it used to redraw only the first time, so new rows showed up only on the next unrelated redraw (1–2 min).
+  const wlSig = (st) => JSON.stringify(((st && st.watchlists) || []).map((w) => [w.name, (w.items || []).map((i) => i.instrument_token)]));
+  T.on('trd:state', (s) => { const before = wlSig(S.ST); const wasReady = S.ST && S.ST.ready; S.ST = s; renderHeader(); if (wlSig(s) !== before) { renderWlTabs(); drawWl(); if (!S.selected) S.selected = wlItems()[0] || null; }
+    if (wasReady && s.ready && wasReady.seedPending && !s.ready.seedPending && ['dash', 'positions'].includes(S.tab)) whenIdle(() => render()); });
   T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency }); renderHeader(); const v = V[S.tab]; if (v && v.onClock) v.onClock(); });
   T.on('trd:aiSwitch', (n) => { if (n && n.text) toast('🔁 ' + n.text); refreshAi(); });
   T.on('trd:ticker', (s) => { if (S.ST) { S.ST.ticker = s; renderHeader(); } });

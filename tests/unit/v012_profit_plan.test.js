@@ -45,7 +45,8 @@ test('size: quantity makes the profit AFTER charges; whole lots; never above max
   const r = P.size({ side: 'BUY', entry: 1500, stop: 1470, target: 1560, product: 'MIS', profit: 3000, capital: 1e6, maxRisk: 600 });
   assert.equal(r.meetsGoal, false); assert.equal(r.limitedBy, 'risk'); assert.ok(r.lossAtStop <= 600, `${r.lossAtStop}`); assert.ok(r.needRisk > 600);
   assert.ok(legNet({ side: 'BUY', qty: r.qty + 1, entry: 1500, exitPx: 1470, product: 'MIS' }).net < -600, 'one more share would break the risk cap');
-  assert.match(P.explainSize(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /NOT reachable.*Risk was not raised/);
+  assert.match(P.explainSize(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /^Capped at \d+ by your max risk: target ≈ ₹[\d,]+ after charges \(₹[\d,]+ gross\)/);
+  assert.match(P.explainWhy(r, { profit: 3000, maxRisk: 600, capital: 1e6 }), /sized the trade down instead of raising your risk/);
   // capital cap (CNC = full value)
   const c = P.size({ side: 'BUY', entry: 1500, stop: 1470, target: 1560, product: 'CNC', profit: 5000, capital: 30000, maxRisk: 1e6 });
   assert.equal(c.qty, 20); assert.equal(c.limitedBy, 'capital');
@@ -78,7 +79,7 @@ test('plan: direction rules (CNC never shorts, sentiment can veto), day plan wit
   const mis = P.plan(rows, { profit: 500, capital: 500000, maxRiskTrade: 800, maxRiskDay: 400, product: 'MIS' });
   assert.deepEqual(mis.candidates.map((c) => c.symbol).sort(), ['AAA', 'BBB']);
   assert.ok(mis.day.riskUsed <= 400); assert.equal(mis.day.picked.length, 1, 'two trades would exceed ₹400 at the stops');
-  for (const c of mis.candidates) { assert.ok(c.lossAtStop <= 400, 'per-trade risk ≤ min(trade, day)'); assert.ok(onTick(c.entry) && onTick(c.stop) && onTick(c.target)); assert.match(c.sizing, /shares make about/); }
+  for (const c of mis.candidates) { assert.ok(c.lossAtStop <= 400, 'per-trade risk ≤ min(trade, day)'); assert.ok(onTick(c.entry) && onTick(c.stop) && onTick(c.target)); assert.match(c.sizing, /shares: target ≈ ₹[\d,]+ after charges/); }
   assert.equal(mis.candidates[0].confidence >= mis.candidates[1].confidence, true, 'both reach the goal → higher confidence first');
   const hard = P.plan(rows, { profit: 50000, capital: 500000, maxRiskTrade: 300, product: 'MIS' });
   assert.ok(hard.notes.some((n) => /will not raise the risk/.test(n))); assert.ok(hard.candidates.every((c) => !c.meetsGoal && c.lossAtStop <= 300));

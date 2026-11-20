@@ -3,6 +3,14 @@
    (no Kite calls, no secrets here). All text goes in via textContent – never innerHTML. */
 (function () {
   const T = window.trd; const $ = (s, r = document) => r.querySelector(s);
+  /* v0.12 QA null guard */ // null / undefined / false children never render as the words "null" / "undefined" (append, prepend,
+  // replaceChildren, before, after, replaceWith all drop them and flatten arrays) – one guard for the whole Trade UI.
+  for (const proto of [Element.prototype, DocumentFragment.prototype]) {
+    for (const m of ['append', 'prepend', 'replaceChildren', 'before', 'after', 'replaceWith']) {
+      const orig = proto[m]; if (typeof orig !== 'function' || orig.__jivSafe) continue;
+      const safeFn = function (...k) { return orig.apply(this, k.flat(9).filter((x) => x != null && x !== false)); }; safeFn.__jivSafe = true; proto[m] = safeFn;
+    }
+  } /* end null guard */
   const ok = (x) => x != null && x !== '' && Number.isFinite(Number(x));
   const inr = (x, d = 2) => (!ok(x) ? '–' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
   const pct = (x, d = 2) => (!ok(x) ? '–' : (x > 0 ? '+' : '') + Number(x).toFixed(d) + '%');
@@ -20,6 +28,9 @@
   const NUMH = /^[₹#%]|qty|price|ltp|p&l|chg|value|score|avg|close|open|cur\.|net|day|margin|atr|pivot|conf|exp/i;
   const table = (heads, rows, empty = 'Nothing here yet.') => (rows && rows.length ? h('table', {}, h('thead', {}, h('tr', {}, heads.map((x) => h('th', { class: NUMH.test(x) ? 'n' : '' }, x)))), h('tbody', {}, rows)) : h('div', { class: 'empty' }, empty));
   const num = (v, w) => h('input', { type: 'number', step: 'any', value: v, style: w ? `width:${w}px` : null });
+  // v0.12 QA (#8): price inputs show 2 decimals on the instrument tick (same as the header) and snap to the tick on blur
+  const fmtPx = (v, tick = 0.05) => { if (v === '' || v == null || !Number.isFinite(Number(v))) return ''; const t = Number(tick) > 0 ? Number(tick) : 0.05; return (Math.round(Number(v) / t) * t).toFixed(2); };
+  const priceInput = (v, tick = 0.05, w) => { const el = h('input', { type: 'number', step: String(Number(tick) > 0 ? tick : 0.05), min: '0', inputmode: 'decimal', class: 'px', value: fmtPx(v, tick), style: w ? `width:${w}px` : null }); el.addEventListener('blur', () => { if (el.value !== '') el.value = fmtPx(el.value, tick); }); return el; };
   const sel = (opts, v) => h('select', {}, opts.map((o) => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return h('option', { value: val, selected: String(val) === String(v) }, lab); }));
   const kv = (pairs) => h('div', { class: 'kv' }, pairs.filter(Boolean).map(([k, v, c]) => h('div', {}, h('div', { class: 'k' }, k), h('div', { class: 'v ' + (c || '') }, v == null ? '–' : v))));
   function toast(msg, kind = '') { const t = h('div', { class: 'toast ' + kind }, msg); $('#toasts').append(t); setTimeout(() => t.remove(), kind === 'urgent' ? 15000 : 5000); }
@@ -35,7 +46,7 @@
   // ---------- frame scheduler: coalesce all tick-driven DOM work into one rAF per frame ----------
   const jobs = new Map(); let rafId = 0;
   function onFrame(key, fn) { jobs.set(key, fn); if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; const list = [...jobs.values()]; jobs.clear(); for (const f of list) { try { f(); } catch (e) { console.warn(e); } } }); }
-  function flash(el, up) { if (!el.animate) return; el.animate([{ backgroundColor: up ? 'rgba(20,160,107,.35)' : 'rgba(229,72,77,.35)' }, { backgroundColor: 'transparent' }], { duration: 600, easing: 'ease-out' }); }
+  function flash(el, up) { if (!el.animate) return; el.animate([{ backgroundColor: up ? 'rgba(20,160,107,.12)' : 'rgba(229,72,77,.12)' }, { backgroundColor: 'transparent' }], { duration: 450, easing: 'ease-out' }); /* v0.12 QA (#8): subtle tint fade */ }
 
   // ---------- modal ----------
   let modalClose = null;
@@ -152,5 +163,5 @@
     if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
     return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
   }
-  window.J = { marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  window.J = { fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();

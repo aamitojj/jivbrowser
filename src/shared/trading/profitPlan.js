@@ -69,18 +69,24 @@ function size({ side, entry, stop, target, lot = 1, product = 'MIS', exchange = 
   const qty = Math.max(0, Math.min(need, capQ, riskQ));
   const limitedBy = qty >= need ? null : riskQ <= capQ ? 'risk' : limQ < capQ0 ? 'limits' : 'capital';
   const out = { qty, needQty: need, capQty: capQ, riskQty: riskQ, limitedBy, meetsGoal: qty > 0 && qty >= need, rr: r2(reward / risk), marginPct: mp };
-  if (qty > 0) Object.assign(out, { profitAtTarget: r2(pnl(qty, target)), lossAtStop: r2(-pnl(qty, stop)), margin: r2(qty * entry * mp), value: r2(qty * entry) });
+  if (qty > 0) Object.assign(out, { profitAtTarget: r2(pnl(qty, target)), grossAtTarget: r2(qty * reward), lossAtStop: r2(-pnl(qty, stop)), grossAtStop: r2(qty * risk), margin: r2(qty * entry * mp), value: r2(qty * entry) });
   out.needRisk = r2(-pnl(need, stop));
   return out;
 }
 
-/** Shortfall / feasibility text in plain words. */
+/** Shortfall / feasibility text in plain words: one short line (profit is always "after charges"). */
 function explainSize(s, { profit, maxRisk, capital }) {
   if (s.limitedBy === 'prices') return 'Entry, stop and target are not valid.';
-  if (!s.qty) return s.limitedBy === 'limits' ? 'Not tradable: one lot is above your Jiv order limits (Settings ▸ Limits).' : s.limitedBy === 'capital' ? `Not tradable: one lot needs more than your capital ${inr0(capital)}.` : `Not tradable: even 1 ${s.needQty > 1 ? 'lot' : 'share'} risks more than your max risk ${inr0(maxRisk)} at this stop.`;
-  if (s.meetsGoal) return `${s.qty} shares make about ${inr0(s.profitAtTarget)} at the target (after charges) and lose about ${inr0(s.lossAtStop)} at the stop.`;
-  const why = s.limitedBy === 'risk' ? `would risk about ${inr0(s.needRisk)} – more than your max risk ${inr0(maxRisk)}` : s.limitedBy === 'limits' ? 'is above your Jiv order limits (Settings ▸ Limits: max order value / max qty)' : `needs more than your capital ${inr0(capital)}`;
-  return `Profit target NOT reachable here: ${inr0(profit)} needs ${s.needQty} shares, which ${why}. Sized down to ${s.qty} (target ≈ ${inr0(s.profitAtTarget)}). Risk was not raised.`;
+  if (!s.qty) return s.limitedBy === 'limits' ? 'Not tradable: one lot is above your Jiv order limits.' : s.limitedBy === 'capital' ? `Not tradable: one lot needs more than your capital ${inr0(capital)}.` : `Not tradable: 1 ${s.needQty > 1 ? 'lot' : 'share'} already risks more than ${inr0(maxRisk)}.`;
+  const at = `target ≈ ${inr0(s.profitAtTarget)} after charges (${inr0(s.grossAtTarget)} gross), stop ≈ −${inr0(s.lossAtStop)}`;
+  if (s.meetsGoal) return `${s.qty} shares: ${at}.`;
+  return `Capped at ${s.qty} by your ${s.limitedBy === 'risk' ? 'max risk' : s.limitedBy === 'limits' ? 'Jiv order limits' : 'capital'}: ${at} – below ${inr0(profit)}.`;
+}
+/** The longer "why" behind a capped size (shown in an expander). */
+function explainWhy(s, { profit, maxRisk, capital }) {
+  if (!s || s.meetsGoal || s.limitedBy === 'prices') return null;
+  const why = s.limitedBy === 'risk' ? `would lose about ${inr0(s.needRisk)} at the stop – more than your max risk ${inr0(maxRisk)}` : s.limitedBy === 'limits' ? 'is above your Jiv order limits (Settings ▸ Limits: max order value / max qty)' : `needs more than your capital ${inr0(capital)}`;
+  return `${inr0(profit)} after charges needs ${s.needQty} shares, which ${why}. Jiv sized the trade down instead of raising your risk. Lower the profit target, widen the risk you accept, or pick a stock with a tighter stop.`;
 }
 
 /** Entry / stop / target for a direction from levels. */
@@ -136,7 +142,7 @@ function candidate(row, o) {
   if (lv.gapPct != null && Math.abs(lv.gapPct) >= 3) warns.push(`gapped ${lv.gapPct > 0 ? 'up' : 'down'} ${Math.abs(lv.gapPct)}% last session`);
   if (o.product === 'MIS') warns.push('MIS is squared off by Zerodha from about 15:12–15:25.');
   conf = Math.max(0, Math.min(95, Math.round(conf)));
-  return { ...base, side: d.side, product: o.product, entry, stop: b.stop, target: b.target, tick, lot, atr: lv.atr, rr: s.rr, ...s, confidence: conf, why, warns, sizing: explainSize(s, { profit: o.profit, maxRisk, capital: o.capital }), maxRisk };
+  return { ...base, side: d.side, product: o.product, entry, stop: b.stop, target: b.target, tick, lot, atr: lv.atr, rr: s.rr, ...s, confidence: conf, why, warns, sizing: explainSize(s, { profit: o.profit, maxRisk, capital: o.capital }), sizingWhy: explainWhy(s, { profit: o.profit, maxRisk, capital: o.capital }), maxRisk };
 }
 
 function normalise(inp = {}) {
@@ -147,6 +153,7 @@ function normalise(inp = {}) {
   if (!(o.capital > 0)) errs.push('Enter the capital you can use (₹).');
   if (!(o.maxRiskTrade > 0)) errs.push('Enter your max risk per trade (₹).');
   if (!(o.maxRiskDay > 0)) o.maxRiskDay = o.maxRiskTrade;
+  o.riskClamped = false; if (o.maxRiskTrade > o.maxRiskDay) { o.riskClamped = o.maxRiskTrade; o.maxRiskTrade = o.maxRiskDay; }
   o.limits = o.limits && typeof o.limits === 'object' ? { maxOrderValue: n0(o.limits.maxOrderValue), maxQty: n0(o.limits.maxQty), maxDailyLoss: n0(o.limits.maxDailyLoss) } : null;
   o.dayCapped = false; if (o.limits && o.limits.maxDailyLoss > 0 && o.maxRiskDay > o.limits.maxDailyLoss) { o.maxRiskDay = o.limits.maxDailyLoss; o.dayCapped = true; }
   if (!(o.minRR >= 1)) o.minRR = DEFAULTS.minRR; if (o.minRR > 10) o.minRR = 10;
@@ -174,6 +181,7 @@ function plan(rows, inp) {
   for (const c of cands) c.inDayPlan = day.picked.includes(c.symbol);
   const notes = [];
   if (!cands.some((c) => c.meetsGoal)) notes.push(`No candidate reaches ${inr0(o.profit)} within your risk limit (${inr0(Math.min(o.maxRiskTrade, o.maxRiskDay))} per trade). Lower the profit target or accept that the plan makes less – Jiv will not raise the risk for you.`);
+  if (o.riskClamped) notes.push(`Max risk per trade (${inr0(o.riskClamped)}) was above max risk per day (${inr0(o.maxRiskDay)}) – each trade is capped at ${inr0(o.maxRiskDay)}.`);
   if (o.dayCapped) notes.push(`Max risk per day lowered to your Jiv daily loss limit ${inr0(o.maxRiskDay)} (Settings ▸ Limits).`);
   if (cands.some((c) => c.limitedBy === 'limits')) notes.push('Some trades are capped by your Jiv order limits (max order value / max qty in Settings ▸ Limits). Raise them there if you want bigger trades.');
   const reach = o.profit / Math.min(o.maxRiskTrade, o.maxRiskDay);
@@ -193,7 +201,7 @@ function calc(inp = {}) {
   const risk = Math.abs(entry - stop); const target = side === 'BUY' ? roundTick(entry + minRR * risk, tick, 'up') : roundTick(entry - minRR * risk, tick, 'down');
   const capital = n0(inp.capital) > 0 ? n0(inp.capital) : Infinity; const maxRisk = n0(inp.maxRisk) > 0 ? n0(inp.maxRisk) : Infinity;
   const s = size({ side, entry, stop, target, lot, product, exchange: inp.exchange || 'NSE', profit, capital: capital === Infinity ? 1e12 : capital, maxRisk: maxRisk === Infinity ? 1e12 : maxRisk, maxValue: inp.limits && inp.limits.maxOrderValue, maxQty: inp.limits && inp.limits.maxQty });
-  return { ok: s.qty > 0, side, entry, stop, target, basis, ...s, text: explainSize(s, { profit, maxRisk, capital }), disclaimer: DISCLAIMER };
+  return { ok: s.qty > 0, side, entry, stop, target, basis, ...s, text: explainSize(s, { profit, maxRisk, capital }), why: explainWhy(s, { profit, maxRisk, capital }), disclaimer: DISCLAIMER };
 }
 
 /** +/- tick nudge of a protective leg. side = position side 'long' | 'short'. Throws a plain message when invalid. */
@@ -207,6 +215,15 @@ function nudge({ side, leg, price, ticks, tick = 0.05, ltp }) {
     if (leg === 'target' && side === 'short' && p >= l) throw new Error(`Target must stay below the last price ₹${l}.`);
   }
   return p;
+}
+/** Default price for a missing stop-loss / target on an open position: 1.2× ATR (or 1% without ATR) away; target at R:R. */
+function defaultExit({ side, leg, avg, ltp, atr, tick = 0.05, rr = 2, atrMult = DEFAULTS.atrMult }) {
+  const a = n0(avg); const l = n0(ltp) || a; if (!(a > 0)) throw new Error('Need the average price.');
+  const d = n0(atr) > 0 ? atrMult * n0(atr) : l * 0.01; const long = side === 'long';
+  if (leg === 'sl') return long ? roundTick(Math.min(a, l) - d, tick, 'down') : roundTick(Math.max(a, l) + d, tick, 'up');
+  let t = long ? a + rr * d : a - rr * d;
+  if (long && t <= l) t = l + d; if (!long && t >= l) t = l - d;
+  return long ? roundTick(t, tick, 'up') : roundTick(t, tick, 'down');
 }
 /** Trail the stop-loss to cost (break-even). Only when the position is in profit beyond one tick. */
 function slToCost({ side, avg, ltp, tick = 0.05 }) {
@@ -245,4 +262,4 @@ function toPlannerInput(c, { source = 'Profit plan' } = {}) {
     entry: { type: 'LIMIT', price: c.entry }, stop: { type: 'SL-M', trigger: c.stop }, target: { price: c.target }, source, note: `${source}: ${c.side} ${c.qty} @ ₹${c.entry}, SL ₹${c.stop}, target ₹${c.target}` };
 }
 
-module.exports = { DEFAULTS, DISCLAIMER, MARGIN, roundTick, roundLot, levels, size, bracket, directionOf, candidate, normalise, rank, dayPick, plan, calc, nudge, slToCost, aiPayload, AI_PROMPT, applyAi, toPlannerInput, explainSize };
+module.exports = { DEFAULTS, DISCLAIMER, MARGIN, roundTick, roundLot, levels, defaultExit, size, bracket, directionOf, candidate, normalise, rank, dayPick, plan, calc, nudge, slToCost, aiPayload, AI_PROMPT, applyAi, toPlannerInput, explainSize, explainWhy };

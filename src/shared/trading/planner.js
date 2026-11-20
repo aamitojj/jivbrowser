@@ -225,4 +225,18 @@ class Planner {
 /** SNTP offset maths: t0 client send, t1 server receive, t2 server transmit, t3 client receive (ms). */
 function ntpOffset(t0, t1, t2, t3) { return { offset: ((t1 - t0) + (t2 - t3)) / 2, delay: (t3 - t0) - (t2 - t1) }; }
 
-module.exports = { Planner, validatePlan, entryParams, slParams, targetParams, gttParams, ntpOffset, TAG };
+/** v0.12 QA (#6): the stop-loss / target legs a plan will send once its entry fills – shown as child rows under the entry in Orders. */
+function pendingLegs(plans) {
+  const out = [];
+  for (const p of plans || []) {
+    if (!['armed', 'entry_pending', 'entry_open'].includes(p.state)) continue;
+    const pb = p.prebuilt || {}; const legs = [];
+    const gtt = p.mode === 'server';
+    if (pb.sl) legs.push({ role: 'sl', label: gtt ? 'GTT stop' : 'Stop-loss', order_type: pb.sl.order_type, transaction_type: pb.sl.transaction_type, quantity: pb.sl.quantity, trigger_price: pb.sl.trigger_price, price: pb.sl.price || null });
+    if (pb.target) legs.push({ role: 'target', label: gtt ? 'GTT target' : 'Target', order_type: pb.target.order_type, transaction_type: pb.target.transaction_type, quantity: pb.target.quantity, price: pb.target.price });
+    if (!legs.length) continue;
+    out.push({ plan: p.id, entryOrderId: p.orders && p.orders.entry ? String(p.orders.entry) : null, state: p.state, exchange: p.exchange, tradingsymbol: p.tradingsymbol, product: p.product, side: p.side, qty: p.qty, entry: pb.entry || null, notBefore: p.notBefore || null, status: 'waits for entry fill', legs });
+  }
+  return out;
+}
+module.exports = { pendingLegs, Planner, validatePlan, entryParams, slParams, targetParams, gttParams, ntpOffset, TAG };

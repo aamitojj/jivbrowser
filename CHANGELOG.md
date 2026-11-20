@@ -1,5 +1,18 @@
 ## 0.12.0 — unreleased (local build for QA)
 
+### Desktop QA round 1 fixes
+- **Plan tomorrow returned 0 rows ("Kite HTTP 200")** – the mock Kite answered `/instruments/historical/…` with the instruments CSV. It now returns the real Kite shape (`{status:'success', data:{candles:[[ts,o,h,l,c,v]…]}}`, ISO `+0530` stamps, weekdays, ending at the LTP). Jiv parses candles robustly (Kite arrays, bare arrays, objects, epoch s/ms; bad rows dropped; sorted) and a 200 that is not JSON now reads "Kite sent an unexpected reply… (not JSON)", never "HTTP 200". Ready trade plans / Bias split had the same cause.
+- **Literal "null" in Plan results and the Positions Target column** – every DOM insert in the Trade UI now drops null/undefined/false.
+- **Positions: "+ Add SL" / "+ Add target"** when a leg is missing (SL-M 1.2× ATR away, or 1%; LIMIT target at your reward:risk), then −/+ ticks. When both legs exist Jiv links them – one fills, the other is cancelled.
+- Max risk per trade above max risk per day: a live warning in the form and a plan note; each trade is capped at the daily figure.
+- Profit calculator: "target ≈ ₹X after charges (₹Y gross)"; a capped size is one line with a "why?" expander. The order window remembers your last product (Plan / Edit still passes MIS or CNC).
+- Orders: a plan's stop-loss and target show as child rows under the entry ("waits for entry fill"; queued plans "waits for 09:15").
+- Plan tomorrow tab badge counts ready plans and keeps its width at 0 (no tab-row shift); titles unified to "Plan tomorrow".
+- Price inputs show 2 decimals on the instrument tick and snap on blur; tick flash is a subtle tint; no focus ring around the empty watchlist area.
+- Watchlist redraws as soon as its symbols change (it used to wait for an unrelated redraw – 1–2 min after connect); the dashboard shows a loading state instead of "0 open positions" while positions load.
+- The Trade window opens maximized the first time and then remembers its size, position and maximized state (falls back to maximized if that screen is gone).
+- Dark theme: muted, accent, up/down and warning text now reach WCAG AA (≥ 4.5:1) on panels.
+
 ### Jiv Trade: Plan tomorrow for a profit target
 - **New "🎯 Plan tomorrow for a profit target" card** (Plan tomorrow tab). You enter:
   - the profit you want;

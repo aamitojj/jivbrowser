@@ -98,7 +98,9 @@ class Kite {
     let j = null; try { j = JSON.parse(res.text); } catch { /* non-json */ }
     if (res.status >= 400 || !j || j.status === 'error') {
       const type = (j && j.error_type) || (res.status === 429 ? 'NetworkException' : 'GeneralException');
-      const err = new KiteError((j && j.message) || `Kite HTTP ${res.status}`, { status: res.status, type, data: j && j.data });
+      const what = path.replace(/\?.*/, '').replace(/\/\d{3,}/g, '/…');
+      const msg = (j && j.message) || (res.status < 400 ? `Kite sent an unexpected reply for ${what} (not JSON) – try again; if it repeats, Kite may be down` : `Kite error ${res.status} for ${what}`);
+      const err = new KiteError(msg, { status: res.status, type, data: j && j.data });
       if (res.status === 403 || type === 'TokenException') { err.tokenExpired = true; if (this.onTokenError) this.onTokenError(err); }
       throw err;
     }
