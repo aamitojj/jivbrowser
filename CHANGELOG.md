@@ -1,5 +1,11 @@
 ## 0.12.0 — unreleased (local build for QA)
 
+### Final desktop QA fixes
+- **Orders ▸ Open queue lists queued plans.** Plans waiting for 09:15 (Jiv's own queue, e.g. the MIS plan) and plans whose entry is an AMO at Zerodha (e.g. the CNC plan) are shown with fire time, countdown, SL/target and a Cancel button. The badge counts them, and the panel no longer says "Nothing queued" while one is waiting.
+- **Net R:R is never below your Min R:R.** The target is widened in whole ticks (and the quantity re-sized) until profit after charges ≥ Min R:R × loss after charges. A row that still cannot get there is tagged "below your min R:R" and left out of the day plan. The order-window calculator does the same. The net R:R shown is rounded down, so it never looks better than it is.
+- **Stop-limit entries in plain words:** "Stop-limit: buys only if the price rises to ₹X (limit ₹Y)" in Orders, Open queue and the plan-row entry tooltip. SL AMOs are kept because Zerodha accepts SL/SL-M equity AMOs and sends them at 09:15, skipping the 09:00 pre-open.
+- **Unreachable profit target:** one friendly line, e.g. "No candidate reaches ₹1,000.00 within your ₹500.00 risk per trade – the best single trade makes about ₹612.40 after charges (SBIN); Jiv won't raise your risk to get more."
+
 ### Desktop QA round 2 fixes
 - **No more ~60 s freeze after login.** The cause was the renderer: one slow view (Plan tomorrow waiting for the next-day analysis) held the render queue, so every tab stayed on its skeleton. Now a slow view never blocks another tab, Plan tomorrow never waits for the analysis, and the analysis runs in the background after login (3 symbols at a time, candles fetched once per symbol, news capped at 4 s, yields between symbols). Progress shows only in the Plan tomorrow card. QA builds log the time-to-interactive after login and the build's longest main-thread stall.
 - **Stop-loss shown = stop-loss moved.** The row, −/+ and "SL → cost" now use the same order (the newest open one); a just-modified price is shown at once; several SL / target orders for one position are flagged ("2 SLs!", with each price in the tooltip) and the toast says how many were not moved.

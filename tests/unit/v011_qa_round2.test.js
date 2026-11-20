@@ -161,7 +161,7 @@ test('#4 renders are serialised (no duplicate Orders panel after Cancel all)', (
 test('#5 open queue card redraws from every trd:queue push (one listener) and shows the empty note, not an empty header', () => {
   assert.equal((FAST.match(/T\.on\('trd:queue'/g) || []).length, 1);
   assert.ok(FAST.indexOf("T.on('trd:queue'") < FAST.indexOf('J.queueCard = async'), 'listener registered once, outside the card factory');
-  assert.match(FAST, /holder\.replaceChildren\(q\.list\.length \? h\('table'[\s\S]{0,300}: h\('div', \{ class: 'empty' \}/);
+  assert.match(FAST, /holder\.replaceChildren\(n \? h\('table'[\s\S]{0,300}: h\('div', \{ class: 'empty' \}/); // v0.12: n = queued orders + queued plans
   assert.match(FAST, /set\(await T\.invoke\('queueRemove', \{ id: x\.id \}\)\)/);
 });
 test('#6 after adding a symbol the search gives focus back to the list (B/S/X work); typing in inputs is never hijacked', () => {

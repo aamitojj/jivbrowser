@@ -780,6 +780,18 @@ function createTrading(deps) {
     return { ...m, planState: st };
   }
   function annotateSent(p) { if (p && p.candidates) for (const c of p.candidates) { c.key = ppKey(c, p.forDate); c.sent = ppSent(c.key); } return p; }
+  /** v0.12 final QA (#1): plans waiting for the open – shown in the Orders ▸ Open queue panel next to queued orders.
+   *  local = Jiv sends the entry at 09:15 (MIS / queued); amo = the entry already sits at Zerodha as an AMO. */
+  function queuedPlans() {
+    const out = [];
+    for (const p of planner.list()) {
+      const e = p.prebuilt && p.prebuilt.entry; if (!e) continue;
+      const base = { id: p.id, symbol: p.tradingsymbol, exchange: p.exchange, side: p.side, qty: p.qty, product: p.product, entry: { order_type: e.order_type, price: e.price || null, trigger_price: e.trigger_price || null, auto: !!(p.entry && p.entry.auto) }, stop: p.stop && p.stop.trigger, target: p.target && p.target.price };
+      if (p.state === 'armed' && p.mode === 'local') out.push({ ...base, kind: 'local', at: Number(p.notBefore) > now() ? Number(p.notBefore) : nextOpenAt(), state: 'waits for 09:15', how: 'Jiv sends the entry at the open (keep Jiv running)' });
+      else if (['entry_pending', 'entry_open'].includes(p.state) && p.variety === 'amo') { const sl = /^SL/.test(e.order_type); const d = nextSessionDate(); out.push({ ...base, kind: 'amo', orderId: p.orders && p.orders.entry ? String(p.orders.entry) : null, at: d ? Date.parse(`${d}T${sl ? '09:15' : '09:00'}:00+05:30`) : null, state: 'AMO at Zerodha', how: `Zerodha sends it to the exchange at ${sl ? '09:15 (stop-limit AMOs skip the pre-open)' : '09:00 (pre-open)'}` }); }
+    }
+    return out.sort((a, b) => (a.at || 0) - (b.at || 0));
+  }
   function nextOpenAt() { const d = nextSessionDate(); return d ? Date.parse(`${d}T09:15:00+05:30`) : null; }
   /** Place one or all (day plan) candidates of the last plan as Planner brackets. queue=true holds the entry until the next 09:15. */
   async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted } = {}) {
@@ -983,7 +995,7 @@ function createTrading(deps) {
       audit({ kind: 'queue', action: 'add', live: S.mode === 'live', id: it.id, at: it.at, order: o }); if (S.mode === 'live') startWarm(); return desk.queue.list();
     },
     queueRemove: ({ id }) => { const ok = desk.queue.remove(String(id)); audit({ kind: 'queue', action: 'remove', id, ok }); return desk.queue.list(); },
-    queueList: () => ({ list: desk.queue.list(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null, nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)) }),
+    queueList: () => ({ plans: queuedPlans(), list: desk.queue.list(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null, nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)) }),
     /** v0.11 fast-trading prefs. Turning one-click ON needs a real click + a confirmation dialog; it is never saved. */
     fastPrefs: async ({ oneClick: oc, exitHow, exitLimitPct, exitMaxOps, isTrusted } = {}) => {
       if (oc === true && !oneClick) {

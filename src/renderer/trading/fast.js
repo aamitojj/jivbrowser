@@ -98,6 +98,8 @@
   // the empty note when there are none (no orphan header row) – and there is ONE listener for the whole session.
   let qLive = null;
   T.on('trd:queue', (l) => { if (qLive && document.body.contains(qLive.c)) qLive.set(l); });
+  // queued plans change on order / plan events → refresh the panel's plan rows (one listener)
+  T.on('trd:order', async () => { if (!qLive || !document.body.contains(qLive.c)) return; const q2 = await safe(T.invoke('queueList')); if (q2 && qLive) qLive.set(q2); });
   J.queueCard = async () => {
     const q = (await safe(T.invoke('queueList'))) || { list: [] }; const holder = h('div', { class: 'qbody' });
     const cd = (at) => { const ms = at - (Date.now() + (q.clockOffset || 0)); if (ms <= 0) return 'now'; const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600); const mm = Math.floor((s % 3600) / 60); return `${hh ? hh + 'h ' : ''}${mm}m ${s % 60}s`; };
@@ -105,11 +107,18 @@
       h('td', {}, h('span', { class: 'tag ' + (x.state === 'sent' ? 'pos' : ['failed', 'expired'].includes(x.state) ? 'neg' : '') }, x.state), x.ackMs != null ? h('span', { class: 'mut' }, ` +${x.ackMs} ms after open`) : null, x.log && x.log.length ? h('div', { class: 'mut', style: 'font-size:11px' }, x.log[x.log.length - 1]) : null, x.result && x.result.plain ? h('div', { class: 'mut', style: 'font-size:11px' }, x.result.plain) : null),
       h('td', { class: 'n cd', 'data-at': x.at }, ['queued', 'retrying'].includes(x.state) ? cd(x.at) : ''),
       h('td', {}, ['queued', 'retrying'].includes(x.state) ? h('button', { onclick: async (e) => { e.currentTarget.disabled = true; try { set(await T.invoke('queueRemove', { id: x.id })); } catch (er) { e.currentTarget.disabled = false; toast(errText(er), 'err'); } } }, 'Remove') : null));
+    // v0.12 final QA (#1): queued bracket plans (Jiv's 09:15 queue and AMO entries) are listed here too – never "Nothing queued" while one waits
+    const planRow = (x) => h('tr', { class: 'qplan', 'data-plan': x.id }, h('td', {}, x.at ? new Date(x.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '–'),
+      h('td', {}, `Plan · ${x.side} ${x.qty} ${x.symbol} ${x.product}`, h('div', { class: 'mut', style: 'font-size:11px' }, `SL ${J.rupee(x.stop)} · target ${J.rupee(x.target)} – placed after the entry fills`)),
+      h('td', {}, J.entryText(x.entry, x.side)), h('td', {}, h('span', { class: 'tag ' + (S.ST && S.ST.mode === 'live' ? 'hi' : 'off') }, x.kind === 'amo' ? 'AMO' : 'JIV')),
+      h('td', {}, h('span', { class: 'tag ost wait' }, x.state), h('div', { class: 'mut', style: 'font-size:11px' }, x.how)), h('td', { class: 'n cd', 'data-at': x.at || '' }, x.at ? cd(x.at) : ''),
+      h('td', {}, h('button', { title: 'Cancel this plan (and its AMO entry, if any)', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await T.invoke('planCancel', { id: x.id }); q.plans = q.plans.filter((y) => y.id !== x.id); set(q.list); J.render(); } catch (er) { b.disabled = false; toast(errText(er), 'err'); } } }, 'Cancel')));
     function set(list) {
-      q.list = Array.isArray(list) ? list : (list && list.list) || [];
-      holder.replaceChildren(q.list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Fires at', 'Order', 'Type', 'Mode', 'State', 'In', ''].map((x) => h('th', {}, x)))), h('tbody', {}, q.list.map(row)))
-        : h('div', { class: 'empty' }, 'Nothing queued. Outside market hours the order window shows "⏰ Queue for 09:15".'));
-      if (c.badge) c.badge.textContent = q.list.length ? ` (${q.list.length})` : '';
+      if (list && !Array.isArray(list) && Array.isArray(list.plans)) q.plans = list.plans;
+      q.list = Array.isArray(list) ? list : (list && list.list) || []; const plans = q.plans || []; const n = q.list.length + plans.length;
+      holder.replaceChildren(n ? h('table', {}, h('thead', {}, h('tr', {}, ['Fires at', 'Order', 'Type', 'Mode', 'State', 'In', ''].map((x) => h('th', {}, x)))), h('tbody', {}, [...plans.map(planRow), ...q.list.map(row)]))
+        : h('div', { class: 'empty' }, 'Nothing queued. Outside market hours the order window shows "⏰ Queue for 09:15"; Plan tomorrow rows have "⏰ Queue for 09:15".'));
+      if (c.badge) c.badge.textContent = n ? ` (${n})` : '';
     }
     const off = q.clockOffset == null ? 'clock not checked yet' : `PC clock ${q.clockOffset >= 0 ? 'behind' : 'ahead'} internet time by ${Math.abs(q.clockOffset)} ms (${q.clockSource}) – corrected`;
     const badge = h('span', { class: 'qn' });

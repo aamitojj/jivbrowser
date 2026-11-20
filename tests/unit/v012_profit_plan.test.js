@@ -82,7 +82,7 @@ test('plan: direction rules (CNC never shorts, sentiment can veto), day plan wit
   for (const c of mis.candidates) { assert.ok(c.lossAtStop <= 400, 'per-trade risk ≤ min(trade, day)'); assert.ok(onTick(c.entry) && onTick(c.stop) && onTick(c.target)); assert.match(c.sizing, /shares: target ≈ ₹[\d,]+\.\d\d after charges/); }
   assert.equal(mis.candidates[0].confidence >= mis.candidates[1].confidence, true, 'both reach the goal → higher confidence first');
   const hard = P.plan(rows, { profit: 50000, capital: 500000, maxRiskTrade: 300, product: 'MIS' });
-  assert.ok(hard.notes.some((n) => /will not raise the risk/.test(n))); assert.ok(hard.candidates.every((c) => !c.meetsGoal && c.lossAtStop <= 300));
+  assert.ok(hard.notes.some((n) => /won't raise your risk/.test(n))); assert.ok(hard.candidates.every((c) => !c.meetsGoal && c.lossAtStop <= 300));
   assert.equal(P.plan(rows, { profit: 0 }).ok, false);
   // Jiv's own limits are hard caps: max order value / max qty / daily loss
   const lim = P.plan(rows, { profit: 5000, capital: 1e6, maxRiskTrade: 5000, maxRiskDay: 9000, product: 'MIS', limits: { maxOrderValue: 25000, maxQty: 100, maxDailyLoss: 2000 } });
@@ -92,9 +92,9 @@ test('plan: direction rules (CNC never shorts, sentiment can veto), day plan wit
 });
 
 test('calc (order-window Profit calculator): uses your stop, else ATR, else 1%; SELL mirrored', () => {
-  const a = P.calc({ side: 'BUY', entry: 1500, stop: 1485, profit: 1000, rr: 2, product: 'MIS' }); assert.equal(a.basis, 'your stop-loss'); assert.equal(a.stop, 1485); assert.equal(a.target, 1530); assert.ok(a.profitAtTarget >= 1000);
-  const b = P.calc({ side: 'BUY', entry: 1500, profit: 1000, atr: 25 }); assert.equal(b.stop, 1470); assert.equal(b.target, 1560); assert.match(b.basis, /ATR/);
-  const c = P.calc({ side: 'SELL', entry: 1000, profit: 600 }); assert.equal(c.stop, 1010); assert.equal(c.target, 980); assert.match(c.basis, /1%/);
+  const a = P.calc({ side: 'BUY', entry: 1500, stop: 1485, profit: 1000, rr: 2, product: 'MIS' }); assert.equal(a.basis, 'your stop-loss'); assert.equal(a.stop, 1485); assert.ok(a.target >= 1530, 'price 2:1 or wider'); assert.ok(a.profitAtTarget >= 2 * a.lossAtStop - 1e-6, 'net R:R ≥ 2 after charges'); assert.ok(a.profitAtTarget >= 1000);
+  const b = P.calc({ side: 'BUY', entry: 1500, profit: 1000, atr: 25 }); assert.equal(b.stop, 1470); assert.ok(b.target >= 1560 && b.profitAtTarget >= 2 * b.lossAtStop - 1e-6); assert.match(b.basis, /ATR/);
+  const c = P.calc({ side: 'SELL', entry: 1000, profit: 600 }); assert.equal(c.stop, 1010); assert.ok(c.target <= 980 && c.profitAtTarget >= 2 * c.lossAtStop - 1e-6); assert.match(c.basis, /1%/);
   const d = P.calc({ side: 'BUY', entry: 1500, stop: 1510, profit: 1000, atr: 25 }); assert.match(d.basis, /ATR/, 'a stop on the wrong side is ignored');
   const e = P.calc({ side: 'BUY', entry: 1500, stop: 1485, profit: 5000, maxRisk: 500 }); assert.equal(e.meetsGoal, false); assert.ok(e.lossAtStop <= 500);
   assert.equal(P.calc({ entry: 0, profit: 1 }).ok, false);

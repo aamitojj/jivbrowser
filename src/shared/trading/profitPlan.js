@@ -70,7 +70,7 @@ function size({ side, entry, stop, target, lot = 1, product = 'MIS', exchange = 
   const qty = Math.max(0, Math.min(need, capQ, riskQ));
   const limitedBy = qty >= need ? null : riskQ <= capQ ? 'risk' : limQ < capQ0 ? 'limits' : 'capital';
   const out = { qty, needQty: need, capQty: capQ, riskQty: riskQ, limitedBy, meetsGoal: qty > 0 && qty >= need, rr: r2(reward / risk), marginPct: mp };
-  if (qty > 0) Object.assign(out, { rrNet: Math.round((pnl(qty, target) / Math.max(0.01, -pnl(qty, stop))) * 10) / 10, profitAtTarget: r2(pnl(qty, target)), grossAtTarget: r2(qty * reward), lossAtStop: r2(-pnl(qty, stop)), grossAtStop: r2(qty * risk), margin: r2(qty * entry * mp), value: r2(qty * entry) });
+  if (qty > 0) Object.assign(out, { rrNet: Math.floor((pnl(qty, target) / Math.max(0.01, -pnl(qty, stop))) * 10 + 1e-9) / 10, /* never overstated */ profitAtTarget: r2(pnl(qty, target)), grossAtTarget: r2(qty * reward), lossAtStop: r2(-pnl(qty, stop)), grossAtStop: r2(qty * risk), margin: r2(qty * entry * mp), value: r2(qty * entry) });
   out.needRisk = r2(-pnl(need, stop));
   return out;
 }
@@ -119,6 +119,18 @@ function directionOf({ setup, bias, net, sentiment, product }) {
   void net; return { side, why };
 }
 
+/** v0.12 final QA (#2): widen the target (whole ticks) until profit AFTER charges ≥ minRR × loss at the stop AFTER charges.
+ *  The quantity is re-sized each step (a wider target needs fewer shares for the same profit). */
+function widenToNet(args, minRR, tick) {
+  let t = args.target; let s = size(args); const t0 = t;
+  for (let i = 0; i < 20 && s.qty > 0 && s.profitAtTarget < minRR * s.lossAtStop - 1e-6; i++) {
+    const short = minRR * s.lossAtStop - s.profitAtTarget; const step = Math.max(tick, Math.ceil(short / s.qty / tick - 1e-9) * tick);
+    const nt = args.side === 'BUY' ? roundTick(t + step, tick, 'up') : roundTick(t - step, tick, 'down'); if (!(nt > 0)) break;
+    t = nt; s = size({ ...args, target: t });
+  }
+  const ok = s.qty > 0 && s.profitAtTarget >= minRR * s.lossAtStop - 1e-6;
+  return { target: t, s, widened: t !== t0, ok };
+}
 /**
  * One candidate. row: { symbol, exchange, instrument_token, tick_size, lot_size, lv (levels), setup?, bias?, net?, confidence?,
  * eventRisk?, sentiment? }. o: normalised inputs.
@@ -134,8 +146,11 @@ function candidate(row, o) {
   entry = roundTick(entry, tick, 'near');
   const b = bracket({ side: d.side, entry, lv, tick, minRR: o.minRR, atrMult: o.atrMult });
   const maxRisk = Math.min(o.maxRiskTrade, o.maxRiskDay);
-  const s = size({ side: d.side, entry, stop: b.stop, target: b.target, lot, product: o.product, exchange: base.exchange, profit: o.profit, capital: o.capital, maxRisk, maxValue: o.limits && o.limits.maxOrderValue, maxQty: o.limits && o.limits.maxQty });
+  const w = widenToNet({ side: d.side, entry, stop: b.stop, target: b.target, lot, product: o.product, exchange: base.exchange, profit: o.profit, capital: o.capital, maxRisk, maxValue: o.limits && o.limits.maxOrderValue, maxQty: o.limits && o.limits.maxQty }, o.minRR, tick);
+  const s = w.s; b.target = w.target; const belowMinRR = s.qty > 0 && !w.ok;
   let conf = n0(row.confidence) || (row.setup ? n0(row.setup.confidence) : 0) || 40; const why = [...d.why, ...b.why]; const warns = [];
+  if (w.widened) why.push(`target widened to ${rupee(w.target)} so reward:risk after charges is at least 1:${o.minRR}`);
+  if (belowMinRR) warns.push(`below your min R:R 1:${o.minRR} after charges – not in the day plan`);
   if (d.side === 'BUY' && lv.resistance != null && lv.resistance > entry && lv.resistance < b.target) { conf -= 10; warns.push(`resistance at ${rupee(r2(lv.resistance))} sits before the target – the move may stall there`); }
   if (d.side === 'SELL' && lv.support != null && lv.support < entry && lv.support > b.target) { conf -= 10; warns.push(`support at ${rupee(r2(lv.support))} sits before the target – the move may stall there`); }
   if (row.eventRisk === 'today' || row.eventRisk === 'high') { conf -= 15; warns.push('company event within a day – large, unpredictable move possible'); }
@@ -143,7 +158,7 @@ function candidate(row, o) {
   if (lv.gapPct != null && Math.abs(lv.gapPct) >= 3) warns.push(`gapped ${lv.gapPct > 0 ? 'up' : 'down'} ${Math.abs(lv.gapPct)}% last session`);
   if (o.product === 'MIS') warns.push('MIS is squared off by Zerodha from about 15:12–15:25.');
   conf = Math.max(0, Math.min(95, Math.round(conf)));
-  return { ...base, side: d.side, product: o.product, entry, stop: b.stop, target: b.target, tick, lot, atr: lv.atr, rr: s.rr, ...s, confidence: conf, why, warns, sizing: explainSize(s, { profit: o.profit, maxRisk, capital: o.capital }), sizingWhy: explainWhy(s, { profit: o.profit, maxRisk, capital: o.capital }), maxRisk };
+  return { ...base, side: d.side, product: o.product, entry, stop: b.stop, target: b.target, tick, lot, atr: lv.atr, rr: s.rr, ...s, belowMinRR, confidence: conf, why, warns, sizing: explainSize(s, { profit: o.profit, maxRisk, capital: o.capital }), sizingWhy: explainWhy(s, { profit: o.profit, maxRisk, capital: o.capital }), maxRisk };
 }
 
 function normalise(inp = {}) {
@@ -170,7 +185,7 @@ function rank(cands) {
 /** Day plan: walk the ranking and keep trades while the summed loss-at-stop stays within max risk per day. */
 function dayPick(ranked, o) {
   let used = 0; const picked = [];
-  for (const c of ranked) { if (picked.length >= o.maxTrades) break; if (!(c.qty > 0)) continue; if (used + c.lossAtStop > o.maxRiskDay + 1e-6) continue; used += c.lossAtStop; picked.push(c.symbol); }
+  for (const c of ranked) { if (picked.length >= o.maxTrades) break; if (!(c.qty > 0) || c.belowMinRR) continue; if (used + c.lossAtStop > o.maxRiskDay + 1e-6) continue; used += c.lossAtStop; picked.push(c.symbol); }
   return { picked, riskUsed: r2(used) };
 }
 
@@ -181,7 +196,13 @@ function plan(rows, inp) {
   const day = dayPick(cands, o);
   for (const c of cands) c.inDayPlan = day.picked.includes(c.symbol);
   const notes = [];
-  if (!cands.some((c) => c.meetsGoal)) notes.push(`No candidate reaches ${inr0(o.profit)} within your risk limit (${inr0(Math.min(o.maxRiskTrade, o.maxRiskDay))} per trade). Lower the profit target or accept that the plan makes less – Jiv will not raise the risk for you.`);
+  if (!cands.some((c) => c.meetsGoal)) {
+    const ok = cands.filter((c) => c.qty > 0 && !c.belowMinRR); const best = ok.reduce((m, c) => (!m || c.profitAtTarget > m.profitAtTarget ? c : m), null);
+    const dayP = ok.filter((c) => c.inDayPlan).reduce((x, c) => x + c.profitAtTarget, 0);
+    notes.push(best ? `No candidate reaches ${inr0(o.profit)} within your ${inr0(Math.min(o.maxRiskTrade, o.maxRiskDay))} risk per trade – the best single trade makes about ${inr0(best.profitAtTarget)} after charges (${best.symbol})${dayP > best.profitAtTarget + 0.5 ? `, the whole day plan about ${inr0(dayP)}` : ''}; Jiv won't raise your risk to get more.`
+      : `No candidate reaches ${inr0(o.profit)} within your ${inr0(Math.min(o.maxRiskTrade, o.maxRiskDay))} risk per trade, and none is tradable right now; Jiv won't raise your risk to get more.`);
+  }
+  if (cands.some((c) => c.belowMinRR)) notes.push(`Rows marked "below your min R:R" cannot reach 1:${o.minRR} after charges and are left out of the day plan.`);
   if (o.riskClamped) notes.push(`Max risk per trade (${inr0(o.riskClamped)}) was above max risk per day (${inr0(o.maxRiskDay)}) – each trade is capped at ${inr0(o.maxRiskDay)}.`);
   if (o.dayCapped) notes.push(`Max risk per day lowered to your Jiv daily loss limit ${inr0(o.maxRiskDay)} (Settings ▸ Limits).`);
   if (cands.some((c) => c.limitedBy === 'limits')) notes.push('Some trades are capped by your Jiv order limits (max order value / max qty in Settings ▸ Limits). Raise them there if you want bigger trades.');
@@ -201,8 +222,9 @@ function calc(inp = {}) {
   else { const d = n0(inp.atr) > 0 ? n0(inp.atrMult || DEFAULTS.atrMult) * n0(inp.atr) : entry * 0.01; stop = side === 'BUY' ? roundTick(entry - d, tick, 'down') : roundTick(entry + d, tick, 'up'); basis = n0(inp.atr) > 0 ? `${n0(inp.atrMult || DEFAULTS.atrMult)}× ATR` : '1% of price (no ATR yet)'; }
   const risk = Math.abs(entry - stop); const target = side === 'BUY' ? roundTick(entry + minRR * risk, tick, 'up') : roundTick(entry - minRR * risk, tick, 'down');
   const capital = n0(inp.capital) > 0 ? n0(inp.capital) : Infinity; const maxRisk = n0(inp.maxRisk) > 0 ? n0(inp.maxRisk) : Infinity;
-  const s = size({ side, entry, stop, target, lot, product, exchange: inp.exchange || 'NSE', profit, capital: capital === Infinity ? 1e12 : capital, maxRisk: maxRisk === Infinity ? 1e12 : maxRisk, maxValue: inp.limits && inp.limits.maxOrderValue, maxQty: inp.limits && inp.limits.maxQty });
-  return { ok: s.qty > 0, side, entry, stop, target, basis, ...s, text: explainSize(s, { profit, maxRisk, capital }), why: explainWhy(s, { profit, maxRisk, capital }), disclaimer: DISCLAIMER };
+  const w = widenToNet({ side, entry, stop, target, lot, product, exchange: inp.exchange || 'NSE', profit, capital: capital === Infinity ? 1e12 : capital, maxRisk: maxRisk === Infinity ? 1e12 : maxRisk, maxValue: inp.limits && inp.limits.maxOrderValue, maxQty: inp.limits && inp.limits.maxQty }, minRR, tick);
+  const s = w.s; const target2 = w.target;
+  return { ok: s.qty > 0, side, entry, stop, target: target2, widened: w.widened, belowMinRR: s.qty > 0 && !w.ok, basis, ...s, text: explainSize(s, { profit, maxRisk, capital }), why: explainWhy(s, { profit, maxRisk, capital }), disclaimer: DISCLAIMER };
 }
 
 /** +/- tick nudge of a protective leg. side = position side 'long' | 'short'. Throws a plain message when invalid. */
@@ -263,4 +285,4 @@ function toPlannerInput(c, { source = 'Profit plan' } = {}) {
     entry: { type: 'LIMIT', price: c.entry, auto: true }, stop: { type: 'SL-M', trigger: c.stop }, target: { price: c.target }, source, note: `${source}: ${c.side} ${c.qty} @ ${rupee(c.entry)}, SL ${rupee(c.stop)}, target ${rupee(c.target)}` };
 }
 
-module.exports = { DEFAULTS, DISCLAIMER, MARGIN, roundTick, roundLot, levels, defaultExit, size, bracket, directionOf, candidate, normalise, rank, dayPick, plan, calc, nudge, slToCost, aiPayload, AI_PROMPT, applyAi, toPlannerInput, explainSize, explainWhy };
+module.exports = { DEFAULTS, DISCLAIMER, MARGIN, roundTick, roundLot, levels, defaultExit, size, bracket, directionOf, candidate, normalise, rank, dayPick, plan, calc, nudge, slToCost, aiPayload, AI_PROMPT, applyAi, toPlannerInput, explainSize, explainWhy, widenToNet };

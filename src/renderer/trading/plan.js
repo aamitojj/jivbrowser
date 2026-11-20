@@ -65,9 +65,9 @@
       const notes = [...(p.notes || []), p.aiError || null].filter(Boolean);
       const rows = p.candidates.map((c, i) => h('tr', { class: (c.inDayPlan ? 'pick' : '') + (c.qty > 0 ? '' : ' off') },
         h('td', { class: 'mut n' }, String(i + 1)),
-        h('td', {}, h('b', {}, c.symbol), c.inDayPlan ? h('span', { class: 'tag ok', title: 'Fits your daily risk' }, '✓') : null),
+        h('td', {}, h('b', {}, c.symbol), c.inDayPlan ? h('span', { class: 'tag ok', title: 'Fits your daily risk' }, '✓') : null, c.belowMinRR ? h('span', { class: 'tag warn', title: 'Even with a wider target this trade cannot reach your min R:R after charges – left out of the day plan' }, 'below your min R:R') : null),
         h('td', {}, h('span', { class: 'side ' + c.side }, c.side)),
-        h('td', { class: 'n' }, J.rupee(c.entry)), h('td', { class: 'n dn' }, J.rupee(c.stop)), h('td', { class: 'n up' }, J.rupee(c.target)),
+        h('td', { class: 'n', title: `Entry ${J.rupee(c.entry)}: if the price is ${c.side === 'BUY' ? 'below' : 'above'} it when the entry is sent, Jiv uses a stop-limit (${c.side === 'BUY' ? 'buys only if the price rises' : 'sells only if the price falls'} to ${J.rupee(c.entry)}); otherwise a limit order that waits` }, J.rupee(c.entry)), h('td', { class: 'n dn' }, J.rupee(c.stop)), h('td', { class: 'n up' }, J.rupee(c.target)),
         h('td', { class: 'n strong' }, c.qty || '–', c.qty && c.qty < c.needQty ? h('div', { class: 'mut sm' }, `need ${c.needQty}`) : null),
         h('td', { class: 'n up' }, c.qty ? J.rupee(c.profitAtTarget) : '–'), h('td', { class: 'n dn' }, c.qty ? J.rupee(c.lossAtStop) : '–'),
         h('td', { class: 'n', title: `Price R:R 1:${c.rr} (before charges)` }, c.qty && c.rrNet != null ? `1:${Number(c.rrNet).toFixed(1)} net` : `1:${c.rr}`), h('td', { class: 'n' }, c.qty ? J.rupee(c.margin) : '–'),

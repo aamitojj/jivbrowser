@@ -14,6 +14,14 @@
   const ok = (x) => x != null && x !== '' && Number.isFinite(Number(x));
   const inr = (x, d = 2) => (!ok(x) ? '–' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d }));
   // v0.12 QA round 2 (#5): the one price format – identical to src/shared/trading/fmt.js rupee() (a test keeps them equal)
+  // v0.12 final QA (#3): say in words what a stop-limit / limit entry does (Orders, Open queue, plan rows)
+  const entryText = (e, side) => {
+    if (!e) return '–'; const t = e.order_type || e.type; const sell = side === 'SELL'; const trg = e.trigger_price ?? e.trigger; const px = e.price;
+    if (t === 'SL') return `Stop-limit: ${sell ? 'sells only if the price falls' : 'buys only if the price rises'} to ${rupee(trg)} (limit ${rupee(px)})`;
+    if (t === 'SL-M') return `Stop-market: ${sell ? 'sells if the price falls' : 'buys if the price rises'} to ${rupee(trg)}`;
+    if (t === 'LIMIT') return `Limit ${rupee(px)}${e.auto ? ` – becomes a stop-limit if the price is ${sell ? 'above' : 'below'} it when sent` : ''}`;
+    return t === 'MARKET' ? 'Market' : String(t || '–');
+  };
   const rupee = (x, d = 2) => { const s2 = inr(x, d); if (s2 === '–') return s2; return s2.startsWith('-') ? '−₹' + s2.slice(1) : '₹' + s2; };
   const pct = (x, d = 2) => (!ok(x) ? '–' : (x > 0 ? '+' : '') + Number(x).toFixed(d) + '%');
   const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'dn' : '');
@@ -165,5 +173,5 @@
     if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
     return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
   }
-  window.J = { rupee, fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  window.J = { entryText, rupee, fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();
