@@ -177,3 +177,82 @@ tr.closedpos td { opacity:.7; }
 .badge.mock { background:#6d28d9; margin-left:4px; white-space:nowrap; }
 .pos-closed-toggle { cursor:pointer; user-select:none; }
 tr.closedpos td { opacity:.55; }
+
+/* ===================== v0.12 polish: one set of design tokens, calmer surfaces, smooth (150–200 ms) state changes ===================== */
+:root { --r:6px; --r-sm:4px; --gap:12px; --fs-xs:11px; --fs-sm:12px; --fs:13px; --t:160ms cubic-bezier(.2,.7,.3,1); --ring:0 0 0 2px color-mix(in srgb, var(--acc) 55%, transparent);
+  --bg:#f6f7f9; --line:#e7e9ee; --shadow:0 4px 16px rgba(20,30,50,.08); --skel:#eceff3; --skel2:#f6f7f9; }
+body.dark { --bg:#111316; --line:#262b31; --shadow:0 6px 20px rgba(0,0,0,.40); --skel:#1d2127; --skel2:#252a31; }
+body { font-size:var(--fs); -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility; }
+/* calm transitions on interactive surfaces (colour/border/shadow only – never layout) */
+button, input, select, textarea, .wr, tbody tr, .card, .pill, .tag, #tabs button, .menu div, .dropdown .it { transition:background-color var(--t), border-color var(--t), color var(--t), box-shadow var(--t), opacity var(--t); }
+button, input, select { border-radius:var(--r-sm); }
+.card, .modal, .ow, .menu, .dropdown { border-radius:var(--r); }
+.card { padding:12px 14px; margin-bottom:var(--gap); box-shadow:0 1px 0 rgba(0,0,0,.02); }
+.grid { gap:var(--gap); margin-bottom:var(--gap); }
+.card > h3 { font-size:13px; letter-spacing:.1px; }
+/* keyboard focus rings: visible for keyboard users, not on mouse clicks */
+:focus { outline:none; }
+:focus-visible { outline:none; box-shadow:var(--ring); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { border-color:var(--acc); box-shadow:var(--ring); }
+#tabs button:focus-visible { box-shadow:inset var(--ring); }
+.wl-list:focus-visible { box-shadow:inset var(--ring); }
+/* header: quieter, aligned */
+#top { gap:12px; box-shadow:none; }
+#tabs button { font-size:var(--fs); padding:0 10px; color:var(--text); }
+#tabs button.on { font-weight:600; }
+.right { gap:8px; }
+.right .pill, .right .badge { line-height:18px; }
+/* compact tables, aligned numbers, no width jitter on ticks */
+th { font-size:var(--fs-xs); text-transform:uppercase; letter-spacing:.4px; padding:6px 10px; }
+td { padding:6px 10px; vertical-align:middle; }
+td.n, th.n, .n { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.card table thead th { position:sticky; top:0; background:var(--panel); z-index:1; }
+#view { scrollbar-gutter:stable; }
+.wr { contain:layout paint style; }
+.wr .ltp, .wr .chg, .stat .v, #lat, #tick { font-variant-numeric:tabular-nums; }
+/* flashes on tick changes are colour-only */
+.flash-up, .flash-dn { transition:background-color 400ms ease-out; }
+/* view switch: a short fade so tabs feel smooth; respects reduced motion */
+#view.enter > * { animation:vIn 170ms cubic-bezier(.2,.7,.3,1) both; }
+@keyframes vIn { from { opacity:0; transform:translateY(3px); } to { opacity:1; transform:none; } }
+.backdrop { animation:fadeIn 150ms ease-out both; } .backdrop > * { animation:popIn 170ms cubic-bezier(.2,.7,.3,1) both; }
+.drawer:not([hidden]) { animation:slideIn 180ms cubic-bezier(.2,.7,.3,1) both; }
+.toast { animation:popIn 170ms cubic-bezier(.2,.7,.3,1) both; }
+@keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
+@keyframes popIn { from { opacity:0; transform:translateY(6px) scale(.985); } to { opacity:1; transform:none; } }
+@keyframes slideIn { from { opacity:.4; transform:translateX(18px); } to { opacity:1; transform:none; } }
+/* skeleton loader instead of a blank view (appears only if loading takes >120 ms) */
+.skel-view { opacity:0; animation:fadeIn 160ms ease-out 120ms forwards; }
+.skel-view .sk { height:14px; border-radius:4px; margin:10px 0; background:linear-gradient(90deg, var(--skel) 25%, var(--skel2) 37%, var(--skel) 63%); background-size:400% 100%; animation:shimmer 1.2s ease-in-out infinite; }
+.skel-view .sk.h { height:22px; width:32%; } .skel-view .sk.w60 { width:60%; } .skel-view .sk.w80 { width:80%; } .skel-view .skc { height:88px; border-radius:var(--r); }
+.skel-view .row3 { display:grid; grid-template-columns:repeat(4, 1fr); gap:var(--gap); }
+@keyframes shimmer { 0% { background-position:100% 0; } 100% { background-position:0 0; } }
+.spin { display:inline-block; width:11px; height:11px; border:2px solid var(--line); border-top-color:var(--acc); border-radius:50%; animation:spin .8s linear infinite; vertical-align:-1px; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:1ms !important; animation-delay:0ms !important; transition-duration:1ms !important; } }
+/* dark/light consistency for hard-coded status chips */
+body.dark .blotter .st.sent { background:#1d3557; color:#9cc3ff; } body.dark .blotter .st.ok { background:#123d27; color:#7ee2a8; } body.dark .blotter .st.bad { background:#4a1c1c; color:#ffb4ab; }
+body.dark .badge.mock { background:#5b21b6; }
+
+/* Positions: stop / target nudges */
+td.legs { white-space:nowrap; font-size:var(--fs-sm); }
+td.legs .leg { display:inline-flex; align-items:center; gap:2px; margin-right:8px; }
+td.legs b { min-width:7ch; text-align:center; font-weight:500; color:var(--strong); }
+button.tk { padding:0 6px; line-height:18px; min-width:20px; font-size:12px; } button.tk.wide { min-width:0; }
+/* Order window: profit calculator */
+.ow .pc { margin-top:8px; gap:12px; } .ow .pc input { width:96px; } .ow .pc-out:empty { display:none; } .ow .pc-out { color:var(--text); }
+/* Plan tomorrow card */
+.pp-in { gap:10px 14px; } .pp-in label { font-size:var(--fs-sm); }
+.pp-out.busy { opacity:.55; transition:opacity var(--t); }
+.pp-status:empty { display:none; } .pp-meta { margin:10px 0 6px; }
+.pp-notes { font-size:var(--fs-sm); color:var(--warn); margin:4px 0 8px; } .pp-notes div { margin:2px 0; }
+.pp-ai, td.why .ai { font-size:var(--fs-sm); color:var(--strong); background:color-mix(in srgb, var(--acc) 8%, transparent); border-radius:var(--r-sm); padding:4px 8px; margin:4px 0; }
+.tbl-wrap { overflow-x:auto; }
+table.pp td.why { min-width:260px; max-width:420px; font-size:var(--fs-sm); white-space:normal; }
+table.pp tr.pick td:first-child { box-shadow:inset 3px 0 0 var(--up); }
+table.pp tr.off td { opacity:.6; }
+table.pp .side { font-size:var(--fs-xs); font-weight:700; padding:1px 6px; border-radius:3px; } table.pp .side.BUY { color:var(--buy); background:color-mix(in srgb, var(--buy) 12%, transparent); } table.pp .side.SELL { color:var(--sell); background:color-mix(in srgb, var(--sell) 12%, transparent); }
+table.pp .conf { display:inline-block; min-width:30px; text-align:center; border-radius:10px; padding:0 6px; background:color-mix(in srgb, var(--acc) calc(var(--c) * 0.25%), var(--panel2)); }
+.sm { font-size:var(--fs-xs); }
+.tag.ok { color:var(--up); background:var(--upBg); border-color:transparent; }
+.pp-disc { margin-top:10px; }

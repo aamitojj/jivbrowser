@@ -71,7 +71,7 @@ function slParams(p, qty, marketProtection = -1) {
   return o;
 }
 function targetParams(p, qty) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, transaction_type: exitSide(p), quantity: qty, product: p.product, order_type: 'LIMIT', price: num(p.target.price), validity: 'DAY', tag: TAG }; }
-function gttParams(p, qty, ltp) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, ltp: num(ltp) || refPrice(p), qty, product: p.product, side: p.side, target: num(p.target.price), stop: num(p.stop.trigger) }; }
+function gttParams(p, qty, ltp) { return { exchange: p.exchange, tradingsymbol: p.tradingsymbol, ltp: num(ltp) || refPrice(p), qty, product: p.product, side: p.side, target: num(p.target.price), stop: num(p.stop.trigger), ...(num(p.tick) > 0 ? { tick: num(p.tick) } : {}) }; }
 
 class Planner {
   constructor({ now = () => Date.now(), marketProtection = -1 } = {}) { this.now = now; this.mp = marketProtection; this.plans = new Map(); this.byOrder = new Map(); this.seq = 0; }

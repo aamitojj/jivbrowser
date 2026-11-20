@@ -4,8 +4,9 @@
 (function () {
   const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText } = J;
 
-  const MAIN = [['dash', 'Dashboard'], ['ask', '💬 Ask Jiv'], ['goal', '🎯 Daily Goal'], ['chart', 'Chart'], ['depth', 'Depth'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['rules', 'Rules'], ['planner', 'Planner'], ['scanner', 'Scanner'], ['tomorrow', 'Tomorrow'], ['journal', 'Journal'], ['tools', 'Tools']];
-  const MORE = [['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
+  // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
+  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
+  const MORE = [['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));
   let viewTimer = null; let cuesCache = null; let tomorrow = null; let pendingProposals = 0;
@@ -165,6 +166,24 @@
     const qp = h('div', { class: 'qp', title: 'Quick quantity' }, presets.map(([n, lab]) => h('button', { type: 'button', tabindex: '-1', onclick: () => { qty.value = n; sync(); } }, lab)), h('span', { class: 'mut' }, `${lot > 1 ? 'Lot ' + lot + ' · ' : ''}${tick ? 'tick ₹' + tick : ''}`));
     const queueBtn = h('button', { class: 'queue', title: 'Hold this order in Jiv and send it at 09:15:00.000 IST (clock checked against internet time). Jiv must be running.', onclick: (e) => queueForOpen(e.isTrusted) }, '⏰ Queue for 09:15');
     const title = h('span', { class: 't' });
+    // v0.12 Profit calculator: type the profit you want → qty, stop-loss (yours, else ATR) and target (≥ R:R) fill in at once
+    const pcProfit = h('input', { type: 'number', step: 'any', min: '0', placeholder: 'e.g. 1000', style: 'width:96px', title: 'Profit you want from this trade, after charges' });
+    const pcRR = h('input', { type: 'number', step: '0.5', min: '1', value: '2', style: 'width:56px', title: 'Minimum reward : risk' });
+    const pcRow = h('div', { class: 'row pc' }, h('label', { title: 'Profit calculator' }, '🎯 Profit ₹', pcProfit), h('label', {}, 'R:R 1 :', pcRR));
+    const pcOut = h('div', { class: 'note pc-out' }); let pcSeq = 0; let pcT = 0; let pcLock = false;
+    const runPc = async () => {
+      const want = Number(pcProfit.value); if (!(want > 0)) { pcOut.textContent = ''; return; }
+      pcKey = pcKeyOf(); const seq = ++pcSeq; const px = Number(price.value) || (S.ticks.get(inst.instrument_token) || t).last_price;
+      const r = await safe(T.invoke('profitCalc', { exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, side: sd, entry: px, stop: useSl.checked ? Number(slT.value) : undefined, profit: want, rr: Number(pcRR.value) || 2, product: st.product }));
+      if (seq !== pcSeq || !ow.isConnected || !r) return;
+      if (r.err) { pcOut.textContent = r.err; return; }
+      pcLock = true; if (r.qty > 0) qty.value = r.qty; useSl.checked = true; slT.value = r.stop; useTg.checked = true; tgP.value = r.target; pcLock = false;
+      put(pcOut, h('b', { class: r.meetsGoal ? 'up' : 'warn' }, r.meetsGoal ? '✓ ' : '⚠ '), `${r.text} Stop from ${r.basis}; R:R ${r.rr}. `, h('span', { class: 'mut' }, 'Not guaranteed.'));
+      sync();
+    };
+    const pcKeyOf = () => `${sd}|${st.product}`; let pcKey = '';
+    const pcKick = () => { clearTimeout(pcT); pcT = setTimeout(runPc, 90); };
+    pcProfit.addEventListener('input', pcKick); pcRR.addEventListener('input', pcKick);
     const ow = h('div', { class: 'ow BUY', id: 'orderWindow' },
       h('div', { class: 'hd' }, h('div', {}, title, h('div', {}, h('span', { class: 'ex' }, `${inst.exchange} · `), ltpEl)), h('span', { class: 'grow' }), h('span', { class: 'badge' }, isLive() ? 'LIVE' : 'PAPER'), sw),
       h('div', { class: 'bd' },
@@ -172,12 +191,14 @@
         h('div', { class: 'fields' }, h('label', {}, 'Qty', qty), h('label', {}, 'Price', price), h('label', {}, 'Trigger price', trig)), qp,
         radio('otype', [['MARKET', 'Market'], ['LIMIT', 'Limit'], ['SL', 'SL'], ['SL-M', 'SL-M']], 'type'),
         h('div', { class: 'extra' }, h('div', { class: 'row' }, h('label', {}, useSl, 'Stop-loss'), slT, h('label', {}, useTg, 'Target'), tgP),
+          pcRow, pcOut,
           h('div', { class: 'note' }, 'With a stop-loss/target Jiv creates and arms a Planner plan: the entry goes first, then an OCO exit (GTT at Zerodha for CNC, local OCO for MIS – Jiv must be running).')),
         amoEl),
       h('div', { class: 'ft' }, marginEl, queueBtn, submit, h('button', { onclick: closeModal }, 'Cancel')));
     function order() { const o = { exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, transaction_type: sd, quantity: Math.floor(Number(qty.value)), order_type: st.type, product: st.product }; if (['LIMIT', 'SL'].includes(st.type)) o.price = Number(price.value); if (['SL', 'SL-M'].includes(st.type)) o.trigger_price = Number(trig.value); return o; }
     let mTimer = null; let mSeq = 0;
     function sync() {
+      if (Number(pcProfit.value) > 0 && pcKeyOf() !== pcKey) { pcKey = pcKeyOf(); pcKick(); } // side / product changed → recalculate
       ow.className = 'ow ' + sd; sw.className = 'switch' + (sd === 'SELL' ? ' on' : ''); title.textContent = `${sd === 'BUY' ? 'Buy' : 'Sell'} ${inst.tradingsymbol} × ${qty.value || 0}`;
       price.disabled = !['LIMIT', 'SL'].includes(st.type); trig.disabled = !['SL', 'SL-M'].includes(st.type); slT.disabled = !useSl.checked; tgP.disabled = !useTg.checked;
       submit.className = sd === 'BUY' ? 'buy' : 'sell'; submit.textContent = `${sd === 'BUY' ? 'Buy' : 'Sell'}${isLive() ? ' (LIVE)' : ' (paper)'}`;
@@ -189,6 +210,7 @@
       clearTimeout(mTimer); mTimer = setTimeout(async () => { const r = await safe(T.invoke('margin', { order: o0 })); if (seq !== mSeq || !ow.isConnected) return; if (!r) { if (est) put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(est.required)), h('div', { class: 'mut' }, `Order value ₹${inr(est.value)} · local estimate`)); return; } put(marginEl, 'Margin required ', h('b', {}, '₹' + inr(r.required)), r.charges != null ? ` + charges ≈ ₹${inr(r.charges)}` : '', r.leverage && r.leverage > 1 ? ` · ${r.leverage}× leverage` : '', h('div', { class: 'mut' }, `Order value ₹${inr(r.value)} · ${r.source}${r.available != null ? ' · available ₹' + inr(r.available) : ''}`)); }, 200);
     }
     for (const el of [qty, price, trig]) { el.addEventListener('input', sync); el.addEventListener('change', sync); } useSl.addEventListener('change', sync); useTg.addEventListener('change', sync);
+    price.addEventListener('input', () => { if (!pcLock && Number(pcProfit.value) > 0) pcKick(); }); slT.addEventListener('input', () => { if (!pcLock && Number(pcProfit.value) > 0) pcKick(); });
     if (J.proOrderHook) J.proOrderHook(ow, inst);
     ow.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); place(e.isTrusted); } });
     let busy = false;
@@ -368,6 +390,16 @@
     // v0.11 QA (#7): rows are kept and only their LTP/P&L cells repainted on refresh; a row is rebuilt only when its
     // quantity/avg/realised/product changed – replacing rows every 5 s (and on every order event) swallowed clicks.
     const rowCache = new Map(); // key → { tr, r, sig }
+    // v0.12: the position's open stop-loss / target orders with −/+ one-tick nudges and "SL → cost"
+    let legs = (await safe(T.invoke('exitLegs'))) || {};
+    const legKey = (p) => `${p.exchange || 'NSE'}:${p.tradingsymbol}:${p.product}:${p.quantity > 0 ? 'SELL' : 'BUY'}`;
+    const adj = async (e, p, o) => { const b = e.currentTarget; b.disabled = true; try { const r = await T.invoke('adjustExit', { exchange: p.exchange || 'NSE', tradingsymbol: p.tradingsymbol, product: p.product, isTrusted: e.isTrusted, ...o }); toast(`${p.tradingsymbol}: ${r.leg === 'sl' ? 'stop-loss' : 'target'} ₹${r.from} → ₹${r.to}`); legs = (await safe(T.invoke('exitLegs'))) || legs; draw(net); } catch (x) { if (!/Cancelled/.test(errText(x))) toast(errText(x), 'err'); } finally { b.disabled = false; } };
+    const paintLegs = (r, p) => {
+      if (!r.legs) return; const l = p.quantity ? legs[legKey(p)] || {} : {}; const sig = `${p.quantity}|${l.sl}|${l.target}`; if (r.legsSig === sig) return; r.legsSig = sig;
+      if (!p.quantity) { r.legs.replaceChildren(); return; }
+      const nud = (leg, val, label) => h('span', { class: 'leg' }, h('span', { class: 'mut' }, label + ' '), val != null ? [h('button', { class: 'tk', title: 'One tick lower', onclick: (e) => adj(e, p, { leg, ticks: -1 }) }, '−'), h('b', { class: 'n' }, inr(val)), h('button', { class: 'tk', title: 'One tick higher', onclick: (e) => adj(e, p, { leg, ticks: 1 }) }, '+')] : h('span', { class: 'mut' }, '–'));
+      r.legs.replaceChildren(nud('sl', l.sl, 'SL'), nud('target', l.target, 'T'), l.sl != null ? h('button', { class: 'tk wide', title: 'Move the stop-loss to your average price (break-even) – only when the price is already beyond it', onclick: (e) => adj(e, p, { toCost: true }) }, 'SL → cost') : null);
+    };
     const sigOf = (p) => [p.quantity, p.average_price, p.realised, p.product, p.instrument_token].join('|');
     const countEl = h('span', { class: 'strong', style: 'font-size:18px' }); const closedBtn = h('span', { class: 'link pos-closed-toggle', onclick: () => { S.hideClosedPos = !S.hideClosedPos; draw(net); } });
     const draw = (all) => {
@@ -380,13 +412,13 @@
       const keep = new Set();
       const trs = list.map((p0) => {
         const k0 = key(p0); keep.add(k0); const c = rowCache.get(k0);
-        if (c && c.sig === sigOf(p0)) { c.r.base = p0; c.r.cur = withTick(p0); refs.set(k0, c.r); paint(c.r); const cb0 = c.tr.querySelector('input[type=checkbox]'); if (cb0) cb0.checked = sel.has(k0); return c.tr; }
+        if (c && c.sig === sigOf(p0)) { c.r.base = p0; c.r.cur = withTick(p0); refs.set(k0, c.r); paint(c.r); paintLegs(c.r, p0); const cb0 = c.tr.querySelector('input[type=checkbox]'); if (cb0) cb0.checked = sel.has(k0); return c.tr; }
         const p = withTick(p0); const k = key(p); const inst = { exchange: p.exchange || 'NSE', tradingsymbol: p.tradingsymbol, instrument_token: p.instrument_token };
         const cb = p.quantity ? h('input', { type: 'checkbox', checked: sel.has(k), title: 'Select for Exit selected (X)', onchange: () => { if (cb.checked) sel.add(k); else sel.delete(k); sumUp(); } }) : null;
-        const r = { cur: p, base: p0, ltp: h('td', { class: 'n' }), un: h('td', { class: 'n' }), pnl: h('td', { class: 'n strong' }) }; refs.set(k, r); paint(r);
+        const r = { cur: p, base: p0, ltp: h('td', { class: 'n' }), un: h('td', { class: 'n' }), pnl: h('td', { class: 'n strong' }), legs: h('td', { class: 'legs' }) }; refs.set(k, r); paint(r); paintLegs(r, p0);
         const tr = h('tr', { class: p.quantity ? 'openpos' : 'closedpos', onmouseenter: () => { S.posHover = k; }, onmouseleave: () => { if (S.posHover === k) S.posHover = null; } },
           h('td', {}, cb), h('td', {}, p.product), h('td', {}, p.tradingsymbol, h('small', { class: 'mut' }, ' ' + (p.exchange || ''))), h('td', { class: 'n ' + (p.quantity > 0 ? 'up' : p.quantity < 0 ? 'dn' : 'mut') }, p.quantity), h('td', { class: 'n' }, inr(p.average_price)), r.ltp, r.un, h('td', { class: 'n ' + cls(p.realised) }, inr(p.realised)), r.pnl,
-          h('td', { class: 'acts' }, p.quantity ? [h('button', { class: (p.quantity > 0 ? 'sell' : 'buy') + ' exit1', title: `${J.fastOn() ? 'One-click: ' : ''}cancel ${p.tradingsymbol}'s open orders (SL) and square off ${S.ST && S.ST.fast && S.ST.fast.exitHow === 'limit' ? 'with a LIMIT through the LTP' : 'at MARKET with protection'}`, onclick: (e) => J.exitPositions([p], e.isTrusted) }, 'Exit'),
+          r.legs, h('td', { class: 'acts' }, p.quantity ? [h('button', { class: (p.quantity > 0 ? 'sell' : 'buy') + ' exit1', title: `${J.fastOn() ? 'One-click: ' : ''}cancel ${p.tradingsymbol}'s open orders (SL) and square off ${S.ST && S.ST.fast && S.ST.fast.exitHow === 'limit' ? 'with a LIMIT through the LTP' : 'at MARKET with protection'}`, onclick: (e) => J.exitPositions([p], e.isTrusted) }, 'Exit'),
             h('button', { title: 'Open the order window to exit part of it', onclick: async () => { const l = (await safe(T.invoke('search', { q: p.tradingsymbol }))) || []; const i = l.find((x) => x.tradingsymbol === p.tradingsymbol) || inst; openOrder(i, p.quantity > 0 ? 'SELL' : 'BUY', { qty: Math.abs(p.quantity), product: p.product, type: 'MARKET' }); } }, 'Partial'),
             h('button', { onclick: async () => { const l = (await safe(T.invoke('search', { q: p.tradingsymbol }))) || []; const i = l.find((x) => x.tradingsymbol === p.tradingsymbol) || inst; openOrder(i, p.quantity > 0 ? 'BUY' : 'SELL', { product: p.product }); } }, 'Add')] : h('span', { class: 'mut' }, 'closed')));
         rowCache.set(k, { tr, r, sig: sigOf(p0) }); return tr;
@@ -400,10 +432,10 @@
     root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, countEl, closedBtn, J.modeBadge(), J.fastOn() ? h('span', { class: 'badge live', title: 'One-click trading is on' }, '⚡ one-click') : null, h('span', { class: 'grow' }),
       openN() ? [selBtn, h('button', { class: 'danger', title: 'Cancel every open order and square off every position (Shift+X)', onclick: (e) => J.exitAll(e.isTrusted) }, 'Exit all (Shift+X)')] : null,
       h('button', { title: 'Cancel every open order (positions stay)', onclick: (e) => J.cancelAll(e.isTrusted) }, 'Cancel all orders'), h('span', { class: 'mut' }, 'Total P&L'), total),
-      net.length ? card(null, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Product', 'Instrument', 'Qty', 'Avg.', 'LTP', 'Unrealised', 'Realised', 'P&L', ''].map((x, k) => h('th', { class: k >= 3 && k <= 8 ? 'n' : '' }, x)))), body), h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, 'LTP and P&L move with live ticks. P&L includes estimated charges (STT, exchange, GST, stamp, DP). Exit cancels that symbol\'s open orders (stop-losses) first, then squares off. MIS positions are squared off by the broker near 15:20 IST.')) : card(null, h('div', { class: 'empty' }, "You don't have any positions yet. Hover a watchlist row and press B / S.")),
+      net.length ? card(null, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Product', 'Instrument', 'Qty', 'Avg.', 'LTP', 'Unrealised', 'Realised', 'P&L', 'Stop / Target', ''].map((x, k) => h('th', { class: k >= 3 && k <= 8 ? 'n' : '' }, x)))), body), h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, 'LTP and P&L move with live ticks. P&L includes estimated charges (STT, exchange, GST, stamp, DP). Exit cancels that symbol\'s open orders (stop-losses) first, then squares off. MIS positions are squared off by the broker near 15:20 IST.')) : card(null, h('div', { class: 'empty' }, "You don't have any positions yet. Hover a watchlist row and press B / S.")),
       !isLive() && net.length ? h('button', { onclick: async () => { if (confirm('Reset the paper account (orders, trades and positions)?')) { await call('resetPaper'); render(); } } }, 'Reset paper account') : null);
     draw(net);
-    let busy = false; const reload = async () => { if (busy || S.tab !== 'positions') return; busy = true; try { const p2 = await safe(T.invoke('positions')); if (p2) { const before = openN(); net = p2.net || []; if ((openN() > 0) !== (before > 0)) whenIdle(() => { if (S.tab === 'positions') render(); }); else draw(net); } } finally { busy = false; } };
+    let busy = false; const reload = async () => { if (busy || S.tab !== 'positions') return; busy = true; try { const [p2, l2] = await Promise.all([safe(T.invoke('positions')), safe(T.invoke('exitLegs'))]); if (l2) legs = l2; if (p2) { const before = openN(); net = p2.net || []; if ((openN() > 0) !== (before > 0)) whenIdle(() => { if (S.tab === 'positions') render(); }); else draw(net); } } finally { busy = false; } };
     V.positions.refresh = reload; V.positions.current = () => net;
     V.positions.onTicks = () => { let any = false; for (const r of refs.values()) { const n = withTick(r.base); if (n.live && n.last_price !== r.cur.last_price) { r.cur = n; paint(r); any = true; } } if (any) sumUp(); };
     viewTimer = setInterval(reload, 5000);
@@ -424,6 +456,7 @@
     const incl = h('input', { type: 'checkbox' }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']]); const status = h('span', { class: 'mut' });
     const rebuild = h('button', { class: 'pri', onclick: async () => { rebuild.disabled = true; status.textContent = 'Analysing every watchlist, holding and position symbol (history, setup, pivots, events, global cues)…'; try { tomorrow = await T.invoke('tomorrow', { rebuild: true, includeEod: incl.checked, universe: uni.value }); renderTabs(); render(); } catch (e) { status.textContent = errText(e); rebuild.disabled = false; } } }, tomorrow ? 'Rebuild now' : 'Build next-day list');
     root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, rebuild), status);
+    if (J.profitPlanCard) root.append(await J.profitPlanCard());
     if (!tomorrow || !tomorrow.rows) { root.append(card(null, h('div', { class: 'empty' }, 'The next-day list is built automatically after 15:45 IST on trading days from your watchlists, holdings and positions. Click "Build next-day list" to build it now.'))); return; }
     const c = tomorrow.cues || {};
     root.append(h('div', { class: 'grid g4' },
@@ -456,12 +489,18 @@
     rendering = (async () => { try { do { renderAgain = false; await render1(); } while (renderAgain); } finally { rendering = null; } })();
     return rendering;
   }
+  let lastView = null; let enterT = 0;
+  const skeleton = () => h('div', { class: 'skel-view', 'aria-hidden': 'true' }, h('div', { class: 'sk h' }), h('div', { class: 'row3' }, [1, 2, 3, 4].map(() => h('div', { class: 'sk skc' }))), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }));
   async function render1() {
     const root = $('#view'); root.dataset.view = S.tab; clearInterval(viewTimer); viewTimer = null; destroyCharts();
     for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].refresh = null; V[k].current = null; }
-    put(root, ); root.scrollTop = 0;
+    // v0.12: a skeleton instead of a blank flash (only visible if the view takes >120 ms) and a short fade on tab change
+    const entering = lastView !== S.tab; lastView = S.tab;
+    put(root, skeleton()); root.scrollTop = 0;
+    if (entering) { root.classList.remove('enter'); void root.offsetWidth; root.classList.add('enter'); clearTimeout(enterT); enterT = setTimeout(() => root.classList.remove('enter'), 260); }
     if (S.ST && !S.ST.disclaimerAccepted && S.tab !== 'about') { root.append(h('div', { class: 'disclaimer' }, S.ST.disclaimer), h('button', { class: 'pri', onclick: async () => { await call('acceptDisclaimer'); await refresh(); render(); } }, 'I understand and accept')); return; }
     try { await V[S.tab](root); } catch (e) { root.append(h('div', { class: 'dn' }, errText(e))); }
+    { const sk = root.querySelector(':scope > .skel-view'); if (sk) sk.remove(); }
   }
   async function refresh() { S.ST = await T.invoke('state'); renderHeader(); return S.ST; }
   Object.assign(J, { render, refresh, go });
@@ -509,7 +548,7 @@
   });
 
   // ---------- boot ----------
-  { const v = $('#view'); const ap = v.append.bind(v); v.append = (...k) => ap(...k.flat(9).filter((x) => x != null && x !== false)); }
+  { const v = $('#view'); const ap = v.append.bind(v); v.append = (...k) => { const sk = v.querySelector(':scope > .skel-view'); if (sk) sk.remove(); ap(...k.flat(9).filter((x) => x != null && x !== false)); }; }
   { let rt = 0; let wasNarrow = window.innerWidth < 1600; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { const n = window.innerWidth < 1600; if (n !== wasNarrow) { wasNarrow = n; renderTabs(); } }, 150); }); }
   renderTabs(); $('#tabs').addEventListener('wheel', (e) => { if (e.deltaY) { e.currentTarget.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
   refresh().then(async (st) => {

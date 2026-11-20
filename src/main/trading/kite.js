@@ -157,9 +157,11 @@ function parseInstruments(csv) {
   return out;
 }
 /** Two-leg GTT OCO for an existing position: target & stop (LIMIT orders, per Kite rules). */
-function gttOco({ exchange, tradingsymbol, ltp, qty, product, side, target, stop, buffer = 0.005 }) {
+function gttOco({ exchange, tradingsymbol, ltp, qty, product, side, target, stop, buffer = 0.005, tick = 0.05 }) {
   const exitSide = side === 'BUY' ? 'SELL' : 'BUY'; const lower = Math.min(target, stop); const upper = Math.max(target, stop);
-  const lim = (p) => +(exitSide === 'SELL' ? p * (1 - buffer) : p * (1 + buffer)).toFixed(2);
+  // v0.12: limit prices on the instrument tick (Kite rejects off-tick prices) – rounded away from the trigger so the exit still fills
+  const t = Number(tick) > 0 ? Number(tick) : 0.05; const onTick = (x, up) => +((up ? Math.ceil(x / t - 1e-9) : Math.floor(x / t + 1e-9)) * t).toFixed(2);
+  const lim = (p) => (exitSide === 'SELL' ? onTick(p * (1 - buffer), false) : onTick(p * (1 + buffer), true));
   return { type: 'two-leg', condition: { exchange, tradingsymbol, trigger_values: [lower, upper], last_price: ltp },
     orders: [lower, upper].map((p) => ({ exchange, tradingsymbol, transaction_type: exitSide, quantity: qty, order_type: 'LIMIT', product, price: lim(p) })) };
 }

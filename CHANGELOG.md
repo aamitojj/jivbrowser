@@ -1,3 +1,46 @@
+## 0.12.0 — unreleased (local build for QA)
+
+### Jiv Trade: Plan tomorrow for a profit target
+- **New "🎯 Plan tomorrow for a profit target" card** (Plan tomorrow tab). You enter:
+  - the profit you want;
+  - capital;
+  - max risk per trade and per day;
+  - minimum reward:risk (default 1:2);
+  - MIS or CNC;
+  - optional stocks. The default is your watchlist, holdings and positions, plus Smallcap 250 / Midcap 150 post-close ideas.
+- **What the plan works out for each stock.** It uses daily OHLC, ATR, recent swing support/resistance, gap, volume and news sentiment:
+  - direction;
+  - entry;
+  - stop-loss (at the swing level when it is 0.5–2 ATR away, otherwise 1.2× ATR);
+  - target (≥ the minimum R:R after rounding to the tick);
+  - the **quantity needed to make your profit after charges**.
+- **Limits on quantity:**
+  - Quantity is capped by capital/margin, your max risk, and Jiv's own order limits (max order value, max qty, daily loss).
+  - When the profit cannot be reached within your risk, the plan says so and sizes **down**. It never raises the risk.
+- **What each row shows:** profit at target, loss at stop, R:R, margin, confidence and plain-language reasons. The day plan keeps trades while the summed loss at the stops stays within your max risk per day.
+- **AI and fallback:**
+  - With AI-assisted mode and a connected AI, the AI only re-orders and explains the candidates. Numbers are never taken from the AI, and notes with invented numbers are dropped.
+  - In Normal mode or without a key, the same numbers are shown with a rule-based ranking.
+- **One-click Place / ⏰ Queue for 09:15** for a row, or for the whole day plan:
+  - MIS: entry, then SL-M + LIMIT target, linked by Jiv. When one fills, Jiv cancels the other.
+  - CNC: entry, then a GTT OCO at Zerodha.
+  - It goes through the Planner, so PAPER default, the LIVE confirmation, limits, kill switch, Discipline Lock and order pacing all apply.
+- **Positions:** a Stop / Target column with −/+ one-tick buttons and **SL → cost** (only when the price is beyond your average).
+- **Order window: 🎯 Profit calculator.** Type the profit you want and qty, stop-loss (yours, else ATR) and target fill in at once.
+- GTT OCO limit prices are now rounded to the instrument tick.
+
+### Interface: smoother and cleaner
+- Cleaner header. The everyday tabs are on top (Dashboard, Orders, Positions, Holdings, Chart, Plan tomorrow, Planner, Daily Goal, Ask Jiv, Scanner). Depth, Rules, Journal and Tools moved under More.
+- One set of design tokens: spacing, radius, type sizes and calmer surfaces. Tables are compact with uppercase headers, sticky table headers, tabular numbers and a stable scrollbar gutter, so there is no reflow on ticks.
+- 150–200 ms transitions for colour, border and shadow, a short fade on tab change, and pop-in for dialogs, drawer and toasts. All of these respect reduced-motion.
+- A skeleton loader replaces the blank flash while a view loads (shown only after 120 ms).
+- Keyboard focus rings use `:focus-visible`. Status chips are fixed for the dark theme.
+- **Tests:** `tests/unit/v012_profit_plan.test.js` (14 tests). They cover:
+  - tick/lot rounding, risk/capital/limit caps and R:R;
+  - OCO cancel logic and GTT payloads;
+  - the AI re-ranking safety;
+  - the PAPER Place / Queue / adjust path.
+
 ## 0.11.0 — 2026-11-19
 
 ### Jiv Trade: faster order placement and exits
