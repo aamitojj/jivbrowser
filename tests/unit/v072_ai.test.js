@@ -74,13 +74,13 @@ test('Ollama pull: streams /api/pull NDJSON progress, finishes on "success", sur
 });
 
 test('Connect AI tiles: the 10 requested providers + local, each cloud tile links to its official API-key page', () => {
-  const want = { openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', gemini: 'https://aistudio.google.com/apikey', xai: 'https://console.x.ai', deepseek: 'https://platform.deepseek.com/api_keys', groq: 'https://console.groq.com/keys', openrouter: 'https://openrouter.ai/keys', mistral: 'https://console.mistral.ai/api-keys' };
+  const want = { openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', gemini: 'https://aistudio.google.com/apikey', xai: 'https://console.x.ai', deepseek: 'https://platform.deepseek.com/api_keys', groq: 'https://console.groq.com/keys', openrouter: 'https://openrouter.ai/keys', mistral: 'https://console.mistral.ai/api-keys', cerebras: 'https://cloud.cerebras.ai', huggingface: 'https://huggingface.co/settings/tokens' };
   assert.deepStrictEqual({ ...ac.KEY_PAGES }, want);
   const ids = ac.TILES.map((t) => t.id);
   for (const id of [...Object.keys(want), 'custom', 'ollama', 'lmstudio']) assert.ok(ids.includes(id), id);
   for (const t of ac.TILES) {
     const p = PRESETS.find((x) => x.id === t.presetId); assert.ok(p, t.presetId);
-    if (want[t.id]) { assert.strictEqual(t.keyUrl, want[t.id]); assert.strictEqual(p.keyUrl, want[t.id]); assert.ok(p.needsKey !== false); } else assert.strictEqual(t.keyUrl, null);
+    if (want[t.keyId || t.id]) { assert.strictEqual(t.keyUrl, want[t.keyId || t.id]); assert.strictEqual(p.keyUrl, want[t.keyId || t.id]); assert.ok(p.needsKey !== false); } else assert.strictEqual(t.keyUrl, null);
   }
   assert.ok(Object.isFrozen(ac.KEY_PAGES) && Object.isFrozen(ac.TILES));
   assert.ok(Object.values(want).every((u) => /^https:\/\//.test(u)));

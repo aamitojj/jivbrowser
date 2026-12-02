@@ -24,18 +24,21 @@ const PRESETS = [
   { id: 'vllm', name: 'vLLM (local)', type: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', local: true, needsKey: false },
   { id: 'koboldcpp', name: 'KoboldCpp (local)', type: 'openai', baseUrl: 'http://127.0.0.1:5001/v1', local: true, needsKey: false },
   { id: 'textgen', name: 'text-generation-webui (local)', type: 'openai', baseUrl: 'http://127.0.0.1:5000/v1', local: true, needsKey: false },
-  // paid / cloud
-  { id: 'openai', name: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', needsKey: true, jsonMode: true },
-  { id: 'anthropic', name: 'Anthropic (Claude)', type: 'anthropic', baseUrl: 'https://api.anthropic.com', needsKey: true },
-  { id: 'gemini', name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', needsKey: true, jsonMode: true },
-  { id: 'mistral', name: 'Mistral', type: 'openai', baseUrl: 'https://api.mistral.ai/v1', needsKey: true, jsonMode: true },
-  { id: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', needsKey: true, jsonMode: true },
-  { id: 'openrouter', name: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', needsKey: true },
-  { id: 'xai', name: 'xAI', type: 'openai', baseUrl: 'https://api.x.ai/v1', needsKey: true, jsonMode: true },
-  { id: 'deepseek', name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', needsKey: true, jsonMode: true },
-  { id: 'together', name: 'Together AI', type: 'openai', baseUrl: 'https://api.together.xyz/v1', needsKey: true },
-  { id: 'azure', name: 'Azure OpenAI', type: 'azure', baseUrl: 'https://YOUR-RESOURCE.openai.azure.com', apiVersion: '2024-10-21', needsKey: true, jsonMode: true },
-  { id: 'custom', name: 'Custom OpenAI-compatible', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', needsKey: false },
+  // paid / cloud. `tier` is the suggested Free / Paid label (the user can change it per saved key).
+  // Endpoints, auth headers and model-list URLs below were checked against each provider's official docs in Dec 2026 (see CHANGELOG 0.13.0).
+  { id: 'openai', name: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', needsKey: true, jsonMode: true, tier: 'paid' },
+  { id: 'anthropic', name: 'Anthropic (Claude)', type: 'anthropic', baseUrl: 'https://api.anthropic.com', needsKey: true, tier: 'paid' },
+  { id: 'gemini', name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', needsKey: true, jsonMode: true, tier: 'paid', tierNote: 'A key from Google AI Studio works on the free tier (limited models and rates) until billing is switched on for its project.' },
+  { id: 'mistral', name: 'Mistral', type: 'openai', baseUrl: 'https://api.mistral.ai/v1', needsKey: true, jsonMode: true, tier: 'paid', tierNote: 'Mistral ended its free API plan: keys on the Free plan answer HTTP 402 until pay-as-you-go is enabled.' },
+  { id: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', needsKey: true, jsonMode: true, tier: 'free' },
+  { id: 'openrouter', name: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', needsKey: true, tier: 'free', tierNote: 'Models whose id ends in ":free" (or the model "openrouter/free") cost nothing; about 50 requests/day, 1000/day after buying $10 of credit.' },
+  { id: 'xai', name: 'xAI (Grok)', type: 'openai', baseUrl: 'https://api.x.ai/v1', needsKey: true, jsonMode: true, tier: 'paid' },
+  { id: 'deepseek', name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com', needsKey: true, jsonMode: true, tier: 'paid' },
+  { id: 'cerebras', name: 'Cerebras', type: 'openai', baseUrl: 'https://api.cerebras.ai/v1', needsKey: true, jsonMode: true, tier: 'free', tierNote: 'Cerebras gives $5 of trial credit that expires after 30 days, then pay-as-you-go (no permanent free tier).' },
+  { id: 'huggingface', name: 'Hugging Face Inference', type: 'openai', baseUrl: 'https://router.huggingface.co/v1', needsKey: true, tier: 'paid', tierNote: 'Free Hugging Face accounts must buy credits to use Inference Providers; PRO accounts include monthly credits.' },
+  { id: 'together', name: 'Together AI', type: 'openai', baseUrl: 'https://api.together.xyz/v1', needsKey: true, tier: 'paid' },
+  { id: 'azure', name: 'Azure OpenAI', type: 'azure', baseUrl: 'https://YOUR-RESOURCE.openai.azure.com', apiVersion: '2024-10-21', needsKey: true, jsonMode: true, tier: 'paid' },
+  { id: 'custom', name: 'Custom OpenAI-compatible', type: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', needsKey: false, tier: 'paid' },
   { id: 'mock', name: 'Mock (offline demo, no AI)', type: 'mock', baseUrl: '', local: true, needsKey: false },
 ];
 // v0.7.2: every cloud preset carries its official 'Get API key' page.
@@ -194,6 +197,155 @@ const adapters = {
   },
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// v0.13.0 streaming. Each streamer sends opts.onToken(chunk) for every piece of text and returns the same shape as the
+// plain adapter. If the connection dies or the provider reports an error after some text was produced, the thrown
+// ProviderError carries `.partial` (what was already delivered) so the failover router can resume on another AI.
+// ---------------------------------------------------------------------------------------------------------------
+const STREAM_IDLE_MS = 30000;
+async function openStream(f, url, { headers = {}, body, timeoutMs = 60000, signal } = {}) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs); // time to the first byte
+  if (signal) signal.addEventListener('abort', () => ctrl.abort(signal.reason), { once: true });
+  let res;
+  try {
+    res = await f(url, { method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  } catch (e) {
+    clearTimeout(t);
+    const pe = new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
+    if (signal && signal.aborted) pe.aborted = true; else if (/timeout/i.test(String(e.message || '')) || (e.name === 'AbortError' && !signal?.aborted)) pe.timeout = true;
+    throw pe;
+  }
+  clearTimeout(t);
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let json; try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    const msg = (json && (json.error?.message || json.error || json.message)) || text.slice(0, 300);
+    throw new ProviderError(`HTTP ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`, res.status, text.slice(0, 2000), rateHeaders(res.headers));
+  }
+  return { res, ctrl };
+}
+async function* chunksOf(body, idleMs, ctrl, signal) {
+  const dec = new TextDecoder();
+  const it = (body && typeof body.getReader === 'function')
+    ? (async function* () { const r = body.getReader(); try { for (;;) { const { done, value } = await r.read(); if (done) return; yield value; } } finally { try { r.releaseLock(); } catch { /* done */ } } })()
+    : body[Symbol.asyncIterator]();
+  const iter = it[Symbol.asyncIterator] ? it[Symbol.asyncIterator]() : it;
+  for (;;) {
+    let timer; const idle = new Promise((_, rej) => { timer = setTimeout(() => { const e = new Error('timeout'); try { ctrl.abort(e); } catch { /* ignore */ } rej(e); }, idleMs); });
+    let r; try { r = await Promise.race([iter.next(), idle]); } finally { clearTimeout(timer); }
+    if (r.done) break;
+    yield typeof r.value === 'string' ? r.value : dec.decode(r.value, { stream: true });
+  }
+  void signal;
+}
+/** Split a text stream into complete lines. */
+async function* linesOf(body, idleMs, ctrl, signal) {
+  let buf = '';
+  for await (const c of chunksOf(body, idleMs, ctrl, signal)) {
+    buf += c; let i;
+    while ((i = buf.search(/\r?\n/)) >= 0) { const m = /^\r?\n/.exec(buf.slice(i)); yield buf.slice(0, i); buf = buf.slice(i + m[0].length); }
+  }
+  if (buf.trim()) yield buf;
+}
+/** In-stream error object -> ProviderError with an HTTP-like status so the router classifies it (limit / key / error). */
+function streamError(err, partial) {
+  const raw = typeof err === 'string' ? err : (err && (err.message || err.type || err.code)) || 'stream error';
+  const blob = `${raw} ${(err && (err.type || err.code || err.status)) || ''}`;
+  const status = /rate|quota|limit|exhaust|credit|overload|capacity|too many/i.test(blob) ? 429 : /auth|api[_ -]?key|permission|invalid.*key/i.test(blob) ? 401 : 500;
+  const pe = new ProviderError(`HTTP ${status}: ${String(raw).slice(0, 300)}`, status, JSON.stringify(err || {}).slice(0, 2000));
+  pe.partial = partial; return pe;
+}
+/** Shared reader: `onLine(line)` returns {text?, done?, error?, usage?}. */
+async function runStream(f, url, req, opts, onLine) {
+  const { res, ctrl } = await openStream(f, url, { ...req, timeoutMs: opts.timeoutMs || 60000, signal: opts.signal });
+  let text = ''; let usage;
+  const emit = (t) => { if (!t) return; text += t; try { opts.onToken(t); } catch { /* UI callback must never break the stream */ } };
+  try {
+    for await (const line of linesOf(res.body, opts.idleMs || STREAM_IDLE_MS, ctrl, opts.signal)) {
+      const r = onLine(line);
+      if (!r) continue;
+      if (r.error) throw streamError(r.error, text);
+      if (r.usage) usage = r.usage;
+      if (r.text) emit(r.text);
+      if (r.done) break;
+    }
+  } catch (e) {
+    if (e instanceof ProviderError) { e.partial = text; throw e; }
+    const pe = new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
+    if (opts.signal && opts.signal.aborted) pe.aborted = true; else pe.timeout = /timeout/i.test(String(e.message || ''));
+    pe.partial = text; throw pe;
+  }
+  return { text, usage, toolCalls: [] };
+}
+const sseData = (line) => (line.startsWith('data:') ? line.slice(5).trim() : null);
+
+const streamers = {
+  async openai(p, key, messages, opts, f) {
+    const body = { model: p.model, messages: oaMessages(messages), temperature: opts.temperature ?? 0.1, stream: true };
+    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    const headers = key ? { authorization: `Bearer ${key}` } : {};
+    if (p.id === 'openrouter' || p.presetId === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/jiv-browser'; headers['X-Title'] = 'Jiv Browser'; }
+    return runStream(f, `${trimSlash(p.baseUrl)}/chat/completions`, { headers, body }, opts, (line) => {
+      const d = sseData(line); if (d == null || d === '') return null; if (d === '[DONE]') return { done: true };
+      let j; try { j = JSON.parse(d); } catch { return null; }
+      if (j.error) return { error: j.error };
+      const ch = j.choices && j.choices[0];
+      if (ch && ch.finish_reason === 'error') return { error: { message: 'provider stopped the reply with an error' } };
+      return { text: (ch && ch.delta && typeof ch.delta.content === 'string' ? ch.delta.content : '') || '', usage: j.usage };
+    });
+  },
+  async azure(p, key, messages, opts, f) {
+    const url = `${trimSlash(p.baseUrl)}/openai/deployments/${encodeURIComponent(p.deployment || p.model)}/chat/completions?api-version=${encodeURIComponent(p.apiVersion || '2024-10-21')}`;
+    const body = { messages: oaMessages(messages), temperature: opts.temperature ?? 0.1, stream: true };
+    return runStream(f, url, { headers: { 'api-key': key || '' }, body }, opts, (line) => {
+      const d = sseData(line); if (!d) return null; if (d === '[DONE]') return { done: true };
+      let j; try { j = JSON.parse(d); } catch { return null; }
+      if (j.error) return { error: j.error };
+      const ch = j.choices && j.choices[0]; return { text: (ch && ch.delta && ch.delta.content) || '' };
+    });
+  },
+  async anthropic(p, key, messages, opts, f) {
+    const { system, rest } = splitSystem(messages);
+    const body = { model: p.model, max_tokens: opts.maxTokens || 4096, temperature: opts.temperature ?? 0.1, system: system || undefined, stream: true,
+      messages: rest.map((m) => (m.images && m.images.length ? { role: m.role, content: [...m.images.map((b) => ({ type: 'image', source: { type: 'base64', media_type: mime(b), data: b } })), { type: 'text', text: m.content }] } : { role: m.role, content: m.content })) };
+    return runStream(f, `${trimSlash(p.baseUrl)}/v1/messages`, { headers: { 'x-api-key': key || '', 'anthropic-version': '2023-06-01' }, body }, opts, (line) => {
+      const d = sseData(line); if (!d) return null;
+      let j; try { j = JSON.parse(d); } catch { return null; }
+      if (j.type === 'error') return { error: j.error || { message: 'error' } };
+      if (j.type === 'message_stop') return { done: true };
+      if (j.type === 'content_block_delta' && j.delta && j.delta.type === 'text_delta') return { text: j.delta.text || '' };
+      if (j.type === 'message_delta' && j.usage) return { usage: j.usage };
+      return null;
+    });
+  },
+  async gemini(p, key, messages, opts, f) {
+    const { system, rest } = splitSystem(messages);
+    const body = {
+      contents: rest.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }, ...(m.images || []).map((b) => ({ inline_data: { mime_type: mime(b), data: b } }))] })),
+      generationConfig: { temperature: opts.temperature ?? 0.1 },
+    };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    const model = String(p.model || '').replace(/^models\//, '');
+    return runStream(f, `${trimSlash(p.baseUrl)}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, { headers: { 'x-goog-api-key': key || '' }, body }, opts, (line) => {
+      const d = sseData(line); if (!d) return null;
+      let j; try { j = JSON.parse(d); } catch { return null; }
+      if (j.error) return { error: j.error };
+      const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      return { text: parts.map((x) => x.text || '').join(''), usage: j.usageMetadata };
+    });
+  },
+  async ollama(p, key, messages, opts, f) {
+    const body = { model: p.model, messages: messages.map((m) => (m.images && m.images.length ? { role: m.role, content: m.content, images: m.images } : { role: m.role, content: m.content })), stream: true, options: { temperature: opts.temperature ?? 0.1 } };
+    return runStream(f, `${trimSlash(p.baseUrl)}/api/chat`, { headers: key ? { authorization: `Bearer ${key}` } : {}, body }, opts, (line) => {
+      if (!line.trim()) return null;
+      let j; try { j = JSON.parse(line); } catch { return null; }
+      if (j.error) return { error: j.error };
+      return { text: (j.message && j.message.content) || '', done: !!j.done, usage: j.done ? { prompt_tokens: j.prompt_eval_count, completion_tokens: j.eval_count } : undefined };
+    });
+  },
+};
+
 const modelListers = {
   async openai(p, key, f) {
     const j = await httpJson(f, `${trimSlash(p.baseUrl)}/models`, { headers: key ? { authorization: `Bearer ${key}` } : {}, timeoutMs: 8000 });
@@ -225,7 +377,14 @@ async function chat(provider, apiKey, messages, opts = {}) {
   const a = adapters[provider.type];
   if (!a) throw new ProviderError(`Unknown provider type ${provider.type}`);
   if (provider.type !== 'mock' && !provider.model && provider.type !== 'azure') throw new ProviderError('No model selected for this provider. Open Settings and pick a model.');
-  return a(provider, cleanKey(apiKey), messages, opts, opts.fetch || globalThis.fetch);
+  const f = opts.fetch || globalThis.fetch;
+  const key = cleanKey(apiKey);
+  // v0.13.0: with opts.onToken the answer is streamed (text goes to onToken as it arrives; a failure carries `.partial`).
+  // Tool calls and the offline mock use the plain request; onToken then gets the whole text once.
+  if (typeof opts.onToken === 'function' && !opts.tools && streamers[provider.type]) return streamers[provider.type](provider, key, messages, opts, f);
+  const r = await a(provider, key, messages, opts, f);
+  if (typeof opts.onToken === 'function' && r && r.text) { try { opts.onToken(r.text); } catch { /* UI only */ } }
+  return r;
 }
 /** v0.7.3: pasted keys often carry spaces, line breaks, quotes or a 'Bearer ' prefix – Gemini answers those with 400 API_KEY_INVALID. */
 function cleanKey(k) { if (k == null) return k; return String(k).replace(/[\s\u200b\ufeff]+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^Bearer(?=[A-Za-z0-9])/i, '').replace(/^["'`]+|["'`]+$/g, ''); }
@@ -249,4 +408,4 @@ function parseJsonLoose(text) {
   return null;
 }
 
-module.exports = { cleanKey, PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };
+module.exports = { streamers, cleanKey, PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };

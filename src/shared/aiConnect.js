@@ -13,6 +13,8 @@ const KEY_PAGES = Object.freeze({
   groq: 'https://console.groq.com/keys',
   openrouter: 'https://openrouter.ai/keys',
   mistral: 'https://console.mistral.ai/api-keys',
+  cerebras: 'https://cloud.cerebras.ai',
+  huggingface: 'https://huggingface.co/settings/tokens',
 });
 
 const OLLAMA_DOWNLOAD = 'https://ollama.com/download';
@@ -22,16 +24,20 @@ const LMSTUDIO_DOWNLOAD = 'https://lmstudio.ai';
 const TILES = Object.freeze([
   { id: 'openai', presetId: 'openai', label: 'OpenAI (ChatGPT)', icon: '🟢', blurb: 'GPT models · paid API key' },
   { id: 'anthropic', presetId: 'anthropic', label: 'Anthropic (Claude)', icon: '🟠', blurb: 'Claude models · paid API key' },
-  { id: 'gemini', presetId: 'gemini', label: 'Google Gemini', icon: '🔷', blurb: 'Free tier available' },
+  { id: 'gemini', presetId: 'gemini', label: 'Google Gemini', icon: '🔷', blurb: 'Free tier available (AI Studio key)', tier: 'free' },
+  { id: 'gemini-paid', presetId: 'gemini', keyId: 'gemini', label: 'Gemini (paid key)', icon: '🔷', blurb: 'Billing on · higher limits', tier: 'paid' },
   { id: 'xai', presetId: 'xai', label: 'xAI (Grok)', icon: '✖️', blurb: 'Grok models · API key' },
   { id: 'deepseek', presetId: 'deepseek', label: 'DeepSeek', icon: '🐋', blurb: 'Low-cost API key' },
   { id: 'groq', presetId: 'groq', label: 'Groq', icon: '⚡', blurb: 'Very fast · free tier' },
-  { id: 'openrouter', presetId: 'openrouter', label: 'OpenRouter', icon: '🔀', blurb: 'Many models, one key' },
-  { id: 'mistral', presetId: 'mistral', label: 'Mistral', icon: '🌬️', blurb: 'Mistral models · API key' },
+  { id: 'openrouter', presetId: 'openrouter', label: 'OpenRouter (free models)', icon: '🔀', blurb: 'Free ":free" models · many more paid', tier: 'free', model: 'openrouter/free' },
+  { id: 'openrouter-paid', presetId: 'openrouter', keyId: 'openrouter', label: 'OpenRouter (paid)', icon: '🔀', blurb: 'Many models, one key', tier: 'paid' },
+  { id: 'cerebras', presetId: 'cerebras', label: 'Cerebras', icon: '🧠', blurb: 'Very fast · trial credit', tier: 'free' },
+  { id: 'huggingface', presetId: 'huggingface', label: 'Hugging Face', icon: '🤗', blurb: 'Open models · token', tier: 'paid' },
+  { id: 'mistral', presetId: 'mistral', label: 'Mistral', icon: '🌬️', blurb: 'Mistral models · paid API key', tier: 'paid' },
   { id: 'custom', presetId: 'custom', label: 'Custom (OpenAI-compatible)', icon: '🧩', blurb: 'Any /v1 API + key' },
   { id: 'ollama', presetId: 'ollama', label: 'Ollama (local)', icon: '🦙', blurb: 'Free · runs on this PC', local: true },
   { id: 'lmstudio', presetId: 'lmstudio', label: 'LM Studio (local)', icon: '🖥️', blurb: 'Free · runs on this PC', local: true },
-].map((t) => Object.freeze({ ...t, keyUrl: KEY_PAGES[t.id] || null })));
+].map((t) => Object.freeze({ ...t, keyUrl: KEY_PAGES[t.keyId || t.id] || null })));
 
 function keyPageFor(id) { return Object.prototype.hasOwnProperty.call(KEY_PAGES, id) ? KEY_PAGES[id] : null; }
 
