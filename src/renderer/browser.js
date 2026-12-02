@@ -28,6 +28,12 @@
   // ---------------- tab strip ----------------
   let dragId = null;
   function renderTabs(list) {
+    const active = list.find((tab) => tab.active);
+    const nextBlankTab = active && (!active.url || active.url === 'about:blank') ? active.id : null;
+    if (blankTab !== nextBlankTab) {
+      blankTab = nextBlankTab;
+      refreshShortcuts();
+    }
     const box = $('#tabs'); box.textContent = '';
     const gmap = new Map(B.groups.map((g) => [g.id, g]));
     let lastGroup = null; let index = 0;
@@ -148,7 +154,12 @@
     B.dl = { any: B.dl.any || items.length > 0, active: act.length, pct: tot ? Math.round((got / tot) * 100) : 0 };
     dlButton();
   });
-  aib.on('downloads:started', () => { B.dl.any = true; dlButton(); openDownloads(); });
+  aib.on('downloads:started', () => {
+    B.dl.any = true;
+    dlButton();
+    const active = (state.tabs || []).find((tab) => tab.active);
+    if (active?.internal !== 'downloads') openDownloads();
+  });
 
   // ---------------- omnibox + suggestions ----------------
   const addr = $('#address');
@@ -275,6 +286,146 @@
   aib.on('infobar:close', (p) => { B.infobars = B.infobars.filter((x) => !(p && ((p.id && x.id === p.id) || (p.tabId && x.tabId === p.tabId && (!p.kind || x.kind === p.kind))))); renderInfobars(); });
 
   // ---------------- theme, incognito, full screen, routes ----------------
+  let blankTab = null;
+  let shortcutVersion = 0;
+  let shortcutUndo = null;
+  let shortcutBusy = false;
+  const shortcutSettings = () => B.settings?.newTabShortcuts;
+  function shortcutFeedback(message = '') {
+    const feedback = $('#ntp-shortcut-feedback');
+    feedback.textContent = message;
+    feedback.hidden = !message;
+  }
+
+  async function saveShortcuts(patch) {
+    if (shortcutBusy) return false;
+    shortcutBusy = true;
+    try {
+      const saved = await inv('browser:save', { newTabShortcuts: patch });
+      if (!saved) {
+        shortcutFeedback('Could not save the shortcut settings.');
+        return false;
+      }
+      applySettings(saved);
+      shortcutFeedback();
+      return true;
+    } finally {
+      shortcutBusy = false;
+    }
+  }
+
+  function recentSites(history, dismissed) {
+    const excluded = new Set(dismissed);
+    const sites = new Map();
+    for (const visit of history) {
+      let page;
+      try { page = new URL(visit.url); } catch { continue; }
+      if (!['http:', 'https:'].includes(page.protocol) || excluded.has(page.origin)) continue;
+      const entry = sites.get(page.origin) || { url: page.origin, title: page.hostname, count: 0 };
+      entry.count++;
+      sites.set(page.origin, entry);
+    }
+    return [...sites.values()].sort((a, b) => b.count - a.count).slice(0, 8);
+  }
+
+  async function refreshShortcuts() {
+    const version = ++shortcutVersion;
+    const section = $('#ntp-shortcuts');
+    const config = shortcutSettings();
+    section.hidden = !config || B.settings.incognito || B.settings.tor;
+    if (section.hidden) return;
+    $('#ntp-shortcut-add').hidden = config.mode !== 'custom' || config.items.length >= 12;
+    $('#ntp-shortcut-undo').hidden = !shortcutUndo;
+    const list = $('#ntp-shortcut-list');
+    if (!blankTab || config.mode === 'hidden') {
+      list.replaceChildren();
+      return;
+    }
+    const custom = config.mode === 'custom';
+    const items = custom ? config.items : recentSites((await inv('history:search', { limit: 500 })) || [], config.dismissed);
+    if (version !== shortcutVersion) return;
+    list.replaceChildren(...items.map((item, index) => el('div', { class: 'ntp-shortcut' },
+      el('button', { type: 'button', title: item.url, text: item.title, onclick: () => navigate(item.url) }),
+      custom ? el('button', { type: 'button', text: 'Edit', 'aria-label': `Edit ${item.title}`, onclick: () => editShortcut(index) }) : null,
+      el('button', { type: 'button', text: '×', 'aria-label': `Remove ${item.title}`, onclick: () => removeShortcut(item, index, custom) }),
+    )));
+  }
+
+  async function removeShortcut(item, index, custom) {
+    const config = shortcutSettings();
+    const patch = custom
+      ? { items: config.items.filter((shortcut) => shortcut.url !== item.url) }
+      : { dismissed: [...config.dismissed, item.url] };
+    if (await saveShortcuts(patch)) {
+      shortcutUndo = { item, index, custom };
+      await refreshShortcuts();
+      $('#ntp-shortcut-undo').focus();
+    }
+  }
+
+  $('#ntp-shortcut-undo').onclick = async () => {
+    if (!shortcutUndo) return;
+    const { item, index, custom } = shortcutUndo;
+    const config = shortcutSettings();
+    if (custom && config.items.length >= 12 && !config.items.some((shortcut) => shortcut.url === item.url)) {
+      shortcutFeedback('Remove another shortcut before restoring this one.');
+      return;
+    }
+    const items = config.items.filter((shortcut) => shortcut.url !== item.url);
+    items.splice(index, 0, item);
+    if (await saveShortcuts(custom ? { items } : { dismissed: config.dismissed.filter((url) => url !== item.url) })) {
+      shortcutUndo = null;
+      await refreshShortcuts();
+      $('#ntp-shortcut-settings').focus();
+    }
+  };
+
+  function editShortcut(index) {
+    const item = shortcutSettings().items[index];
+    const title = el('input', { value: item?.title || '', maxlength: 50 });
+    const url = el('input', { value: item?.url || '', placeholder: 'https://example.com', required: true });
+    const feedback = el('p', { role: 'status' });
+    const form = el('form', { onsubmit: async (event) => {
+      event.preventDefault();
+      let location;
+      try {
+        location = new URL(url.value.trim());
+        if (!['https:', 'http:'].includes(location.protocol) || location.username || location.password || location.href.length > 2000) throw new Error();
+      } catch {
+        feedback.textContent = 'Enter a complete HTTP or HTTPS address without a username or password.';
+        return;
+      }
+      const items = [...shortcutSettings().items];
+      if (items.some((shortcut, i) => shortcut.url === location.href && i !== index)) {
+        feedback.textContent = 'That website address is already in your shortcuts.';
+        return;
+      }
+      if (!item && items.length >= 12) {
+        feedback.textContent = 'You can save up to 12 shortcuts.';
+        return;
+      }
+      items[index] = { title: title.value, url: location.href };
+      if (await saveShortcuts({ items })) { closeModal(); $('#ntp-shortcut-settings').focus(); }
+      else feedback.textContent = 'Could not save the shortcut.';
+    } },
+    el('label', {}, 'Name ', title), el('label', {}, 'Address ', url), feedback, el('button', { type: 'submit', text: 'Save' }));
+    openModal(item ? 'Edit shortcut' : 'Add shortcut', form);
+    (item ? title : url).focus();
+  }
+
+  $('#ntp-shortcut-add').onclick = () => editShortcut(shortcutSettings().items.length);
+  $('#ntp-shortcut-settings').onclick = () => {
+    const config = shortcutSettings();
+    const choice = el('select', {}, [
+      ['custom', 'My shortcuts'], ['visited', 'Most visited sites'], ['hidden', 'Hide shortcuts'],
+    ].map(([value, text]) => el('option', { value, text, selected: value === config.mode })));
+    const save = el('button', { type: 'button', text: 'Save', onclick: async () => {
+      if (await saveShortcuts({ mode: choice.value })) closeModal();
+    } });
+    openModal('Website shortcuts', el('div', { class: 'row' }, el('label', {}, 'Show ', choice), save));
+    choice.focus();
+  };
+
   function applySettings(s) {
     if (!s) return;
     B.settings = s;
@@ -287,6 +438,7 @@
     if (s.search && typeof setNtpJiv === 'function') setNtpJiv(!!s.search.jivDefault); // eslint-disable-line no-undef
     applyTheme(s.themeName || s.theme);
     renderBar();
+    refreshShortcuts();
   }
   function applyTheme(name) { document.body.classList.toggle('dark', name === 'dark'); }
   aib.on('theme', applyTheme);

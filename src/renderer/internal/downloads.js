@@ -1,8 +1,40 @@
 'use strict';
-const { api, $, h, toast, safe, fmtBytes, fmtDay, hostOf, onEvent } = window.jiv;
+const { api, $, h, toast, safe, fmtBytes, fmtDay, hostOf, onEvent, dialog } = window.jiv;
 let items = [];
 let filter = 'all';
+let verifyingChecksum = false;
 const act = (ch, id) => safe(api(ch, id)).then(load);
+
+async function verifyChecksum(d) {
+  if (verifyingChecksum) return;
+  verifyingChecksum = true;
+  try {
+    await showChecksum(d);
+  } finally {
+    verifyingChecksum = false;
+  }
+}
+
+async function showChecksum(d) {
+  const input = await dialog('Verify SHA-256', [
+    { name: 'expected', label: 'Publisher checksum (optional)', placeholder: '64 hexadecimal characters' },
+  ], 'Calculate');
+  if (!input) return;
+  const result = $('#checksum-result');
+  const status = $('#checksum-status');
+  const value = $('#checksum-value');
+  result.hidden = false;
+  status.textContent = `Calculating SHA-256 for ${d.filename}…`;
+  value.textContent = '';
+  try {
+    const { match, sha256 } = await api('downloads:checksum', { id: d.id, expected: input.expected });
+    const message = match === null ? 'SHA-256' : match ? 'Checksum matches' : 'Checksum mismatch';
+    status.textContent = `${message} for ${d.filename}`;
+    value.textContent = sha256;
+  } catch (error) {
+    status.textContent = String(error.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  }
+}
 
 function status(d) {
   if (d.state === 'queued') return 'Waiting in queue' + (d.total ? ` · ${fmtBytes(d.total)}` : '');
@@ -39,6 +71,7 @@ function row(d) {
   if (d.state === 'paused') acts.append(h('button', { text: 'Resume', onclick: () => act('downloads:resume', d.id) }), h('button', { text: 'Cancel', onclick: () => act('downloads:cancel', d.id) }));
   if (d.state === 'dangerous') acts.append(h('button', { class: 'danger', text: 'Keep anyway', onclick: () => act('downloads:keep', d.id) }), h('button', { class: 'primary', text: 'Delete from computer', onclick: () => act('downloads:discard', d.id) }));
   if (d.state === 'completed') acts.append(h('button', { text: 'Show in folder', onclick: () => act('downloads:show', d.id) }), h('button', { text: 'Open', onclick: () => act('downloads:open', d.id) }));
+  if (d.state === 'completed') acts.append(h('button', { text: 'Verify SHA-256', onclick: () => verifyChecksum(d) }));
   if (d.state === 'interrupted' || d.state === 'cancelled') acts.append(h('button', { text: 'Retry', onclick: () => act('downloads:retry', d.id) }));
   if (d.url && /^https?:/i.test(d.url)) acts.append(h('button', { text: 'Copy link', onclick: async () => { const ok = await safe(api('downloads:copyLink', d.id)); toast(ok ? 'Link copied' : 'Could not copy link'); } }));
 
@@ -79,6 +112,15 @@ function render() {
 async function load() { items = await safe(api('downloads:list')) || []; render(); }
 
 $('#q').addEventListener('input', render);
+$('#hideChecksum').addEventListener('click', () => { $('#checksum-result').hidden = true; });
+$('#addBatch').addEventListener('click', async () => {
+  const input = await dialog('Add batch downloads', [
+    { name: 'pattern', label: 'URL pattern (up to 50 links)', placeholder: 'https://example.com/file[001-020].zip' },
+  ], 'Start batch');
+  if (!input) return;
+  const result = await safe(api('downloads:addBatch', input.pattern));
+  if (result) toast(`Requested ${result.started} of ${result.total} downloads`);
+});
 $('#clear').addEventListener('click', async () => { await safe(api('downloads:clear'), 'Completed downloads cleared from the list (files stay on disk)'); load(); });
 $('#pauseAll').addEventListener('click', async () => { await safe(api('downloads:pauseAll')); load(); });
 $('#resumeAll').addEventListener('click', async () => { await safe(api('downloads:resumeAll')); load(); });

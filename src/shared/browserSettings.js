@@ -18,6 +18,7 @@ function defaults() {
     startup: { mode: 'newtab', pages: [] },
     showHome: true, homeUrl: '',             // '' = new-tab page
     showBookmarksBar: true,
+    newTabShortcuts: { mode: 'custom', items: [], dismissed: [] },
     theme: 'light',
     httpsFirst: true,
     safeBrowsing: true,
@@ -34,6 +35,7 @@ function defaults() {
     itr: { autoCheckRules: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
+    stripTrackingParams: false,
   };
 }
 
@@ -42,6 +44,32 @@ function cleanUrl(u) {
   const s = String(u || '').trim().slice(0, 2000);
   if (!s) return '';
   try { const x = new URL(s); return ['http:', 'https:', 'jiv:', 'file:'].includes(x.protocol) ? x.href : ''; } catch { return ''; }
+}
+
+function shortcutUrl(input) {
+  const value = typeof input === 'string' ? input.trim() : '';
+  if (!value || value.length > 2000) return null;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+function normalizeShortcuts(options) {
+  const mode = ['custom', 'visited', 'hidden'].includes(options?.mode) ? options.mode : 'custom';
+  const items = new Map();
+  for (const entry of Array.isArray(options?.items) ? options.items.slice(0, 50) : []) {
+    const url = shortcutUrl(entry?.url);
+    if (!url || items.has(url.href)) continue;
+    const title = typeof entry.title === 'string' ? entry.title.trim().slice(0, 50) : '';
+    items.set(url.href, { url: url.href, title: title || url.hostname });
+    if (items.size === 12) break;
+  }
+  const dismissed = Array.isArray(options?.dismissed) ? options.dismissed.slice(-500) : [];
+  return { mode, items: [...items.values()], dismissed: [...new Set(dismissed.flatMap((value) => {
+    const url = shortcutUrl(value);
+    return url ? [url.origin] : [];
+  }))] };
 }
 
 /** Merge a partial update into current settings (both may be partial/old). */
@@ -55,6 +83,7 @@ function merge(cur, partial = {}) {
     showHome: bool(p.showHome, bool(c.showHome, base.showHome)),
     homeUrl: 'homeUrl' in p ? cleanUrl(p.homeUrl) : cleanUrl(c.homeUrl),
     showBookmarksBar: bool(p.showBookmarksBar, bool(c.showBookmarksBar, true)),
+    newTabShortcuts: normalizeShortcuts({ ...c.newTabShortcuts, ...p.newTabShortcuts }),
     theme: THEMES.includes(p.theme) ? p.theme : (THEMES.includes(c.theme) ? c.theme : 'light'),
     httpsFirst: bool(p.httpsFirst, bool(c.httpsFirst, true)),
     safeBrowsing: bool(p.safeBrowsing, bool(c.safeBrowsing, true)),
@@ -113,6 +142,7 @@ function merge(cur, partial = {}) {
       };
     })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
+    stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
   const st = p.startup || {};

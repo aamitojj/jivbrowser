@@ -17,6 +17,7 @@ const net = require('../shared/netutil');
 const uaHints = require('../shared/uaHints');
 const gacct = require('../shared/googleAccount');
 const botBlock = require('../shared/botBlock');
+const { stripTrackingParams } = require('../shared/linkPrivacy');
 
 const frameUrl = (d) => { try { return (d.frame && d.frame.url) || ''; } catch { return ''; } }; // a WebFrameMain can be gone
 
@@ -100,6 +101,10 @@ function applyPolicy(ses, o) {
     try {
       const st = o.getSettings();
       if (d.resourceType === 'mainFrame') {
+        if (st.stripTrackingParams && d.method === 'GET' && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+          const clean = stripTrackingParams(d.url);
+          if (clean) return cb({ redirectURL: clean });
+        }
         if (/^http:/.test(d.url) && net.shouldUpgrade(d.url, { enabled: st.httpsFirst, allowed: (h) => o.data.httpAllowed(h) || allowedOnce.has(h), anyPort: !!o.smoke })) {
           const https = net.upgraded(d.url);
           if (d.webContentsId) pendingUpgrades.set(d.webContentsId, { http: d.url, https });

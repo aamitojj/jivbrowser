@@ -88,6 +88,15 @@
     <p class="tag">AI-guided browsing &amp; visa forms, specialised for US &amp; Canada. Nothing is submitted, paid or booked without you.</p>
     <div class="ntp-searchrow"><input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL" aria-describedby="ntp-jiv-hint"><button id="ntp-jiv" type="button" aria-pressed="false" title="Jiv Search: searches the web, reads the top pages and summarizes them on this device with sources (no AI). Tip: start with ? or press Alt+Enter.">🔎 Jiv Search</button></div>
     <p id="ntp-jiv-hint" class="ntp-hint" hidden>Jiv Search is on: Enter searches the web, reads the top pages and shows a short summary with sources (no AI).</p>
+    <section id="ntp-shortcuts" aria-label="Website shortcuts" hidden>
+      <div class="ntp-shortcut-actions">
+        <button id="ntp-shortcut-settings" type="button">Shortcut settings</button>
+        <button id="ntp-shortcut-add" type="button">Add shortcut</button>
+        <button id="ntp-shortcut-undo" type="button" hidden>Undo removal</button>
+      </div>
+      <div id="ntp-shortcut-list"></div>
+      <p id="ntp-shortcut-feedback" role="status" hidden></p>
+    </section>
     <div id="tiles">
       <button data-t="usca" class="feature"><span>&#127482;&#127480; &#127464;&#127462;</span>US &amp; Canada</button>
       <button data-t="slots"><span>&#128197;</span>US slot finder</button>

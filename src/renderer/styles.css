@@ -267,6 +267,13 @@ body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-norma
 body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 @media (prefers-reduced-motion: reduce) { #dock, #btn-collapse { transition: none !important; } }
 
+#ntp-shortcuts { margin: 16px auto; max-width: 650px; }
+.ntp-shortcut-actions, #ntp-shortcut-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+#ntp-shortcut-list:not(:empty) { margin-top: 8px; }
+.ntp-shortcut { display: inline-flex; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+.ntp-shortcut button:first-child { max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ntp-shortcut-feedback { margin: 6px 0 0; }
+
 /* v0.10 Jiv Search toggle on the new-tab page */
 .ntp-searchrow { display: flex; gap: 8px; align-items: center; width: min(720px, 86%); justify-content: center; }
 #ntp-jiv { height: 46px; border-radius: 23px; padding: 0 16px; white-space: nowrap; box-shadow: var(--shadow-1); border: 1px solid transparent; }

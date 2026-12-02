@@ -782,6 +782,15 @@ function browserHandlers() {
     'downloads:remove': (id) => downloads.remove(id), 'downloads:clear': () => downloads.clear(),
     'downloads:pauseAll': () => downloads.pauseAll(), 'downloads:resumeAll': () => downloads.resumeAll(),
     'downloads:copyLink': (id) => downloads.copyLink(id),
+    'downloads:addBatch': (pattern, ctx) => {
+      if (!ctx || ctx.page !== 'downloads') throw new Error('Open Downloads to start a batch.');
+      if (TOR) throw new Error('Batch downloads are disabled in Tor windows.');
+      return downloads.addBatch(pattern, ctx.wc);
+    },
+    'downloads:checksum': ({ id, expected } = {}, ctx) => {
+      if (!ctx || ctx.page !== 'downloads') throw new Error('Open Downloads to verify a file.');
+      return downloads.checksum(id, expected);
+    },
     'downloads:retry': (id) => { const t = activeTab(); return downloads.retry(id, t && t.view.webContents); },
     'downloads:pickDir': async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return null; saveBset({ downloads: { ...b().downloads, dir: r.filePaths[0] } }); return r.filePaths[0]; },
     'downloads:powerStatus': () => (downloadPower ? downloadPower.status() : null),
