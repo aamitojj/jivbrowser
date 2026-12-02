@@ -43,9 +43,9 @@ function setQaOpenAt(openAt, startAt = Date.now()) { qaSim = Number(openAt) > 0 
  */
 function preopenClock(now = Date.now()) {
   if (qaSim) {
-    const { openAt, startAt } = qaSim; if (now >= openAt) return { phase: 'open', msToOpen: 0, vmin: hm(9, 15), sim: true, openAt };
+    const { openAt, startAt } = qaSim; if (now >= openAt) return { phase: 'open', msToOpen: 0, vmin: hm(9, 15), sim: true, openAt, startAt };
     const f = Math.max(0, (now - startAt) / (openAt - startAt)); const vsec = hm(9, 0) * 60 + f * 15 * 60; const vmin = vsec / 60;
-    return { phase: vmin < hm(9, 8) ? 'order-entry' : vmin < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: openAt - now, vmin, vclock: fmt(Math.floor(vmin)) + ':' + String(Math.floor(vsec % 60)).padStart(2, '0'), sim: true, openAt };
+    return { phase: vmin < hm(9, 8) ? 'order-entry' : vmin < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: openAt - now, vmin, vclock: fmt(Math.floor(vmin)) + ':' + String(Math.floor(vsec % 60)).padStart(2, '0'), sim: true, openAt, startAt };
   }
   const t = ist(now); const m = t.min + t.sec / 60; const st = status(now, 'NSE');
   if (st.session === 'pre-open') { const msTo = (hm(9, 15) - m) * 60e3; return { phase: m < hm(9, 8) ? 'order-entry' : m < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: Math.round(msTo), vmin: m, vclock: fmt(t.min) + ':' + String(t.sec).padStart(2, '0'), sim: false }; }

@@ -160,3 +160,11 @@ test('host: AI level IPC (real click, Normal mode → rules only), pre-open boar
     const st = t.H.scalpState(); assert.ok(st.tradeAi && st.clock && st.foDefaults); assert.equal(st.nextOpen, openAt);
   } finally { market.setQaOpenAt(0); await t.kill('test').catch(() => {}); t.stop(); }
 });
+
+test('renderer: Quick scalp has backups, failover settings, AI level, pre-open board, closing ranking, review; preload passes the new events', () => {
+  const fs = require('fs'); const path = require('path');
+  const ui = fs.readFileSync(path.join(__dirname, '../../src/renderer/trading/scalp.js'), 'utf8');
+  for (const re of [/' Backup trades'/, /auto-rank when empty/, /max attempts/, /'AI in trades'/, /setTradeAi/, /'Pre-open board'/, /'Closing ranking'/, /'Review today'/, /preopenApply/, /QA SIMULATED OPEN/, /switched in/]) assert.match(ui, re);
+  const pre = fs.readFileSync(path.join(__dirname, '../../src/preload/trading-preload.js'), 'utf8');
+  for (const ev of ['trd:scalp', 'trd:preopen', 'trd:closing']) assert.ok(pre.includes(`'${ev}'`), ev);
+});

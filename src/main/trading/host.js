@@ -870,7 +870,7 @@ function createTrading(deps) {
     if (when === 'now' && !open) throw new Error(`${mst.label} – use "Arm for 09:15".`);
     const capEach = Number(capital) > 0 ? Number(capital) / syms.length : 0;
     const p0 = scalpMod.snapProfit(profit, 0.05);
-    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}. Real orders at Zerodha.`))) throw new Error('Cancelled.');
+    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts, same ₹ risk)` : ''}${scalpAiAssist() ? ' · AI Assist may adjust direction/backups in pre-open (logged)' : ''}. Real orders at Zerodha.`))) throw new Error('Cancelled.');
     const made = [];
     for (const sym of syms) {
       const i = findSym('NSE', sym); if (!i) throw new Error(`${sym} is not in the instrument list.`);

@@ -1,5 +1,5 @@
 'use strict';
-/* Jiv Trade v0.12 – ⚡ Quick scalp (opening scalp) panel. One big, minimal panel (Kite-mobile style):
+/* Jiv Trade v0.12/v0.13 – ⚡ Quick scalp (opening scalp) panel + v0.13 backup trades, pre-open board, closing ranking, AI level. One big, minimal panel (Kite-mobile style):
    symbol · ₹ per share · stop-loss · qty → Arm for 09:15 / Start now → live status line.
    All numbers (charges, break-even, net) come from main (src/shared/trading/scalp.js); every order goes through
    main's RiskGuard (kill switch, limits, Discipline Lock, ≤8 orders/s). PAPER by default; LIVE confirms in main. */
@@ -27,7 +27,10 @@
         h('span', { class: 'qs-net ' + (s.net >= 0 ? 'pos' : 'neg') }, s.rounds.length ? `${signed(s.net)} net` : ''),
         ['queued', 'waitingBias', 'entering', 'inTrade', 'between'].includes(s.state) ? h('button', { class: 'sm', title: 'No new entries; cancels an unfilled entry. An open trade keeps its target and SL (press X to exit it now).', onclick: () => act('scalpStop', { id: s.id }) }, 'Stop')
           : h('button', { class: 'sm ghost', onclick: () => act('scalpRemove', { id: s.id }) }, 'Clear')),
-      h('div', { class: 'qs-steps' }, steps), h('div', { class: 'mut qs-msg' }, s.status));
+      h('div', { class: 'qs-steps' }, steps), h('div', { class: 'mut qs-msg' }, s.status),
+      s.aiReason ? h('div', { class: 'qs-ai-why' }, h('span', { class: 'tag ai' }, 'AI'), ' ', s.aiReason) : null,
+      (s.switches || []).length ? h('div', { class: 'qs-sw' }, s.switches.map((x) => h('div', {}, h('span', { class: 'qs-sw-k' }, '⤳'), ` ${x.from} → ${x.to}`, h('span', { class: 'mut' }, ` · ${x.reason}${x.qty ? ` · ${x.qty} sh` : ''}${x.switchMs != null ? ` · switched in ${x.switchMs} ms` : ''}`)))) : null,
+      s.backups && s.backups.length && ['queued', 'entering'].includes(s.state) ? h('div', { class: 'mut qs-bk' }, `Backups (${Math.max(0, (s.fo ? s.fo.maxAttempts : 3) - (s.attempts || 1))} switch${(s.fo ? s.fo.maxAttempts : 3) - (s.attempts || 1) === 1 ? '' : 'es'} left, budget ₹${(s.budgetLeft ?? 0).toFixed(2)}): ${s.backups.filter((b) => !(s.tried || []).includes(b.tradingsymbol)).map((b) => b.tradingsymbol).join(' › ') || '–'}`) : null);
   }
   async function act(name, args) { try { paintList(await T.invoke(name, args)); } catch (e) { toast(errText(e), 'err'); } }
   function paintList(st) {
@@ -37,6 +40,47 @@
     const L = last.latency; live.lat.textContent = L && L.count ? `Fill → target + SL sent: median ${L.sentP50} ms (max ${L.sentMax} ms), acknowledged median ${L.ackP50} ms · ${L.count} fill${L.count > 1 ? 's' : ''}` : '';
   }
   T.on('trd:scalp', (list) => { if (last) { last.list = list; paintList(); } });
+  T.on('trd:preopen', (b) => { if (last) { last.preopen = b; paintPre(); } });
+  T.on('trd:closing', (c) => { if (last) { last.closing = c; paintClosing(); } });
+  const pct = (x) => (x == null ? '–' : `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}%`);
+  const PHASE = { 'order-entry': 'Order entry 09:00–09:08', discovery: 'Price discovery 09:08–09:12', buffer: 'Buffer 09:12–09:15', open: 'Market open' };
+  let clockTimer = null;
+  function paintClock() {
+    if (!live || !live.clock || !live.clock.isConnected || !last) { clearInterval(clockTimer); clockTimer = null; return; }
+    const c = last.clock || {}; const ms = c.openAt ? c.openAt - Date.now() : c.msToOpen;
+    live.clock.replaceChildren(...(c.sim ? [h('span', { class: 'tag hi' }, 'QA SIMULATED OPEN'), ' ', ms > 0 ? `09:15 in ${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')} · virtual clock ${virt(c, ms)}` : 'simulated market is open'] : c.phase && c.phase !== 'open' ? [h('span', { class: 'tag' }, 'PRE-OPEN'), ` ${PHASE[c.phase] || c.phase}`] : []));
+  }
+  function virt(c, ms) { if (!c.sim || !c.openAt || !c.startAt || ms <= 0) return ''; const span = Math.max(1, c.openAt - c.startAt); const v = Math.round(9 * 3600 + Math.max(0, Math.min(1, 1 - ms / span)) * 900); const p2 = (x) => String(x).padStart(2, '0'); return `${p2(Math.floor(v / 3600))}:${p2(Math.floor((v % 3600) / 60))}:${p2(v % 60)}`; }
+  function aiBox(st) {
+    const a = st.tradeAi || { level: 'off', want: 'off', why: '' };
+    const seg = h('div', { class: 'qs-seg qs-ai', role: 'radiogroup', 'aria-label': 'AI in trades' }, (a.levels || ['off', 'suggest', 'assist']).map((v) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(a.want === v), class: 'qs-sb' + (a.want === v ? ' on' : ''), title: (a.labels || {})[v] || v,
+      onclick: async (e) => { try { const r = await T.invoke('setTradeAi', { level: v, isTrusted: e.isTrusted }); last.tradeAi = r; const n = aiBox(last); live.ai.replaceWith(n); live.ai = n; } catch (err) { toast(errText(err), 'err'); } } }, v === 'off' ? 'Off' : v === 'suggest' ? 'Suggest' : 'Assist')));
+    return h('div', { class: 'qs-aibox' }, h('span', { class: 'qs-lab' }, 'AI in trades'), seg,
+      h('span', { class: 'mut' }, a.level === a.want ? ` ${a.why}` : ` ${a.why}`), a.want === 'assist' ? h('div', { class: 'mut qs-auto' }, 'Assist = automation: during pre-open discovery (≈09:08–09:14) the AI may flip an Auto direction, skip, or swap to a ranked backup – never prices, quantity or risk. Every change is logged. The 09:15 orders are sent by the rule engine (no AI wait).') : null);
+  }
+  function paintPre() {
+    if (!live || !live.pre || !live.pre.isConnected || !last) return;
+    const b = last.preopen; const box = live.pre;
+    if (!b) { box.replaceChildren(h('div', { class: 'mut' }, 'Pre-open board fills from 09:00 (NSE pre-open: IEP gap vs yesterday, buyers vs sellers). In QA it runs on the simulated clock.')); return; }
+    const head = h('div', { class: 'qs-pre-h' }, h('b', {}, 'Pre-open board'), h('span', { class: 'mut' }, ` ${PHASE[b.phase] || 'outside pre-open'}${b.clock ? ' · ' + b.clock : ''}${b.sim ? ' (simulated)' : ''}${b.cues && b.cues.impliedGapPct != null ? ` · GIFT Nifty ${pct(b.cues.impliedGapPct)}` : ''}`));
+    const rows = h('table', { class: 'qs-pre-t' }, h('thead', {}, h('tr', {}, ['Symbol', 'IEP', 'Gap', 'Buy:Sell', 'Read'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, (b.rows || []).slice(0, 10).map((r) => h('tr', { class: r.gapOk ? '' : 'bad' }, h('td', {}, h('b', {}, r.symbol)), h('td', {}, r.iep != null ? fmt(r.iep) : '–'), h('td', { class: r.gapPct > 0 ? 'pos' : r.gapPct < 0 ? 'neg' : '' }, (r.gapPct > 0 ? '▲ ' : r.gapPct < 0 ? '▼ ' : '') + pct(r.gapPct)), h('td', {}, r.imbalance != null ? `${r.imbalance.toFixed(2)}×` : '–'), h('td', { title: (r.why || []).join(' · ') }, r.side ? h('span', { class: 'tag ' + (r.side === 'BUY' ? 'buy' : 'sell') }, r.side) : h('span', { class: 'mut' }, r.gapOk ? 'unclear' : 'gap too big'))))));
+    const ai = b.ai || {}; const dec = new Map(((ai.decisions) || []).map((d) => [d.id, d]));
+    const acts = (b.actions || []).map((a) => { const d = dec.get(a.id); const use = d || a; const label = use.action === 'swap' ? `swap to ${(use.backups || [])[0] || 'next backup'}` : use.action === 'side' ? `trade ${use.side}` : use.action === 'skip' ? 'skip' : 'keep';
+      return h('div', { class: 'qs-act' }, h('b', {}, a.symbol), ` → ${label}`, h('span', { class: 'mut' }, ` (${d ? 'AI' : 'rules'}: ${d && d.reason ? d.reason : (a.why || []).join(', ')})`), d && d.overridden ? h('span', { class: 'mut' }, ` · ${d.overridden}`) : null,
+        use.action !== 'keep' ? h('button', { class: 'sm', onclick: async (e) => { try { paintList(await T.invoke('preopenApply', { id: a.id, isTrusted: e.isTrusted })); toast('Applied', 'ok'); } catch (err) { toast(errText(err), 'err'); } } }, 'Apply') : null); });
+    box.replaceChildren(head, rows, acts.length ? h('div', { class: 'qs-acts' }, h('div', { class: 'mut' }, ai.level === 'assist' ? 'AI Assist applies these automatically in the 09:08–09:14 window (logged).' : 'Rules apply gap swaps automatically in 09:08–09:14; other suggestions wait for your Apply.'), ...acts) : null,
+      ai.error ? h('div', { class: 'mut' }, ai.error) : null, (ai.dropped || []).length ? h('details', { class: 'sm' }, h('summary', {}, `AI output checked: ${ai.dropped.length} item(s) ignored`), h('ul', {}, ai.dropped.map((x) => h('li', {}, x)))) : null, h('div', { class: 'mut' }, b.label || ''));
+  }
+  function paintClosing() {
+    if (!live || !live.closing || !live.closing.isConnected || !last) return;
+    const c = last.closing; const box = live.closing;
+    if (!c) { box.replaceChildren(h('div', { class: 'mut' }, 'Closing analysis runs 15:00–15:30 and after the close (OHLC, VWAP, close location, last-30-min volume and trend, gap risk) and ranks tomorrow\'s primaries and backups.')); return; }
+    box.replaceChildren(h('div', { class: 'qs-pre-h' }, h('b', {}, 'Closing ranking'), h('span', { class: 'mut' }, ` ${new Date(c.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST · ${c.reason || ''}${c.ai && c.ai.ok ? ' · AI re-ranked' : ''}`)),
+      h('div', {}, 'Primaries: ', h('b', {}, (c.primaries || []).join(', ') || '–'), h('span', { class: 'mut' }, ' · backups: '), (c.backups || []).join(' › ') || '–'),
+      h('table', { class: 'qs-pre-t' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Close', 'Score', 'Side', 'Gap risk'].map((x) => h('th', {}, x)))), h('tbody', {}, (c.rows || []).slice(0, 8).map((r) => h('tr', { title: [...(r.why || []), r.aiNote ? 'AI: ' + r.aiNote : null].filter(Boolean).join(' · ') }, h('td', {}, String(r.rank)), h('td', {}, h('b', {}, r.symbol)), h('td', {}, fmt(r.close)), h('td', { class: r.score > 0 ? 'pos' : r.score < 0 ? 'neg' : '' }, (r.score > 0 ? '+' : '') + r.score), h('td', {}, r.side || '–'), h('td', { class: r.gapRisk === 'high' ? 'neg' : '' }, r.gapRisk))))),
+      h('div', { class: 'qs-wlrow' }, h('button', { class: 'sm ghost', onclick: () => live.useClosing && live.useClosing(c) }, 'Use as symbols + backups'), h('button', { class: 'sm ghost', onclick: async () => { const r = await safe(T.invoke('closing', { rebuild: true })); if (r) { last.closing = r; paintClosing(); } } }, 'Rebuild now'), h('span', { class: 'mut' }, ' Ideas, not investment advice.')));
+  }
 
   J.scalpView = async function scalpView(root) {
     const st = await safe(T.invoke('scalpState')); if (!st) { root.append(h('div', { class: 'dn' }, 'Quick scalp is not available.')); return; } last = st;
@@ -58,10 +102,18 @@
     const mLoss = h('input', { type: 'number', min: '0', step: '50', value: p.maxLoss || '', placeholder: '₹', style: 'width:84px' });
     const ack = h('input', { type: 'checkbox' });
     const eto = h('input', { type: 'number', min: '0', max: '60', step: '1', value: p.entryTimeoutS ?? 5, style: 'width:56px' });
+    const fo0 = { ...(st.foDefaults || {}), ...(p.failover || {}) }; const foL = st.foLimits || { maxAttempts: 5, runTicks: [2, 50], earlySlMaxS: 600, gapMaxPctMax: 10 };
+    const bk = h('input', { class: 'qs-in qs-bkin', type: 'text', value: p.backups || '', placeholder: (st.autoBackups || []).filter((x) => !String(p.symbols || '').toUpperCase().includes(x)).slice(0, 4).join(', ') || 'SBIN, INFY', spellcheck: 'false', title: 'Ranked backups (comma-separated). Empty = automatic: pre-open board, then closing ranking, then watchlist.' });
+    const foOn = h('input', { type: 'checkbox', checked: fo0.enabled !== false });
+    const autoBk = h('input', { type: 'checkbox', checked: p.autoBackups !== false });
+    const foMax = h('input', { type: 'number', min: '1', max: String(foL.maxAttempts), step: '1', value: fo0.maxAttempts, style: 'width:52px' });
+    const foRun = h('input', { type: 'number', min: String((foL.runTicks || [2])[0]), max: String((foL.runTicks || [0, 50])[1]), step: '1', value: fo0.runTicks, style: 'width:56px' });
+    const foSl = h('input', { type: 'number', min: '0', max: String(foL.earlySlMaxS), step: '5', value: fo0.earlySlS, style: 'width:60px' });
+    const foGap = h('input', { type: 'number', min: '0.1', max: String(foL.gapMaxPctMax), step: '0.1', value: fo0.gapMaxPct, style: 'width:60px' });
     const mathBox = h('div', { class: 'qs-math', 'aria-live': 'polite' }); const lat = h('div', { class: 'mut qs-lat' }); const list = h('div', { class: 'qs-list' });
-    const vals = () => ({ symbols: sym.value, profit: Number(profit.value), sl: Number(sl.value), qty: Number(qty.value) || 0, capital: Number(cap.value) || 0, side, entryHow: how.value, preTarget: pre.checked, repeat: Math.min(st.max.maxRepeat, Math.max(0, Math.floor(Number(rep.value) || 0))), dailyTarget: Number(dTarget.value) || 0, maxLoss: Number(mLoss.value) || 0, entryTimeoutS: Math.max(0, Math.min(60, Number(eto.value) || 0)), algoAck: ack.checked });
+    const vals = () => ({ symbols: sym.value, profit: Number(profit.value), sl: Number(sl.value), qty: Number(qty.value) || 0, capital: Number(cap.value) || 0, side, entryHow: how.value, preTarget: pre.checked, repeat: Math.min(st.max.maxRepeat, Math.max(0, Math.floor(Number(rep.value) || 0))), dailyTarget: Number(dTarget.value) || 0, maxLoss: Number(mLoss.value) || 0, backups: bk.value, autoBackups: autoBk.checked, failover: { enabled: foOn.checked, maxAttempts: Number(foMax.value) || 3, runTicks: Number(foRun.value) || 6, earlySlS: Number(foSl.value) || 0, gapMaxPct: Number(foGap.value) || 1.5 }, entryTimeoutS: Math.max(0, Math.min(60, Number(eto.value) || 0)), algoAck: ack.checked });
     function keep() { form = vals(); delete form.algoAck; clearTimeout(mathTimer); mathTimer = setTimeout(paintMath, 150); }
-    for (const el of [sym, profit, sl, qty, cap, how, pre, rep, dTarget, mLoss, eto]) { el.addEventListener('input', keep); el.addEventListener('change', keep); }
+    for (const el of [sym, profit, sl, qty, cap, how, pre, rep, dTarget, mLoss, eto, bk, foOn, autoBk, foMax, foRun, foSl, foGap]) { el.addEventListener('input', keep); el.addEventListener('change', keep); }
     for (const el of [profit, sl]) el.addEventListener('blur', () => { const v = Number(el.value); if (v > 0) el.value = v.toFixed(2); });
     async function paintMath() {
       const m = await safe(T.invoke('scalpMath', vals())); if (!m || !mathBox.isConnected) return;
@@ -96,16 +148,27 @@
         h('label', { class: 'qs-dir' }, h('span', {}, 'Direction'), seg)),
       h('div', { class: 'qs-wlrow mut' }, h('button', { class: 'sm ghost', type: 'button', onclick: () => { sym.value = st.watchlist.slice(0, st.max.maxList).join(', '); keep(); } }, 'Use watchlist (max 5)'), ' MIS · target LIMIT at fill ± ₹ and SL-M at fill ∓ SL, one cancels the other'),
       mathBox,
+      h('div', { class: 'qs-bkrow' }, h('label', { class: 'qs-lab' }, foOn, ' Backup trades'), bk, h('label', { class: 'mut' }, autoBk, ' auto-rank when empty'),
+        h('div', { class: 'mut qs-bkhelp' }, `If the entry is rejected (margin / circuit / freeze), not filled in ${p.entryTimeoutS ?? 5} s, the price runs ${fo0.runTicks} ticks away, an early stop-loss hits, or the pre-open gap breaks the plan → leftovers are cancelled and the next backup fires at once, inside the same ₹ risk (never more). One position per slot.`)),
       h('div', { class: 'qs-actions' }, armB, nowB),
       h('details', { class: 'sm qs-more' }, h('summary', {}, 'More: entry type, pre-placed target, auto-repeat'),
         h('div', { class: 'qs-opt' }, h('label', {}, 'Entry ', how), ' · cancel it if not filled in ', eto, ' s (0 = keep it open)'),
+        h('div', { class: 'qs-opt' }, h('b', {}, 'Backups: '), 'max attempts ', foMax, ' · price ran ', foRun, ' ticks · early stop within ', foSl, ' s (0 = off) · gap limit ', foGap, ' %', h('div', { class: 'mut' }, 'Early-stop backups need "stop at loss ₹" above one stop\'s loss – otherwise the stop already used the slot\'s risk.')),
         h('div', { class: 'qs-opt' }, h('label', {}, pre, ' Also pre-place the target with the entry'), h('div', { class: 'mut' }, 'Saves one round trip after the fill. If the entry is rejected or cancelled the target is cancelled at once. Until the entry fills, a pre-placed SELL target is an open order Zerodha can fill on its own.')),
         h('div', { class: 'qs-opt' }, h('label', {}, 'Auto-repeat ', rep, ` times (max ${st.max.maxRepeat}; 0 = off)`), ' · stop at daily profit ', dTarget, ' or loss ', mLoss),
-        h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat is automated trading', isLive ? ' (required in LIVE)' : ''))),
+        h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat, backup trades and AI Assist are automated trading', isLive ? ' (required in LIVE)' : ''))),
       h('div', { class: 'qs-foot mut' }, h('span', {}, h('kbd', {}, 'X'), ' exit this scalp now · ', h('kbd', {}, 'Shift+X'), ' exit everything'), h('span', {}, ` · limits: max ${st.limits.maxQty} shares, ${fmt(st.limits.maxOrderValue)} per order, ${st.limits.maxOrdersPerDay} orders/day (Settings ▸ Limits) · each round = 3 orders`),
         isLive ? h('div', { class: 'qs-ip' }, 'LIVE: Zerodha accepts API orders only from your whitelisted static IP (from 1 Apr 2026).') : null),
       lat, list);
-    root.append(panel); live = { list, lat, math: mathBox };
+    const clockEl = h('div', { class: 'qs-clock', 'aria-live': 'off' }); const aiEl = aiBox(st);
+    const preEl = h('div', { class: 'card qs-pre' }); const closeEl = h('div', { class: 'card qs-pre' });
+    const revOut = h('div', { class: 'qs-rev' });
+    const revB = h('button', { class: 'sm ghost', onclick: async () => { revB.disabled = true; try { const r = await T.invoke('scalpReview'); revOut.replaceChildren(h('b', {}, 'Review'), h('ul', {}, r.rules.lines.map((x) => h('li', {}, x))), r.ai && r.ai.lines ? h('div', {}, h('span', { class: 'tag ai' }, 'AI'), h('ul', {}, r.ai.lines.map((x) => h('li', {}, x))), r.ai.hidden ? h('div', { class: 'mut' }, `${r.ai.hidden} AI line(s) hidden: numbers not in the data.`) : null) : r.ai && r.ai.error ? h('div', { class: 'mut' }, r.ai.error) : null); } catch (e) { toast(errText(e), 'err'); } finally { revB.disabled = false; } } }, 'Review today');
+    const preB = h('button', { class: 'sm ghost', onclick: async () => { const r = await safe(T.invoke('preopen')); if (r) { last.preopen = r; paintPre(); } } }, 'Refresh pre-open');
+    panel.prepend(clockEl); panel.insertBefore(aiEl, panel.children[2] || null);
+    root.append(panel, h('div', { class: 'qs-side' }, h('div', { class: 'qs-wlrow' }, preB, revB), preEl, closeEl, revOut));
+    live = { list, lat, math: mathBox, clock: clockEl, ai: aiEl, pre: preEl, closing: closeEl, useClosing: (c) => { sym.value = (c.primaries || []).slice(0, st.max.maxList).join(', '); bk.value = (c.backups || []).join(', '); keep(); paintMath(); } };
+    paintPre(); paintClosing(); paintClock(); clearInterval(clockTimer); clockTimer = setInterval(paintClock, 1000);
     paintList(); paintMath();
     V.scalp.onTicks = () => { if (!mathTimer) mathTimer = setTimeout(() => { mathTimer = null; paintMath(); }, 1000); };
   };

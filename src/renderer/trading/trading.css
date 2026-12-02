@@ -323,3 +323,29 @@ body.dark .qs-step.done { color: #4ade80; } body.dark .qs-step.done.neg { color:
 .qs-step + .qs-step::before { content: '→ '; color: var(--muted, #999); }
 .qs-msg { font-size: 12px; } .qs-empty { font-size: 13px; padding: 6px 0; }
 @media (max-width: 760px) { .qs-grid { grid-template-columns: 1fr 1fr; } }
+/* v0.13 Quick scalp: backups, AI level, pre-open board, closing ranking */
+.qs-clock:empty { display: none; }
+.qs-clock { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm, 12px); margin: -6px 0 8px; color: var(--strong); }
+.qs-aibox { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 12px; }
+.qs-aibox .qs-seg { display: inline-flex; } .qs-ai .qs-sb { min-width: 74px; padding: 4px 10px; font-size: 12px; }
+.qs-lab { font-weight: 600; color: var(--strong); }
+.qs-auto { flex-basis: 100%; }
+.qs-bkrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0; }
+.qs-bkrow .qs-bkin { flex: 1 1 220px; min-width: 180px; font-size: 14px; height: 34px; }
+.qs-bkhelp { flex-basis: 100%; font-size: var(--fs-xs, 11px); }
+.qs-side { max-width: 860px; margin-top: 12px; display: grid; gap: 10px; }
+.qs-pre { padding: 12px 14px; }
+.qs-pre-h { margin-bottom: 6px; }
+.qs-pre-t { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; margin: 4px 0 8px; }
+.qs-pre-t th { text-align: left; color: var(--mut); font-weight: 500; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+.qs-pre-t td { padding: 3px 6px; border-bottom: 1px solid var(--line); }
+.qs-pre-t tr.bad td { opacity: .6; }
+.qs-pre-t td.pos, .qs-sw .pos { color: var(--up); } .qs-pre-t td.neg { color: var(--dn); }
+.qs-acts { display: grid; gap: 4px; margin-top: 4px; } .qs-act button { margin-left: 8px; }
+.qs-sw { margin-top: 4px; font-size: 12px; border-left: 2px solid var(--warn); padding-left: 8px; }
+.qs-sw-k { color: var(--warn); font-weight: 700; }
+.qs-ai-why { margin-top: 4px; font-size: 12px; }
+.qs-bk { font-size: 11px; margin-top: 2px; }
+.qs-rev:empty { display: none; } .qs-rev { padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r, 6px); }
+.tag.ai { color: var(--acc); border-color: var(--acc); }
+.tag.buy { color: var(--up); background: var(--upBg); border-color: transparent; } .tag.sell { color: var(--dn); background: var(--dnBg); border-color: transparent; }

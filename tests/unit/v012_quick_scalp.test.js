@@ -226,7 +226,7 @@ test('renderer: one big Quick scalp panel (symbol · ₹/share · SL · qty · d
   assert.match(tr, /e\.key === 'x' && !e\.shiftKey && S\.tab === 'scalp'\) \{ e\.preventDefault\(\); J\.scalpExit\(e\.isTrusted\); \}/);
   for (const lab of ["'Symbol'", "'₹ per share'", "'Stop-loss ₹'", "'Quantity'", "'Direction'", "'⏰ Arm for 09:15'", "'▶ Start now'"]) assert.ok(r.includes(lab), lab);
   assert.match(r, /\[\['queued', 'Queued'\], \['entered', 'Entered'\], \['exits', 'Target \+ SL placed'\], \['booked', 'Booked'\]\]/);
-  assert.match(r, /Booked \$\{signed\(r\.net\)\} net/); assert.match(r, /st\.algoNote/); assert.match(r, /I understand auto-repeat is automated trading/); assert.match(r, /whitelisted static IP/);
+  assert.match(r, /Booked \$\{signed\(r\.net\)\} net/); assert.match(r, /st\.algoNote/); assert.match(r, /I understand auto-repeat, backup trades and AI Assist are automated trading/); assert.match(r, /whitelisted static IP/);
   assert.match(read('src/main/trading/host.js'), /SEBI\\'s retail algo framework[\s\S]{0,200}under 10 orders\/second/);
   assert.match(read('src/renderer/trading/fast.js'), /J\.exitPositions = exitPositions;/);
 });
