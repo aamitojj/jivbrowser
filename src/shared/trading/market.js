@@ -26,13 +26,35 @@ function isHoliday(date, extra = {}) { return HOLIDAYS_2026[date] || extra[date]
 
 // QA only (unpackaged build + local mock Kite + JIV_QA_MARKET_OPEN=1, switched on by the trading host): treat the market as open.
 let qaOpen = false; let qaClosed = false;
-function setQaMarketOpen(on) { qaOpen = !!on; if (qaOpen) qaClosed = false; return qaOpen; }
+function setQaMarketOpen(on) { qaOpen = !!on; if (qaOpen) { qaClosed = false; qaSim = null; } return qaOpen; }
 // QA only (JIV_QA_MARKET_CLOSED=1, same gates): treat NSE/BSE/NFO as closed for the next session (AMO window open) so the
 // 09:15 queue and the "waits for entry fill" rows can be tested at any hour.
-function setQaMarketClosed(on) { qaClosed = !!on; if (qaClosed) qaOpen = false; return qaClosed; }
+function setQaMarketClosed(on) { qaClosed = !!on; if (qaClosed) { qaOpen = false; qaSim = null; } return qaClosed; }
+// v0.13 QA only (JIV_QA_OPEN_IN / JIV_QA_OPEN_AT, same gates as above): a simulated opening. From setQaOpenAt() until
+// `openAt` NSE is in its pre-open session and a virtual 09:00→09:15 clock runs over that span (order entry → price
+// discovery → buffer, scaled), so the pre-open board, the 09:08–09:14 auto-adjust and the 09:15:00 queue can be tested at
+// any hour. After openAt the market is open.
+let qaSim = null; // { openAt, startAt }
+function setQaOpenAt(openAt, startAt = Date.now()) { qaSim = Number(openAt) > 0 ? { openAt: Number(openAt), startAt: Math.min(Number(startAt), Number(openAt) - 1000) } : null; if (qaSim) { qaOpen = false; qaClosed = false; } return qaSim; }
+/**
+ * Pre-open clock: { phase: 'order-entry' 09:00–09:08 | 'discovery' 09:08–09:12 | 'buffer' 09:12–09:15 | 'open' | null,
+ * msToOpen, vmin (virtual minute of the day), sim }. NSE: order entry with a random close in the last minute, then the
+ * equilibrium price (IEP) is discovered and orders matched, then a buffer until the normal market opens at 09:15.
+ */
+function preopenClock(now = Date.now()) {
+  if (qaSim) {
+    const { openAt, startAt } = qaSim; if (now >= openAt) return { phase: 'open', msToOpen: 0, vmin: hm(9, 15), sim: true, openAt };
+    const f = Math.max(0, (now - startAt) / (openAt - startAt)); const vsec = hm(9, 0) * 60 + f * 15 * 60; const vmin = vsec / 60;
+    return { phase: vmin < hm(9, 8) ? 'order-entry' : vmin < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: openAt - now, vmin, vclock: fmt(Math.floor(vmin)) + ':' + String(Math.floor(vsec % 60)).padStart(2, '0'), sim: true, openAt };
+  }
+  const t = ist(now); const m = t.min + t.sec / 60; const st = status(now, 'NSE');
+  if (st.session === 'pre-open') { const msTo = (hm(9, 15) - m) * 60e3; return { phase: m < hm(9, 8) ? 'order-entry' : m < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: Math.round(msTo), vmin: m, vclock: fmt(t.min) + ':' + String(t.sec).padStart(2, '0'), sim: false }; }
+  return { phase: st.session === 'open' ? 'open' : null, msToOpen: msToOpen(now), vmin: m, sim: false };
+}
 /** {session:'open'|'pre-open'|'closing'|'post-close'|'closed'|'holiday'|'weekend', canTrade, label} */
 function status(now = Date.now(), exchange = 'NSE', extraHolidays = {}) {
   const t = ist(now); const kind = kindOf(exchange);
+  if (qaSim && kind !== 'mcx') return now >= qaSim.openAt ? { session: 'open', canTrade: true, label: 'Market open (QA simulated open)', date: t.date, qa: true } : { session: 'pre-open', canTrade: true, label: 'Pre-open session (QA simulated, opens in ' + Math.ceil((qaSim.openAt - now) / 1000) + ' s)', date: t.date, qa: true };
   if (qaOpen) return { session: 'open', canTrade: true, label: 'Market open (QA override)', date: t.date, qa: true };
   if (qaClosed && kind !== 'mcx') return { session: 'closed', canTrade: false, label: 'Market closed (QA override)', date: t.date, qa: true };
   const hol = kind === 'mcx' ? null : isHoliday(t.date, extraHolidays); // MCX keeps an evening session on many holidays
@@ -76,6 +98,7 @@ function varietyNow(now = Date.now(), exchange = 'NSE', o = {}) {
 /** ms until next 09:15 IST open on a trading day (for countdowns). */
 function msToOpen(now = Date.now(), exchange = 'NSE', at = hm(9, 15)) {
   if (qaOpen) return 0;
+  if (qaSim) return Math.max(0, qaSim.openAt - now);
   for (let d = qaClosed ? 1 : 0; d < 10; d++) {
     const dayStart = Math.floor((now + IST) / 86400e3) * 86400e3 + d * 86400e3; const open = dayStart + at * 60e3 - IST;
     const t = ist(open); if (open <= now || t.dow === 0 || t.dow === 6 || (kindOf(exchange) !== 'mcx' && isHoliday(t.date))) continue;
@@ -84,5 +107,5 @@ function msToOpen(now = Date.now(), exchange = 'NSE', at = hm(9, 15)) {
   return null;
 }
 
-function qaState() { return { open: qaOpen, closed: qaClosed }; }
-module.exports = { setQaMarketClosed, qaState, setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf };
+function qaState() { return { open: qaOpen, closed: qaClosed, openAt: qaSim ? qaSim.openAt : null }; }
+module.exports = { setQaOpenAt, preopenClock, setQaMarketClosed, qaState, setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf };

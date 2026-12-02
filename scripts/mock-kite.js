@@ -20,6 +20,7 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const qa = require('../src/shared/trading/qaFaults');
 
 const MOCK = { apiKey: 'mockapikey01', apiSecret: 'mockapisecret0001', accessToken: 'mockaccesstoken0001', userId: 'MK0001' };
 const INSTRUMENTS = [
@@ -114,21 +115,27 @@ function wsAccept(req, socket) {
   return c;
 }
 
-function quotePacket(i, ltp, { buyQty = 5000, sellQty = 4800 } = {}) {
+function quotePacket(i, ltp, { buyQty = 5000, sellQty = 4800, open = i.last_price, close = i.last_price } = {}) {
   const b = Buffer.alloc(44); const p = (x) => Math.round(x * 100);
   b.writeUInt32BE(i.instrument_token, 0); b.writeInt32BE(p(ltp), 4); b.writeInt32BE(1, 8); b.writeInt32BE(p(ltp), 12); b.writeInt32BE(100000, 16); b.writeInt32BE(buyQty, 20); b.writeInt32BE(sellQty, 24);
-  b.writeInt32BE(p(i.last_price), 28); b.writeInt32BE(p(Math.max(ltp, i.last_price) * 1.002), 32); b.writeInt32BE(p(Math.min(ltp, i.last_price) * 0.998), 36); b.writeInt32BE(p(i.last_price), 40);
+  b.writeInt32BE(p(open), 28); b.writeInt32BE(p(Math.max(ltp, open) * 1.002), 32); b.writeInt32BE(p(Math.min(ltp, open) * 0.998), 36); b.writeInt32BE(p(close), 40);
   return b;
 }
 function frame(packets) { const parts = [Buffer.alloc(2)]; parts[0].writeInt16BE(packets.length, 0); for (const p of packets) { const l = Buffer.alloc(2); l.writeInt16BE(p.length, 0); parts.push(l, p); } return Buffer.concat(parts); }
 
 /**
- * Start the mock. opts: { port, wsPort, rtt:[lo,hi], keepAliveMs, dir, fillMs:[lo,hi], openAt (epoch ms; regular orders before it are rejected "markets closed"), seed: true, ticks: true, rateLimit: 10 }
+ * Start the mock. opts: { port, wsPort, rtt:[lo,hi], keepAliveMs, dir, fillMs:[lo,hi], openAt (epoch ms; regular orders before it are rejected "markets closed"), seed: true, ticks: true, rateLimit: 10,
+ *   openStream (true | 'all' | { symbols, everyMs, amp }: ±paisa opening ticks), preopen (v0.13: before openAt quotes carry the
+ *   pre-open IEP in ohlc.open, last_price = yesterday's close and a buy/sell imbalance; at openAt the price opens at the IEP),
+ *   faults (v0.13: true = shared/trading/qaFaults.js FAULTS, or a table: margin / circuit rejects, slow fills on entries) }
  */
 async function startMockKite(opts = {}) {
-  const o = { port: 0, wsPort: 0, rtt: [20, 60], keepAliveMs: 15000, dir: path.join(os.tmpdir(), 'jiv-mock-kite'), fillMs: [10, 40], openAt: 0, seed: true, ticks: true, rateLimit: 10, openStream: false, ...opts };
+  const o = { port: 0, wsPort: 0, rtt: [20, 60], keepAliveMs: 15000, dir: path.join(os.tmpdir(), 'jiv-mock-kite'), fillMs: [10, 40], openAt: 0, seed: true, ticks: true, rateLimit: 10, openStream: false, preopen: false, faults: false, ...opts };
+  const faults = o.faults === true ? qa.FAULTS : o.faults || null;
+  const preOpenNow = () => !!(o.preopen && o.openAt && Date.now() < o.openAt);
+  const iep = (i) => qa.iepOf(i.last_price, i.tradingsymbol, i.tick_size);
   const certs = ensureCerts(o.dir);
-  const st = { orders: new Map(), pos: new Map(), ltp: new Map(INSTRUMENTS.map((i) => [i.instrument_token, i.last_price])), seq: 0, reqLog: [], conns: new Set(), stats: { requests: 0, tlsHandshakes: 0, orders: 0, rejected429: 0 } };
+  const st = { open: new Map(), orders: new Map(), pos: new Map(), ltp: new Map(INSTRUMENTS.map((i) => [i.instrument_token, i.last_price])), seq: 0, reqLog: [], conns: new Set(), stats: { requests: 0, tlsHandshakes: 0, orders: 0, rejected429: 0 } };
   const bySym = (ex, s) => INSTRUMENTS.find((i) => i.exchange === ex && i.tradingsymbol === s);
   const posKey = (o2) => `${o2.exchange}:${o2.tradingsymbol}:${o2.product}`;
   const push = (msg) => { for (const c of st.conns) c.send(JSON.stringify(msg)); };
@@ -145,6 +152,7 @@ async function startMockKite(opts = {}) {
   const fillDelay = () => o.fillMs[0] + Math.random() * (o.fillMs[1] - o.fillMs[0]);
   function evaluate(x) {
     const ltp = st.ltp.get(x.instrument_token); if (!OPEN.includes(x.status) || x.status === 'AMO REQ RECEIVED') return;
+    if (x.slowUntil && Date.now() < x.slowUntil) return; // v0.13 QA fault: a slow (unfilled) entry
     if (x.order_type === 'MARKET') return fill(x, ltp);
     if (x.order_type === 'LIMIT') { if ((x.transaction_type === 'BUY' && ltp <= x.price) || (x.transaction_type === 'SELL' && ltp >= x.price)) fill(x, x.transaction_type === 'BUY' ? Math.min(ltp, x.price) : Math.max(ltp, x.price)); return; }
     if (x.order_type === 'SL' || x.order_type === 'SL-M') { const hit = x.transaction_type === 'BUY' ? ltp >= x.trigger_price : ltp <= x.trigger_price; if (hit) fill(x, x.order_type === 'SL' ? x.price : ltp); }
@@ -158,6 +166,9 @@ async function startMockKite(opts = {}) {
     const id = String(261115000000000 + (++st.seq)); const now = new Date().toISOString();
     const x = { order_id: id, variety, exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token, transaction_type: b.transaction_type, product: b.product, order_type: b.order_type, quantity: q, price: Number(b.price) || 0, trigger_price: Number(b.trigger_price) || 0, validity: b.validity || 'DAY', tag: b.tag || null, status: variety === 'amo' ? 'AMO REQ RECEIVED' : (b.order_type === 'SL' || b.order_type === 'SL-M') ? 'TRIGGER PENDING' : 'OPEN', filled_quantity: 0, pending_quantity: q, average_price: 0, order_timestamp: now, status_message: null };
     st.orders.set(id, x); st.stats.orders++;
+    const f = faults && variety === 'regular' ? qa.faultFor({ ...b, ltp: st.ltp.get(i.instrument_token) }, faults) : null;
+    if (f && f.reject) { x.status = 'REJECTED'; x.pending_quantity = 0; x.status_message = f.reject; st.stats.rejectedFaults = (st.stats.rejectedFaults || 0) + 1; setTimeout(() => push({ type: 'order', data: pubOrder(x) }), 2); return [200, null, { order_id: id }]; }
+    if (f && f.slowFillMs) x.slowUntil = Date.now() + f.slowFillMs;
     setTimeout(() => { push({ type: 'order', data: pubOrder(x) }); setTimeout(() => evaluate(x), fillDelay()); }, 2);
     return [200, null, { order_id: id }];
   }
@@ -199,7 +210,7 @@ async function startMockKite(opts = {}) {
       return send(200, { candles: historicalCandles(i, hm[2], from, to, st.ltp.get(i.instrument_token)) });
     }
     if (p.startsWith('/instruments')) { const ex = p.split('/')[2]; const head = 'instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange'; const rows = INSTRUMENTS.filter((i) => !ex || i.exchange === ex).map((i) => [i.instrument_token, i.exchange_token, i.tradingsymbol, `"${i.name}"`, i.last_price, i.expiry || '', 0, i.tick_size, i.lot_size, i.instrument_type, i.segment, i.exchange].join(',')); const s = [head, ...rows].join('\n') + '\n'; res.writeHead(200, { 'Content-Type': 'text/csv' }); return res.end(s); }
-    if (p === '/quote' || p === '/quote/ltp' || p === '/quote/ohlc') { const out = {}; for (const k of u.searchParams.getAll('i')) { const [ex, s] = k.split(':'); const i = bySym(ex, s); if (i) { const l = st.ltp.get(i.instrument_token); out[k] = { instrument_token: i.instrument_token, last_price: l, ohlc: { open: i.last_price, high: Math.max(l, i.last_price), low: Math.min(l, i.last_price), close: i.last_price }, net_change: +(l - i.last_price).toFixed(2), volume: 100000 }; } } return send(200, out); }
+    if (p === '/quote' || p === '/quote/ltp' || p === '/quote/ohlc') { const out = {}; for (const k of u.searchParams.getAll('i')) { const [ex, s] = k.split(':'); const i = bySym(ex, s); if (i) { const l = st.ltp.get(i.instrument_token); const po = preOpenNow(); const op = po ? iep(i) : (st.open.get(i.instrument_token) || i.last_price); const qq = o.preopen ? qa.qtys(i.tradingsymbol) : { buy: 5000, sell: 4800 }; out[k] = { instrument_token: i.instrument_token, last_price: l, ohlc: { open: +op.toFixed(2), high: Math.max(l, op), low: Math.min(l, op), close: i.last_price }, net_change: +(l - i.last_price).toFixed(2), volume: po ? 0 : 100000, buy_quantity: qq.buy, sell_quantity: qq.sell, upper_circuit_limit: +(i.last_price * 1.2).toFixed(2), lower_circuit_limit: +(i.last_price * 0.8).toFixed(2) }; } } return send(200, out); }
     return send(404, 'Not found', 'GeneralException');
   }
   const api = https.createServer({ key: certs.key, cert: certs.cert, keepAliveTimeout: o.keepAliveMs }, (req, res) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => handle(req, res, Buffer.concat(ch).toString('utf8'))); });
@@ -236,26 +247,35 @@ async function startMockKite(opts = {}) {
   // v0.12 Quick scalp: opening tick stream – every everyMs the stream symbols move by ±paisa around a slow swing
   // (amplitude ₹amp, period periodMs) plus ±2-tick noise, so a ₹0.50 target fills within seconds and a stop sometimes hits.
   // The buy/sell quantities lean with the swing so "Auto" direction has a first-tick bias to read.
-  const os2 = o.openStream === true ? {} : o.openStream; const stream = os2 ? { symbols: ['SAIL'], everyMs: 250, amp: 0.6, periodMs: 16000, noiseTicks: 2, rand: Math.random, ...os2 } : null;
+  const os2 = o.openStream === true ? {} : o.openStream === 'all' ? { symbols: INSTRUMENTS.filter((i) => i.instrument_type === 'EQ').map((i) => i.tradingsymbol) } : o.openStream; const stream = os2 ? { symbols: ['SAIL'], everyMs: 250, amp: 0.6, periodMs: 16000, noiseTicks: 2, rand: Math.random, ...os2 } : null;
   const streamToks = new Set(stream ? INSTRUMENTS.filter((i) => stream.symbols.includes(i.tradingsymbol)).map((i) => i.instrument_token) : []);
+  // amplitude: ₹amp for a ~₹164 stock (SAIL), scaled with the price for the others (≈0.37 % swing)
+  const ampOf = (i) => (i.tradingsymbol === 'SAIL' ? stream.amp : Math.max(i.tick_size * 4, Math.round((i.last_price * 0.0037) / i.tick_size) * i.tick_size));
   const anchor = new Map(); const t0s = Date.now();
   function streamTick(at = Date.now()) {
     const pk = []; const lean = new Map();
     for (const i of INSTRUMENTS) {
       if (!streamToks.has(i.instrument_token)) continue; if (!anchor.has(i.instrument_token)) anchor.set(i.instrument_token, st.ltp.get(i.instrument_token));
       const ph = (2 * Math.PI * (at - t0s)) / stream.periodMs; const noise = Math.round((stream.rand() * 2 - 1) * stream.noiseTicks) * i.tick_size;
-      const px = Math.max(i.tick_size, Math.round((anchor.get(i.instrument_token) + stream.amp * Math.sin(ph) + noise) / i.tick_size) * i.tick_size);
+      const px = Math.max(i.tick_size, Math.round((anchor.get(i.instrument_token) + ampOf(i) * Math.sin(ph) + noise) / i.tick_size) * i.tick_size);
       st.ltp.set(i.instrument_token, +px.toFixed(2)); lean.set(i.instrument_token, Math.cos(ph));
     }
     for (const x of st.orders.values()) if (streamToks.has(x.instrument_token)) evaluate(x);
-    for (const c of st.conns) { const ps = INSTRUMENTS.filter((i) => streamToks.has(i.instrument_token) && c.subs.has(i.instrument_token)).map((i) => { const l = lean.get(i.instrument_token) || 0; return quotePacket(i, st.ltp.get(i.instrument_token), { buyQty: Math.round(5000 * (1 + 0.6 * l)), sellQty: Math.round(5000 * (1 - 0.6 * l)) }); }); if (ps.length) c.send(frame(ps), true); }
+    for (const c of st.conns) { const ps = INSTRUMENTS.filter((i) => streamToks.has(i.instrument_token) && c.subs.has(i.instrument_token)).map((i) => { const l = lean.get(i.instrument_token) || 0; return quotePacket(i, st.ltp.get(i.instrument_token), { open: st.open.get(i.instrument_token) || i.last_price, buyQty: Math.round(5000 * (1 + 0.6 * l)), sellQty: Math.round(5000 * (1 - 0.6 * l)) }); }); if (ps.length) c.send(frame(ps), true); }
     return pk;
   }
-  if (stream) timers.push(setInterval(() => streamTick(), stream.everyMs));
+  if (stream) timers.push(setInterval(() => { if (!(o.openAt && Date.now() < o.openAt)) streamTick(); }, stream.everyMs));
+  // v0.13 simulated opening: at openAt every symbol opens at its pre-open IEP; the opening stream swings around it
+  function openNow() { for (const i of INSTRUMENTS) { const px = o.preopen ? iep(i) : st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, +px.toFixed(2)); st.open.set(i.instrument_token, +px.toFixed(2)); anchor.delete(i.instrument_token); } tickAll(false); }
+  if (o.openAt && o.openAt > Date.now()) { const tt = setTimeout(openNow, o.openAt - Date.now()); timers.push(tt); }
   function tickAll(move = true) {
+    if (preOpenNow()) { // pre-open: last_price = yesterday's close, ohlc.open = IEP, buy/sell quantity imbalance; nothing trades
+      for (const c of st.conns) { const pk = INSTRUMENTS.filter((i) => c.subs.has(i.instrument_token)).map((i) => { const q = qa.qtys(i.tradingsymbol); return quotePacket(i, i.last_price, { buyQty: q.buy, sellQty: q.sell, open: iep(i), close: i.last_price }); }); if (pk.length) c.send(frame(pk), true); }
+      return;
+    }
     for (const i of INSTRUMENTS) { if (streamToks.has(i.instrument_token)) continue; if (move) { const l = st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, Math.max(i.tick_size, Math.round((l * (1 + (Math.random() - 0.5) * 0.002)) / i.tick_size) * i.tick_size)); } }
     for (const x of st.orders.values()) evaluate(x);
-    for (const c of st.conns) { const pk = INSTRUMENTS.filter((i) => c.subs.has(i.instrument_token)).map((i) => quotePacket(i, st.ltp.get(i.instrument_token))); if (pk.length) c.send(frame(pk), true); }
+    for (const c of st.conns) { const pk = INSTRUMENTS.filter((i) => c.subs.has(i.instrument_token)).map((i) => quotePacket(i, st.ltp.get(i.instrument_token), { open: st.open.get(i.instrument_token) || i.last_price })); if (pk.length) c.send(frame(pk), true); }
   }
   for (const t of timers) if (t.unref) t.unref();
 
@@ -287,9 +307,12 @@ module.exports = { historicalCandles, startMockKite, MOCK, INSTRUMENTS, latencyP
 if (require.main === module) {
   const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : d; };
   const rtt = String(arg('rtt', '20-60')).split('-').map(Number);
-  const openStream = process.argv.includes('--open-stream') || process.env.JIV_KITE_MOCK_OPEN_STREAM === '1';
-  startMockKite({ port: Number(arg('port', 8443)), wsPort: Number(arg('ws-port', 8444)), rtt, keepAliveMs: Number(arg('keepalive', 15000)), dir: arg('dir', path.join(os.tmpdir(), 'jiv-mock-kite')), openStream }).then((m) => {
-    const info = { pid: process.pid, root: m.root, ws: m.ws, login: m.login, caFile: m.caFile, rtt, openStream, keepAliveMs: m.opts.keepAliveMs, apiKey: MOCK.apiKey, note: 'MOCK only – fake orders, fake money. Mock API secret is a public test value.' };
+  const openStream = process.argv.includes('--open-stream-all') ? 'all' : process.argv.includes('--open-stream') || process.env.JIV_KITE_MOCK_OPEN_STREAM === '1';
+  // v0.13: --open-at <epoch ms> or --open-in <seconds> → simulated opening (pre-open IEP data until then); --qa-faults → margin/circuit rejects + slow fill
+  const openAt = Number(arg('open-at', 0)) || (Number(arg('open-in', 0)) > 0 ? Date.now() + Number(arg('open-in', 0)) * 1000 : 0);
+  const qaFaults = process.argv.includes('--qa-faults');
+  startMockKite({ port: Number(arg('port', 8443)), wsPort: Number(arg('ws-port', 8444)), rtt, keepAliveMs: Number(arg('keepalive', 15000)), dir: arg('dir', path.join(os.tmpdir(), 'jiv-mock-kite')), openStream, openAt, preopen: openAt > 0, faults: qaFaults }).then((m) => {
+    const info = { pid: process.pid, root: m.root, ws: m.ws, login: m.login, caFile: m.caFile, rtt, openStream, openAt: openAt || null, openAtIst: openAt ? new Date(openAt + 5.5 * 3600e3).toISOString().slice(11, 23) + ' IST' : null, qaFaults, keepAliveMs: m.opts.keepAliveMs, apiKey: MOCK.apiKey, note: 'MOCK only – fake orders, fake money. Mock API secret is a public test value.' };
     console.log(JSON.stringify(info, null, 2));
     const out = arg('info'); if (out) fs.writeFileSync(out, JSON.stringify(info, null, 2));
   }).catch((e) => { console.error(e); process.exit(1); });

@@ -4,7 +4,7 @@ const charges = require('./charges');
 const key = (o) => `${o.exchange}:${o.tradingsymbol}`;
 
 class PaperBroker {
-  constructor({ now = () => Date.now(), slippageTicks = 0 } = {}) { this.now = now; this.slip = slippageTicks; this.seq = 0; this.ordersById = new Map(); this.trades = []; this.pos = new Map(); this.ltp = new Map(); this.book = new Map(); }
+  constructor({ now = () => Date.now(), slippageTicks = 0, faults = null } = {}) { this.now = now; this.slip = slippageTicks; this.faults = faults; /* v0.13 QA only: (order) → null | { reject } | { slowFillMs } */ this.seq = 0; this.ordersById = new Map(); this.trades = []; this.pos = new Map(); this.ltp = new Map(); this.book = new Map(); }
   setTick(sym, tick) { this.ltp.set(sym, tick.last_price); if (tick.depth) this.book.set(sym, tick.depth); }
   bestPrice(sym, side) {
     const b = this.book.get(sym); const l = this.ltp.get(sym);
@@ -15,6 +15,8 @@ class PaperBroker {
     const id = 'PAPER' + String(++this.seq).padStart(6, '0'); const sym = key(o);
     const ord = { order_id: id, ...o, status: 'OPEN', placed_at: this.now(), filled_quantity: 0, average_price: 0, paper: true };
     if (!(o.quantity > 0)) { ord.status = 'REJECTED'; ord.status_message = 'Bad quantity'; }
+    const f = this.faults && ord.status === 'OPEN' ? this.faults({ ...o, ltp: this.ltp.get(sym) }) : null;
+    if (f && f.reject) { ord.status = 'REJECTED'; ord.status_message = f.reject; } else if (f && f.slowFillMs) ord.slowUntil = this.now() + f.slowFillMs;
     this.ordersById.set(id, ord);
     if (ord.status === 'OPEN') {
       if (o.order_type === 'SL' || o.order_type === 'SL-M') ord.status = 'TRIGGER PENDING';
@@ -24,6 +26,7 @@ class PaperBroker {
   }
   tryFill(ord, sym) {
     const ltp = this.ltp.get(sym); if (ltp == null) return null;
+    if (ord.slowUntil && this.now() < ord.slowUntil) return null;
     const buy = ord.transaction_type === 'BUY';
     if (ord.status === 'TRIGGER PENDING') {
       const trig = Number(ord.trigger_price); if (!(buy ? ltp >= trig : ltp <= trig)) return null;
