@@ -30,7 +30,18 @@
       h('div', { class: 'qs-steps' }, steps), h('div', { class: 'mut qs-msg' }, s.status),
       s.aiReason ? h('div', { class: 'qs-ai-why' }, h('span', { class: 'tag ai' }, 'AI'), ' ', s.aiReason) : null,
       (s.switches || []).length ? h('div', { class: 'qs-sw' }, s.switches.map((x) => h('div', {}, h('span', { class: 'qs-sw-k' }, '⤳'), ` ${x.from} → ${x.to}`, h('span', { class: 'mut' }, ` · ${x.reason}${x.qty ? ` · ${x.qty} sh` : ''}${x.switchMs != null ? ` · switched in ${x.switchMs} ms` : ''}`)))) : null,
-      s.backups && s.backups.length && ['queued', 'entering'].includes(s.state) ? h('div', { class: 'mut qs-bk' }, `Backups (${Math.max(0, (s.fo ? s.fo.maxAttempts : 3) - (s.attempts || 1))} switch${(s.fo ? s.fo.maxAttempts : 3) - (s.attempts || 1) === 1 ? '' : 'es'} left, budget ₹${(s.budgetLeft ?? 0).toFixed(2)}): ${s.backups.filter((b) => !(s.tried || []).includes(b.tradingsymbol)).map((b) => b.tradingsymbol).join(' › ') || '–'}`) : null);
+      ['queued', 'entering', 'waitingBias'].includes(s.state) ? backupsBox(s) : null);
+  }
+  /** Armed card: the ranked backups (your list + order, or the auto ranking), what each one will do, and what was left out and why. */
+  function backupsBox(s) {
+    const left = Math.max(0, (s.fo ? s.fo.maxAttempts : 3) - (s.attempts || 1)); const tried = s.tried || [];
+    const rest = (s.backups || []).filter((b) => !tried.includes(b.tradingsymbol)); const dropped = s.bkDropped || [];
+    if (!rest.length && !dropped.length) return null;
+    const src = s.bkSource === 'yours' ? 'your list' : s.bkSource === 'auto' ? 'auto-ranked' : '';
+    return h('div', { class: 'mut qs-bk' },
+      rest.length ? [`Backups${src ? ' (' + src + ')' : ''} · ${left} switch${left === 1 ? '' : 'es'} left, budget ₹${(s.budgetLeft ?? 0).toFixed(2)}: `, ...rest.flatMap((b, k) => [k ? ' › ' : '', h('span', { class: b.warn ? 'qs-bk-warn' : '', title: b.warn || b.why || '' }, b.warn ? b.tradingsymbol + ' ⚠' : b.tradingsymbol)])] : 'No usable backup.',
+      rest.some((b) => b.warn) ? h('div', { class: 'qs-bk-why' }, rest.filter((b) => b.warn).map((b) => `${b.tradingsymbol}: ${b.warn}`).join(' · ')) : null,
+      dropped.length ? h('div', { class: 'qs-bk-why' }, 'Not added: ' + dropped.map((d) => `${d.symbol} (${d.why})`).join(' · ')) : null);
   }
   async function act(name, args) { try { paintList(await T.invoke(name, args)); } catch (e) { toast(errText(e), 'err'); } }
   function paintList(st) {
@@ -146,7 +157,7 @@
     const ack = h('input', { type: 'checkbox' });
     const eto = h('input', { type: 'number', min: '0', max: '60', step: '1', value: p.entryTimeoutS ?? 5, style: 'width:56px' });
     const fo0 = { ...(st.foDefaults || {}), ...(p.failover || {}) }; const foL = st.foLimits || { maxAttempts: 5, runTicks: [2, 50], earlySlMaxS: 600, gapMaxPctMax: 10 };
-    const bkAc = J.acInput({ className: 'qs-in qs-bkin', value: p.backups || '', placeholder: (st.autoBackups || []).filter((x) => !String(p.symbols || '').toUpperCase().includes(x)).slice(0, 4).join(', ') || 'SBIN, INFY', title: 'Ranked backups (comma-separated). Empty = automatic: pre-open board, then closing ranking, then watchlist.', ariaLabel: 'Backup symbols', getItems: () => sug().filter((x) => !String(sym.value || '').toUpperCase().split(/[\s,]+/).includes(x)) });
+    const bkAc = J.acInput({ className: 'qs-in qs-bkin', value: p.backups || '', placeholder: 'e.g. SBIN, HDFCBANK  (empty = auto-rank, viable only)', title: 'Ranked backups (comma-separated). Empty = automatic: pre-open board, then closing ranking, then watchlist.', ariaLabel: 'Backup symbols', getItems: () => sug().filter((x) => !String(sym.value || '').toUpperCase().split(/[\s,]+/).includes(x)) });
     const bk = bkAc.input;
     const foOn = h('input', { type: 'checkbox', checked: fo0.enabled !== false });
     const autoBk = h('input', { type: 'checkbox', checked: p.autoBackups !== false });

@@ -846,16 +846,19 @@ function createTrading(deps) {
   }
   function scalpPrefs() { return normScalpPrefs(S.scalpPrefs || {}); }
   /** Ranked backup list for a slot: the user's list, else the pre-open board / closing ranking / watchlist order (never another slot's primary). */
-  function scalpBackupList(txt, { primaries = [], auto = true } = {}) {
-    const own = scalpSyms(txt, scalpMod.failover.LIMITS.maxBackups); const skip = new Set(primaries);
-    let ranked = own.length ? own : [];
-    if (!ranked.length && auto) ranked = rankedOpeningSymbols().filter((x) => !skip.has(x));
-    return ranked.filter((x) => !skip.has(x) && findSym('NSE', x)).slice(0, scalpMod.failover.LIMITS.maxBackups).map((sym) => { const i = findSym('NSE', sym); const q = scalpQuote('NSE', sym); return { exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, why: backupWhy(sym) }; });
+  /** Backup list for one slot (v0.13.0 QA round 2): YOUR typed list and order always win and nothing is auto-added to it; auto-ranking
+   *  (pre-open board → closing ranking → watchlist) is used only when your list is empty, and it never adds a symbol whose ₹ target
+   *  cannot beat the charges at the quantity it would be sized to. Returns { list, dropped, source } (see shared/trading/backups.js). */
+  function scalpBackupList(txt, { primaries = [], auto = true, sizing = {} } = {}) {
+    const lookup = (sym) => { const i = findSym('NSE', sym); if (!i) return null; const q = scalpQuote('NSE', sym); return { exchange: 'NSE', instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, price: q.ltp, why: backupWhy(sym) }; };
+    const own = scalpSyms(txt, 20);
+    return backupsLib.planBackups({ own, auto, autoCandidates: auto && !own.length ? rankedOpeningSymbols() : [], primaries, lookup, sizing, max: scalpMod.failover.LIMITS.maxBackups });
   }
   function scalpState() {
     const wl = (S.watchlists[0] && S.watchlists[0].items) || [];
     return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), ai: closingCache.ai || null, reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), liveBeta: !!S.scalpLiveBeta, watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
   }
+  const backupsLib = require('../../shared/trading/backups');
   const scalpSyms = (txt, max = scalpMod.LIMITS.maxList) => [...new Set(String(txt || '').toUpperCase().split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))].slice(0, max);
   function scalpMath(o) {
     const out = [];
@@ -875,20 +878,24 @@ function createTrading(deps) {
     const syms = scalpSyms(symbols); if (!syms.length) throw new Error('Enter a symbol (or up to 5, comma-separated).');
     const rep = Math.max(0, Math.min(scalpMod.LIMITS.maxRepeat, Math.floor(Number(repeat) || 0)));
     const foCfg = scalpMod.failover.normCfg(failover);
-    const bl = foCfg.enabled ? scalpBackupList(backups, { primaries: syms, auto: autoBackups !== false }) : [];
+    const capEach = Number(capital) > 0 ? Number(capital) / syms.length : 0;
+    // sized per slot: a backup is judged at the quantity it would really get (the primary's risk ÷ stop), not at the primary's size
+    const slotSizing = (sym) => { const q = scalpQuote('NSE', sym); const tick = q.tickSize || 0.05; const pq = scalpMod.qtyFor({ qty, capital: capEach, price: q.ltp, lot: q.lot || 1 }); const cush = foCfg.slCushionTicks || 0; const notional = pq > 0 && q.ltp > 0 ? pq * q.ltp : 0;
+      return { side, profit, sl, cushionTicks: cush, riskPerTrade: Math.round(pq * (scalpMod.snapSl(sl, tick) + cush * tick) * 100) / 100, notional, minQty: foCfg.minQty || 0, capQty: notional > 0 ? Infinity : pq }; };
+    const planFor = (sym) => (foCfg.enabled ? scalpBackupList(backups, { primaries: syms, auto: autoBackups !== false, sizing: slotSizing(sym) }) : { list: [], dropped: [], source: 'none' });
+    const bl = syms.flatMap((x) => planFor(x).list); // any slot with backups ⇒ automated trading
     if (S.mode === 'live' && !algoAck && (rep > 0 || bl.length || scalpAiAssist())) throw new Error('Auto-repeat, backup trades and AI Assist are automated trading: tick "I understand" under Automation first.');
     S.scalpPrefs = normScalpPrefs({ profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', '), backups: String(backups || ''), autoBackups: autoBackups !== false, failover: foCfg }); save();
     const mst = market.status(now(), 'NSE'); const open = mst.session === 'open';
     if (when === 'now' && !open) throw new Error(`${mst.label} – use "Arm for 09:15".`);
-    const capEach = Number(capital) > 0 ? Number(capital) / syms.length : 0;
     const p0 = scalpMod.snapProfit(profit, 0.05);
     if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts; each backup risks ≤ the primary's stop ₹${(Number(sl) * (Number(qty) || 0)).toFixed(0) || '–'}${Number(maxLoss) > 0 ? `, all trades together ≤ stop-at-loss ₹${Number(maxLoss).toFixed(0)}` : ', all trades together ≤ one stop'})` : ''}${scalpAiAssist() ? ' · AI Assist may adjust direction/backups in pre-open (logged)' : ''}. LIVE Quick scalp is beta. Real orders at Zerodha.`))) throw new Error('Cancelled.');
     const made = [];
     for (const sym of syms) {
       const i = findSym('NSE', sym); if (!i) throw new Error(`${sym} is not in the instrument list.`);
-      const q = scalpQuote('NSE', sym);
-      const s = scalper.add({ exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, price: q.ltp, qty, capital: capEach, profit, sl, side, entryHow, preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutMs: Math.round((Number(entryTimeoutS) || 0) * 1000), backups: bl, failover: foCfg });
-      for (const tok of [i.instrument_token, ...bl.map((b) => b.instrument_token)]) if (tok && !wanted().includes(Number(tok))) posSubs.add(Number(tok));
+      const q = scalpQuote('NSE', sym); const plan = planFor(sym);
+      const s = scalper.add({ exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, price: q.ltp, qty, capital: capEach, profit, sl, side, entryHow, preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutMs: Math.round((Number(entryTimeoutS) || 0) * 1000), backups: plan.list, backupSource: plan.source, backupDropped: plan.dropped, failover: foCfg });
+      for (const tok of [i.instrument_token, ...plan.list.map((b) => b.instrument_token)]) if (tok && !wanted().includes(Number(tok))) posSubs.add(Number(tok));
       resubscribe();
       if (when === 'now') { await scalper.start(s.id); }
       else {
@@ -896,11 +903,11 @@ function createTrading(deps) {
         // v0.13 speed: pre-validate now (limits, Discipline Lock, instrument) so 09:15 never discovers a block; LIVE also checks the margin
         const pre = guard.check(ph, { ltp: q.ltp, exit: false, allowAfterHours: true });
         if (!pre.ok && pre.code !== 'hours' && pre.code !== 'rate') { scalper.remove(s.id); throw new Error(`${sym}: ${pre.reason} – fix it before arming.`); }
-        if (S.mode === 'live') { try { const mg = await marginFor({ order: { ...ph } }); if (mg && mg.available != null && mg.required > mg.available) scalper.note(scalper.get(s.id), `Margin check: needs ₹${mg.required.toFixed(2)}, ₹${Number(mg.available).toFixed(2)} free – the primary may be rejected${bl.length ? '; backups are ready' : ''}.`); } catch { /* checked again by Zerodha at 09:15 */ } }
+        if (S.mode === 'live') { try { const mg = await marginFor({ order: { ...ph } }); if (mg && mg.available != null && mg.required > mg.available) scalper.note(scalper.get(s.id), `Margin check: needs ₹${mg.required.toFixed(2)}, ₹${Number(mg.available).toFixed(2)} free – the primary may be rejected${plan.list.length ? '; backups are ready' : ''}.`); } catch { /* checked again by Zerodha at 09:15 */ } }
         const it = desk.queue.add({ order: ph, mode: S.mode, label: `⚡ Quick scalp ${sym} ${side} ${s.qty} · +₹${s.profit.toFixed(2)}`, scalp: s.id });
         scalper.markQueued(s.id, { at: it.at, tag: it.tag, queueId: it.id });
       }
-      audit({ kind: 'scalp', action: when === 'now' ? 'start' : 'arm', live: S.mode === 'live', symbol: sym, side, qty: s.qty, profit: s.profit, sl: s.sl, repeat: rep, preTarget: !!preTarget, backups: bl.map((b) => b.tradingsymbol), failover: foCfg });
+      audit({ kind: 'scalp', action: when === 'now' ? 'start' : 'arm', live: S.mode === 'live', symbol: sym, side, qty: s.qty, profit: s.profit, sl: s.sl, repeat: rep, preTarget: !!preTarget, backups: plan.list.map((b) => b.tradingsymbol), backupSource: plan.source, backupDropped: plan.dropped.map((d) => d.symbol), failover: foCfg });
       made.push(s.id);
     }
     if (S.mode === 'live') startWarm();
