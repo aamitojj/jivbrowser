@@ -25,7 +25,67 @@
   const rupee = (x, d = 2) => { const s2 = inr(x, d); if (s2 === '–') return s2; return s2.startsWith('-') ? '−₹' + s2.slice(1) : '₹' + s2; };
   const pct = (x, d = 2) => (!ok(x) ? '–' : (x > 0 ? '+' : '') + Number(x).toFixed(d) + '%');
   const cls = (x) => (x > 0 ? 'up' : x < 0 ? 'dn' : '');
-  const tm = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '–');
+  const tm = (ms) => orderTime(ms);
+  // same rules as src/shared/trading/fmt.js orderTime (renderer cannot require)
+  function orderTime(o) {
+    const raw = o && typeof o === 'object' && !(o instanceof Date) ? (o.order_timestamp || o.exchange_update_timestamp || o.exchange_timestamp || o.placed_at || o.filled_at || o.ts) : o;
+    if (raw == null || raw === '') return '–';
+    if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '–';
+    if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? new Date(raw).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '–';
+    const t = String(raw).trim(); if (!t) return '–';
+    const hasZone = /[zZ]$/.test(t) || /[+-]\d\d:?\d\d$/.test(t) || /T.*[+-]/.test(t);
+    const iso = t.includes('T') ? t : t.replace(' ', 'T');
+    const ms = Date.parse(hasZone ? iso : iso + '+05:30');
+    return Number.isFinite(ms) ? new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : t;
+  }
+  /** True when keyboard focus is in a field the user is typing into – Trade hotkeys must not fire. */
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const n = el.nodeType === 3 ? el.parentElement : el;
+    if (!n) return false;
+    if (n.isContentEditable) return true;
+    const ce = typeof n.closest === 'function' && n.closest('[contenteditable=""],[contenteditable="true"],[contenteditable=true]');
+    if (ce) return true;
+    const f = typeof n.closest === 'function' ? n.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="searchbox"]') : null;
+    if (!f) return false;
+    if (f.tagName === 'INPUT' && /^(button|checkbox|radio|file|submit|reset|range|color|hidden|image)$/i.test(f.type || '')) return false;
+    return true;
+  }
+  /** Themed, keyboard-accessible autocomplete (replaces the native <datalist>, whose popup is always white). */
+  function acInput({ className, value, placeholder, title, getItems, onInput, ariaLabel } = {}) {
+    const inp = h('input', { class: className || 'qs-in', type: 'text', value: value || '', placeholder: placeholder || '', spellcheck: 'false', title: title || '', autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-label': ariaLabel || placeholder || 'symbol' });
+    const list = h('ul', { class: 'ac-list', role: 'listbox', hidden: true });
+    const wrap = h('div', { class: 'ac' }, inp, list);
+    let idx = -1; let items = [];
+    const token = () => { const p = String(inp.value || '').split(/[\s,]+/); return (p[p.length - 1] || '').trim(); };
+    const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); idx = -1; };
+    const paint = () => { list.replaceChildren(...items.map((s, i) => h('li', { class: 'ac-it' + (i === idx ? ' on' : ''), role: 'option', id: 'ac-opt-' + i, 'aria-selected': String(i === idx), onmousedown: (e) => { e.preventDefault(); pick(s); } }, s))); list.hidden = !items.length; inp.setAttribute('aria-expanded', String(!!items.length)); if (idx >= 0 && items[idx]) inp.setAttribute('aria-activedescendant', 'ac-opt-' + idx); else inp.removeAttribute('aria-activedescendant'); };
+    const show = () => {
+      const q = token().toUpperCase(); const all = (typeof getItems === 'function' ? getItems() : []) || [];
+      const seen = new Set(); items = [];
+      for (const x of all) { const s = String(x || '').trim(); const u = s.toUpperCase(); if (!s || seen.has(u)) continue; if (!q || u.startsWith(q) || u.includes(q)) { seen.add(u); items.push(s); } }
+      items = items.slice(0, 12); idx = items.length ? 0 : -1; paint();
+    };
+    const pick = (s) => {
+      const raw = String(inp.value || ''); const parts = raw.split(/([\s,]+)/);
+      if (parts.length && !parts[parts.length - 1].trim()) { /* trailing sep – append */ inp.value = raw.replace(/\s*$/, '') + (raw.trim() ? ', ' : '') + s; }
+      else if (parts.length) { parts[parts.length - 1] = s; inp.value = parts.join('').replace(/,\s*$/, ''); }
+      else inp.value = s;
+      hide(); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus();
+    };
+    inp.addEventListener('input', () => { show(); if (onInput) onInput(); });
+    inp.addEventListener('focus', show);
+    inp.addEventListener('blur', () => setTimeout(hide, 150));
+    inp.addEventListener('keydown', (e) => {
+      if (list.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { show(); e.preventDefault(); return; }
+      if (list.hidden) return;
+      if (e.key === 'ArrowDown') { idx = Math.min(items.length - 1, idx + 1); paint(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { idx = Math.max(0, idx - 1); paint(); e.preventDefault(); }
+      else if (e.key === 'Enter' && idx >= 0 && items[idx]) { pick(items[idx]); e.preventDefault(); e.stopPropagation(); }
+      else if (e.key === 'Escape') { hide(); e.preventDefault(); e.stopPropagation(); }
+    });
+    wrap.input = inp; return wrap;
+  }
   const crore = (x) => (!ok(x) ? '–' : rupee(Number(x) / 1e7, 0) + ' Cr');
   const compact = (x) => { if (!ok(x)) return '–'; const n = Number(x); if (n >= 1e7) return (n / 1e7).toFixed(2) + ' Cr'; if (n >= 1e5) return (n / 1e5).toFixed(2) + ' L'; if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'; return String(Math.round(n)); };
   function h(tag, attrs, ...kids) {
@@ -173,5 +233,5 @@
     if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
     return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
   }
-  window.J = { entryText, rupee, fmtPx, priceInput, marginEstimate, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  window.J = { entryText, rupee, fmtPx, priceInput, marginEstimate, orderTime, isTypingTarget, acInput, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();

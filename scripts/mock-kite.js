@@ -21,6 +21,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const qa = require('../src/shared/trading/qaFaults');
+const qaStream = require('../src/shared/trading/qaStream');
 
 const MOCK = { apiKey: 'mockapikey01', apiSecret: 'mockapisecret0001', accessToken: 'mockaccesstoken0001', userId: 'MK0001' };
 const INSTRUMENTS = [
@@ -244,21 +245,27 @@ async function startMockKite(opts = {}) {
   const timers = [];
   timers.push(setInterval(() => { for (const c of st.conns) c.send(Buffer.from([0]), true); }, 1000));
   if (o.ticks) timers.push(setInterval(() => tickAll(), 1000));
-  // v0.12 Quick scalp: opening tick stream – every everyMs the stream symbols move by ±paisa around a slow swing
-  // (amplitude ₹amp, period periodMs) plus ±2-tick noise, so a ₹0.50 target fills within seconds and a stop sometimes hits.
-  // The buy/sell quantities lean with the swing so "Auto" direction has a first-tick bias to read.
-  const os2 = o.openStream === true ? {} : o.openStream === 'all' ? { symbols: INSTRUMENTS.filter((i) => i.instrument_type === 'EQ').map((i) => i.tradingsymbol) } : o.openStream; const stream = os2 ? { symbols: ['SAIL'], everyMs: 250, amp: 0.6, periodMs: 16000, noiseTicks: 2, rand: Math.random, ...os2 } : null;
+  // v0.13 QA: opening tick stream – a slow ±₹0.15 drift plus occasional ±₹0.55 bursts that fade (see qaStream.js).
+  // A ₹0.50 target can fill during a burst; a ₹0.50 stop is not walked through every 8 s (the old ±₹0.60 / 16 s sine was).
+  // Burst direction is random, not biased against a just-filled scalp. Buy/sell quantities still lean with the slow drift for Auto.
+  const os2 = o.openStream === true ? {} : o.openStream === 'all' ? { symbols: INSTRUMENTS.filter((i) => i.instrument_type === 'EQ').map((i) => i.tradingsymbol) } : o.openStream; const stream = os2 ? { symbols: ['SAIL'], everyMs: 250, noiseTicks: 2, rand: Math.random, ...os2 } : null;
   const streamToks = new Set(stream ? INSTRUMENTS.filter((i) => stream.symbols.includes(i.tradingsymbol)).map((i) => i.instrument_token) : []);
-  // amplitude: ₹amp for a ~₹164 stock (SAIL), scaled with the price for the others (≈0.37 % swing)
-  const ampOf = (i) => (i.tradingsymbol === 'SAIL' ? stream.amp : Math.max(i.tick_size * 4, Math.round((i.last_price * 0.0037) / i.tick_size) * i.tick_size));
-  const anchor = new Map(); const t0s = Date.now();
+  const anchor = new Map(); const bursts = new Map(); let t0s = Date.now();
   function streamTick(at = Date.now()) {
     const pk = []; const lean = new Map();
     for (const i of INSTRUMENTS) {
       if (!streamToks.has(i.instrument_token)) continue; if (!anchor.has(i.instrument_token)) anchor.set(i.instrument_token, st.ltp.get(i.instrument_token));
-      const ph = (2 * Math.PI * (at - t0s)) / stream.periodMs; const noise = Math.round((stream.rand() * 2 - 1) * stream.noiseTicks) * i.tick_size;
-      const px = Math.max(i.tick_size, Math.round((anchor.get(i.instrument_token) + ampOf(i) * Math.sin(ph) + noise) / i.tick_size) * i.tick_size);
-      st.ltp.set(i.instrument_token, +px.toFixed(2)); lean.set(i.instrument_token, Math.cos(ph));
+      let px, leanV;
+      if (stream.amp > 0 && stream.periodMs > 0) { // explicit sine (tests / benches that pass amp+periodMs)
+        const ph = (2 * Math.PI * (at - t0s)) / stream.periodMs; const noise = Math.round((stream.rand() * 2 - 1) * (stream.noiseTicks ?? 2)) * i.tick_size;
+        px = Math.max(i.tick_size, Math.round((anchor.get(i.instrument_token) + stream.amp * Math.sin(ph) + noise) / i.tick_size) * i.tick_size);
+        leanV = Math.cos(ph);
+      } else {
+        const b = qaStream.stepBurst(bursts.get(i.instrument_token), at, stream.rand, stream); bursts.set(i.instrument_token, b);
+        px = qaStream.pxAt({ anchor: anchor.get(i.instrument_token), tick: i.tick_size, at, t0: t0s, burst: b, rand: stream.rand, noiseTicks: stream.noiseTicks });
+        leanV = b.dir || Math.sin((2 * Math.PI * (at - t0s)) / (stream.slowPeriodMs || 40000));
+      }
+      st.ltp.set(i.instrument_token, +px.toFixed(2)); lean.set(i.instrument_token, leanV);
     }
     for (const x of st.orders.values()) if (streamToks.has(x.instrument_token)) evaluate(x);
     for (const c of st.conns) { const ps = INSTRUMENTS.filter((i) => streamToks.has(i.instrument_token) && c.subs.has(i.instrument_token)).map((i) => { const l = lean.get(i.instrument_token) || 0; return quotePacket(i, st.ltp.get(i.instrument_token), { open: st.open.get(i.instrument_token) || i.last_price, buyQty: Math.round(5000 * (1 + 0.6 * l)), sellQty: Math.round(5000 * (1 - 0.6 * l)) }); }); if (ps.length) c.send(frame(ps), true); }
@@ -266,7 +273,7 @@ async function startMockKite(opts = {}) {
   }
   if (stream) timers.push(setInterval(() => { if (!(o.openAt && Date.now() < o.openAt)) streamTick(); }, stream.everyMs));
   // v0.13 simulated opening: at openAt every symbol opens at its pre-open IEP; the opening stream swings around it
-  function openNow() { for (const i of INSTRUMENTS) { const px = o.preopen ? iep(i) : st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, +px.toFixed(2)); st.open.set(i.instrument_token, +px.toFixed(2)); anchor.delete(i.instrument_token); } tickAll(false); }
+  function openNow() { for (const i of INSTRUMENTS) { const px = o.preopen ? iep(i) : st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, +px.toFixed(2)); st.open.set(i.instrument_token, +px.toFixed(2)); } anchor.clear(); bursts.clear(); t0s = Date.now(); tickAll(false); }
   if (o.openAt && o.openAt > Date.now()) { const tt = setTimeout(openNow, o.openAt - Date.now()); timers.push(tt); }
   function tickAll(move = true) {
     if (preOpenNow()) { // pre-open: last_price = yesterday's close, ohlc.open = IEP, buy/sell quantity imbalance; nothing trades

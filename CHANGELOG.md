@@ -1,5 +1,17 @@
 ## 0.13.0 — unreleased (local build for QA)
 
+### Desktop QA round 1
+- **Quick scalp form no longer eats or doubles typed symbols.** The panel is built once and kept across ticks, tab switches and theme changes; only the live price, status, clock and Arm/Start-now buttons are updated. Start/Arm refuse an empty symbol (toast + focus the field) as well as in the host.
+- **Hotkeys (B/S/X, …)** are ignored whenever focus is in an input, textarea, select, contenteditable or combobox, everywhere in Trade.
+- **Arm / Start now follow the live market phase.** After a (simulated) open, Start now enables and the caption updates without a tab switch, from the 1 s clock and a 250 ms virtual clock.
+- **QA simulated clock** shows both times: virtual 09:xx (pre-open phase) and the real IST open (e.g. “virtual 09:09:12 (price discovery) · real open 13:02:47 IST in 1:35”).
+- **Orders TIME** is filled for paper and mock orders (Kite-shaped `order_timestamp`, plus `placed_at` / ISO / epoch).
+- **Review today** shows a loading line, then the rule summary or a clear “nothing to review yet” / “connect an AI” message (and a toast).
+- **Backup sizing:** a backup that can’t be sized meaningfully — can’t beat charges at any qty, is under a configurable minimum, or is far below the break-even qty for the ₹ target after charges — is skipped with a logged reason, never fired as a 1-share trade. A different symbol is no longer shrunk by the failed name’s margin ratio. (More ▸ min qty, default 0 = use the break-even rule.)
+- **Stop-loss cushion / grace (More, default 0 / 0):** optional extra ticks beyond the ₹ stop, and an optional delay after the fill before the SL-M is sent, so a tight spread right after the fill is less likely to trip it. Both increase risk for that moment and are described in the form.
+- **Mock opening stream** (default) is a slow drift plus occasional bursts, not a ±₹0.60 / 16 s sine that walked through a ₹0.50 stop every cycle. Tests that pass `amp` + `periodMs` still get the sine.
+- **Look:** larger Connect/login dialog type; chat and quantity placeholders no longer clipped; backup placeholders meet contrast; the native white `<datalist>` is replaced by a keyboard-accessible, HUD-themed autocomplete.
+
 ### Quick scalp (Trade ▸ ⚡ Quick scalp)
 - Book a small profit per share right after the open, Kite-style minimal: symbol, ₹ profit / ₹ stop-loss per share (default ₹0.50 / ₹0.50), quantity or capital, Buy / Sell / Auto direction, **Arm for 09:15** or **Start now**, one status line.
 - On fill Jiv places the target LIMIT and the SL-M at once as a one-cancels-other pair (mock: fill → exit orders sent in well under 50 ms).

@@ -140,7 +140,7 @@ test('host: AI level IPC (real click, Normal mode → rules only), pre-open boar
   const warn = console.warn; console.warn = () => {}; let t;
   try {
     t = createTrading({ store, isPackaged: false, electron, userData: dir, providers: {}, activeProvider: () => null });
-    t._internals.useInstruments([{ instrument_token: 1, exchange: 'NSE', tradingsymbol: 'RELIANCE', tick_size: 0.1, lot_size: 1, last_price: 1264.6 }, { instrument_token: 2, exchange: 'NSE', tradingsymbol: 'SBIN', tick_size: 0.05, lot_size: 1, last_price: 812.35 }]);
+    t._internals.useInstruments([{ instrument_token: 1, exchange: 'NSE', tradingsymbol: 'RELIANCE', tick_size: 0.1, lot_size: 1, last_price: 1264.6 }, { instrument_token: 2, exchange: 'NSE', tradingsymbol: 'SBIN', tick_size: 0.05, lot_size: 1, last_price: 812.35 }, { instrument_token: 3, exchange: 'NSE', tradingsymbol: 'SAIL', tick_size: 0.01, lot_size: 1, last_price: 164 }]);
   } finally { console.warn = warn; }
   try {
     const ta = t.H.tradeAi(); assert.equal(ta.level, 'off'); assert.equal(ta.want, 'suggest'); assert.match(ta.why, /Normal mode/);
@@ -149,13 +149,13 @@ test('host: AI level IPC (real click, Normal mode → rules only), pre-open boar
     // simulated pre-open: discovery phase now, open in 60 s
     const start = Date.now() - 120e3; const openAt = Date.now() + 60e3; market.setQaOpenAt(openAt, start);
     t._internals.onTicks([{ instrument_token: 1, last_price: 1264.6, ohlc: { open: 1300, close: 1264.6 }, total_buy_quantity: 220, total_sell_quantity: 100, recv_ts: Date.now() }, { instrument_token: 2, last_price: 812.35, ohlc: { open: 815.2, close: 812.35 }, total_buy_quantity: 130, total_sell_quantity: 100, recv_ts: Date.now() }]);
-    const a = await t.H.scalpGo({ symbols: 'RELIANCE', backups: 'SBIN', qty: 10, profit: 0.5, sl: 0.5, side: 'BUY', when: 'open', isTrusted: true });
+    const a = await t.H.scalpGo({ symbols: 'RELIANCE', backups: 'SAIL', qty: 10, profit: 0.5, sl: 0.5, side: 'BUY', when: 'open', isTrusted: true });
     const id = a.made[0]; assert.equal(t._internals.scalper.get(id).state, 'queued');
     const b = await t.H.preopen(); assert.equal(b.sim, true); assert.ok(['discovery', 'buffer'].includes(b.phase));
     const row = b.rows.find((r) => r.symbol === 'RELIANCE'); assert.ok(row && row.gapPct > 2.5 && row.gapOk === false);
     assert.equal(b.actions.find((x) => x.id === id).action, 'swap');
     t._internals.lastInput.trading = Date.now(); t.H.preopenApply({ id, isTrusted: true });
-    assert.equal(t._internals.scalper.get(id).tradingsymbol, 'SBIN', 'gap swap applied before the open');
+    assert.equal(t._internals.scalper.get(id).tradingsymbol, 'SAIL', 'gap swap applied before the open');
     const rv = await t.H.scalpReview(); assert.ok(Array.isArray(rv.rules.lines)); assert.equal(rv.ai, null, 'no AI in Normal mode');
     const st = t.H.scalpState(); assert.ok(st.tradeAi && st.clock && st.foDefaults); assert.equal(st.nextOpen, openAt);
   } finally { market.setQaOpenAt(0); await t.kill('test').catch(() => {}); t.stop(); }

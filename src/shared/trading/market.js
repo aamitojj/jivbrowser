@@ -8,6 +8,8 @@ const HOLIDAYS_2026 = {
 };
 const SPECIAL_SESSIONS = { '2026-11-08': 'Muhurat trading (timings per NSE circular)' };
 const IST = 5.5 * 3600e3;
+/** Wall-clock HH:MM:SS in IST (for the QA simulated-open caption). */
+function clockIst(ms) { const t = new Date(Number(ms) + IST).toISOString(); return t.slice(11, 19); }
 
 function ist(now = Date.now()) {
   const d = new Date((now instanceof Date ? now.getTime() : now) + IST);
@@ -43,9 +45,11 @@ function setQaOpenAt(openAt, startAt = Date.now()) { qaSim = Number(openAt) > 0 
  */
 function preopenClock(now = Date.now()) {
   if (qaSim) {
-    const { openAt, startAt } = qaSim; if (now >= openAt) return { phase: 'open', msToOpen: 0, vmin: hm(9, 15), sim: true, openAt, startAt };
+    const { openAt, startAt } = qaSim; const openAtClock = clockIst(openAt);
+    if (now >= openAt) return { phase: 'open', msToOpen: 0, vmin: hm(9, 15), vclock: '09:15:00', sim: true, openAt, startAt, openAtClock };
     const f = Math.max(0, (now - startAt) / (openAt - startAt)); const vsec = hm(9, 0) * 60 + f * 15 * 60; const vmin = vsec / 60;
-    return { phase: vmin < hm(9, 8) ? 'order-entry' : vmin < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: openAt - now, vmin, vclock: fmt(Math.floor(vmin)) + ':' + String(Math.floor(vsec % 60)).padStart(2, '0'), sim: true, openAt, startAt };
+    const phase = vmin < hm(9, 8) ? 'order-entry' : vmin < hm(9, 12) ? 'discovery' : 'buffer';
+    return { phase, msToOpen: openAt - now, vmin, vclock: fmt(Math.floor(vmin)) + ':' + String(Math.floor(vsec % 60)).padStart(2, '0'), sim: true, openAt, startAt, openAtClock };
   }
   const t = ist(now); const m = t.min + t.sec / 60; const st = status(now, 'NSE');
   if (st.session === 'pre-open') { const msTo = (hm(9, 15) - m) * 60e3; return { phase: m < hm(9, 8) ? 'order-entry' : m < hm(9, 12) ? 'discovery' : 'buffer', msToOpen: Math.round(msTo), vmin: m, vclock: fmt(t.min) + ':' + String(t.sec).padStart(2, '0'), sim: false }; }
@@ -108,4 +112,4 @@ function msToOpen(now = Date.now(), exchange = 'NSE', at = hm(9, 15)) {
 }
 
 function qaState() { return { open: qaOpen, closed: qaClosed, openAt: qaSim ? qaSim.openAt : null }; }
-module.exports = { setQaOpenAt, preopenClock, setQaMarketClosed, qaState, setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf };
+module.exports = { setQaOpenAt, preopenClock, setQaMarketClosed, qaState, setQaMarketOpen, amoWindow, varietyNow, msToOpen, HOLIDAYS_2026, SPECIAL_SESSIONS, ist, status, isHoliday, nextKiteExpiry, kindOf, clockIst };

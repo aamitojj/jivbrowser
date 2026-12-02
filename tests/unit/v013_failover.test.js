@@ -50,6 +50,7 @@ function rig({ scalp = {}, faults = true } = {}) {
   const desk = createDesk({ exec, guard, paper });
   const px = { SAIL: 164, SBIN: 812.35, TCS: 3120.4, HDFCBANK: 1688.2, BHARTIARTL: 1890.6, INFY: 1525.3 }; const tick = { SAIL: 0.01, SBIN: 0.05 };
   const ohlc = {};
+  px.NMDC = px.NMDC || 77; tick.NMDC = tick.NMDC || 0.05;
   for (const [k, v] of Object.entries(px)) paper.setTick('NSE:' + k, { last_price: v });
   sc = new Q.Scalper({ place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), killed: () => guard.killed,
     quote: (ex, sym) => ({ ltp: paper.ltp.get('NSE:' + sym), tickSize: tick[sym] || 0.1, lot: 1, tick: { last_price: paper.ltp.get('NSE:' + sym), ohlc: ohlc[sym] || {} } }), setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, ...scalp });
@@ -57,21 +58,22 @@ function rig({ scalp = {}, faults = true } = {}) {
   return { sc, paper, exec, guard, set, timers, ohlc };
 }
 
-test('reject → backup at once: TCS margin reject → SBIN (budget- and capital-capped qty), switch logged with its reason and time', async () => {
+test('reject → backup at once: TCS margin reject; unprofitable backups skipped; SAIL fills inside the budget', async () => {
   const r = rig();
-  const s = r.sc.add({ tradingsymbol: 'TCS', tick: 0.1, qty: 50, profit: 0.5, sl: 1, backups: [{ tradingsymbol: 'HDFCBANK', tick: 0.1 }, { tradingsymbol: 'SBIN', tick: 0.05 }] });
+  const s = r.sc.add({ tradingsymbol: 'TCS', tick: 0.1, qty: 50, profit: 0.5, sl: 1, backups: [{ tradingsymbol: 'HDFCBANK', tick: 0.1 }, { tradingsymbol: 'SBIN', tick: 0.05 }, { tradingsymbol: 'SAIL', tick: 0.01 }] });
   assert.equal(s.riskBudget, 50); assert.equal(s.notional, 156020);
   await r.sc.start(s.id); await sleep(10);
-  let v = r.sc.get(s.id); 
-  // TCS → margin reject → HDFCBANK → circuit reject → SBIN fills
-  assert.equal(v.switches.length, 2); assert.deepEqual(v.switches.map((x) => [x.from, x.to, x.kind]), [['TCS', 'HDFCBANK', 'margin'], ['HDFCBANK', 'SBIN', 'circuit']]);
-  assert.equal(v.tradingsymbol, 'SBIN'); assert.equal(v.state, 'inTrade'); assert.equal(v.attempts, 3);
-  assert.ok(v.qty <= 50 && v.qty * v.sl <= 50 + 1e-9, `qty ${v.qty} within the ₹50 budget`);
+  let v = r.sc.get(s.id);
+  // HDFCBANK / SBIN at this size cannot beat charges on a ₹0.50 target – skipped with a reason, not fired as a tiny trade
+  const log = v.log.map((l) => l.text).join('\n');
+  assert.match(log, /HDFCBANK skipped: .*charges/);
+  assert.match(log, /SBIN skipped: qty \d+ is below the break-even/);
+  assert.equal(v.switches.length, 1); assert.deepEqual(v.switches.map((x) => [x.from, x.to, x.kind]), [['TCS', 'SAIL', 'margin']]);
+  assert.equal(v.tradingsymbol, 'SAIL'); assert.equal(v.state, 'inTrade'); assert.equal(v.attempts, 2);
+  assert.ok(v.qty >= Q.breakEvenQty({ price: 164, profit: 0.5, tick: 0.01 }) && v.qty * v.sl <= 50 + 1e-9, `qty ${v.qty} meaningful and inside the ₹50 budget`);
   assert.ok(v.switches.every((x) => x.switchMs != null && x.switchMs < 50), JSON.stringify(v.switches.map((x) => x.switchMs)));
-  assert.ok(v.log.some((l) => /Backup 1\/2: TCS → HDFCBANK \(rejected – Not enough margin/.test(l.text)), v.log.map((l) => l.text).join('\n'));
-  // max attempts reached → a 4th failure does not switch again
-  assert.equal(r.sc.canSwitch(r.sc.get(s.id)), false);
-  const sw = r.sc.switchStats(); assert.equal(sw.count, 2);
+  assert.match(log, /Backup 1\/2: TCS → SAIL \(rejected – Not enough margin/);
+  const sw = r.sc.switchStats(); assert.equal(sw.count, 1);
 });
 
 test('no fill in X s → cancel → backup; price running Y ticks past the entry → cancel → backup', async () => {
@@ -83,10 +85,10 @@ test('no fill in X s → cancel → backup; price running Y ticks past the entry
   // run-away: entry LIMIT never fills while the price runs 6 ticks up
   const r2 = rig({ faults: false }); const place0 = r2.sc.d.place;
   r2.sc.d.place = (o, x) => place0(x.role === 'entry' && o.tradingsymbol === 'SAIL' ? { ...o, price: 163.95 } : o, x);
-  const a = r2.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, entryTimeoutMs: 0, backups: ['SBIN'] }); await r2.sc.start(a.id); await sleep(5);
+  const a = r2.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, entryTimeoutMs: 0, backups: ['NMDC'] }); await r2.sc.start(a.id); await sleep(5);
   r2.sc.get(a.id).cur.entry.price = 163.95; r2.set('SAIL', 164.0); r2.sc.onTick({ last_price: 164.0 }); assert.equal(r2.sc.get(a.id).state, 'entering', '5 ticks: still waiting');
   r2.set('SAIL', 164.01); r2.sc.onTick({ last_price: 164.01 }); await sleep(5); assert.equal(r2.sc.get(a.id).switches.length, 1, '6 ticks of ₹0.01 past ₹163.95');
-  v = r2.sc.get(a.id); assert.equal(v.switches[0].kind, 'ran'); assert.equal(v.tradingsymbol, 'SBIN');
+  v = r2.sc.get(a.id); assert.equal(v.switches[0].kind, 'ran'); assert.equal(v.tradingsymbol, 'NMDC');
 });
 
 test('early stop-loss → backup with the budget minus the loss; a stop after earlySlS → normal finish', async () => {
@@ -130,7 +132,7 @@ test('a non-switchable reject (session expired) or the kill switch never fires a
   assert.equal(r.sc.get(s.id).state, 'failed'); assert.equal(r.sc.get(s.id).switches.length, 0);
   const r2 = rig(); const a = r2.sc.add({ tradingsymbol: 'SBIN', tick: 0.05, qty: 10, profit: 0.5, sl: 1, backups: ['SAIL'] });
   await r2.sc.start(a.id); await sleep(5); assert.equal(r2.sc.get(a.id).state, 'inTrade');
-  const b = r2.sc.add({ tradingsymbol: 'TCS', tick: 0.1, qty: 10, profit: 0.5, sl: 1, backups: ['SBIN', 'INFY'] }); await r2.sc.start(b.id); await sleep(10);
-  assert.equal(r2.sc.get(b.id).tradingsymbol, 'INFY', 'SBIN is busy in another slot');
+  const b = r2.sc.add({ tradingsymbol: 'TCS', tick: 0.1, qty: 10, profit: 0.5, sl: 1, backups: ['SBIN', 'SAIL'] }); await r2.sc.start(b.id); await sleep(10);
+  assert.equal(r2.sc.get(b.id).tradingsymbol, 'SAIL', 'SBIN is busy in another slot');
   r2.guard.kill('t'); const c = r2.sc.add({ tradingsymbol: 'HDFCBANK', tick: 0.1, qty: 5, profit: 0.5, sl: 1, backups: ['SAIL'] }); assert.equal(r2.sc.canSwitch(r2.sc.get(c.id)), false); r2.guard.resume();
 });

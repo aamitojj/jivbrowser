@@ -12,8 +12,8 @@
  * Every switch is logged with its reason. Failover places orders by itself, so it is automation under SEBI's retail algo
  * framework (same note as auto-repeat) and every order still passes Jiv's RiskGuard and pacing.
  */
-const LIMITS = Object.freeze({ maxAttempts: 5, maxBackups: 8, runTicksMin: 2, runTicksMax: 50, earlySlMaxS: 600, gapMaxPctMax: 10 });
-const DEFAULTS = Object.freeze({ enabled: true, maxAttempts: 3, runTicks: 6, earlySlS: 60, gapMaxPct: 1.5 });
+const LIMITS = Object.freeze({ maxAttempts: 5, maxBackups: 8, runTicksMin: 2, runTicksMax: 50, earlySlMaxS: 600, gapMaxPctMax: 10, minQtyMax: 10000, slCushionMax: 20, slGraceMaxMs: 5000 });
+const DEFAULTS = Object.freeze({ enabled: true, maxAttempts: 3, runTicks: 6, earlySlS: 60, gapMaxPct: 1.5, minQty: 0, slCushionTicks: 0, slGraceMs: 0 });
 const n0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const r2 = (x) => Math.round(x * 100) / 100;
 
@@ -78,6 +78,9 @@ function normCfg(f = {}) {
     enabled: x.enabled !== false, maxAttempts: Math.max(1, Math.min(LIMITS.maxAttempts, Math.floor(n0(x.maxAttempts) || DEFAULTS.maxAttempts))),
     runTicks: Math.max(LIMITS.runTicksMin, Math.min(LIMITS.runTicksMax, Math.floor(n0(x.runTicks) || DEFAULTS.runTicks))),
     earlySlS: Math.max(0, Math.min(LIMITS.earlySlMaxS, Math.floor(n0(x.earlySlS)))), gapMaxPct: Math.max(0.1, Math.min(LIMITS.gapMaxPctMax, n0(x.gapMaxPct) || DEFAULTS.gapMaxPct)),
+    minQty: Math.max(0, Math.min(LIMITS.minQtyMax, Math.floor(n0(x.minQty)))),
+    slCushionTicks: Math.max(0, Math.min(LIMITS.slCushionMax, Math.floor(n0(x.slCushionTicks)))),
+    slGraceMs: Math.max(0, Math.min(LIMITS.slGraceMaxMs, Math.floor(n0(x.slGraceMs)))),
   };
 }
 module.exports = { LIMITS, DEFAULTS, classify, budgetQty, gapCheck, pickNext, normCfg };

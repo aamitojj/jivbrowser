@@ -2,7 +2,7 @@
 /* Jiv Trade – main shell: top bar, watchlist (virtualised, rAF-batched ticks), order window, stock detail,
    Dashboard / Chart / Depth / Orders / Positions / Holdings / Tomorrow. Talks to main only via window.trd. */
 (function () {
-  const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText } = J;
+  const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText, isTypingTarget, orderTime } = J;
 
   // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
   const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
@@ -367,7 +367,7 @@
     const all = (ord || []).slice().reverse(); const pend = all.filter((o) => OPEN_ST.includes(o.status)); const done = all.filter((o) => !OPEN_ST.includes(o.status));
     // v0.12 QA round 2 (#6): Price = the order's limit / trigger; Avg. price only once something is filled
     const orderPx = (o) => { const lim = Number(o.price) > 0 ? J.rupee(o.price) : null; const trg = Number(o.trigger_price) > 0 ? 'trg ' + J.rupee(o.trigger_price) : null; return o.order_type === 'MARKET' ? 'MKT' : o.order_type === 'SL-M' ? (trg || '–') : [lim, trg].filter(Boolean).join(' · ') || '–'; };
-    const oRow = (o, canCancel) => h('tr', {}, h('td', { class: 'mut' }, o.order_timestamp || tm(o.ts)), h('td', {}, h('span', { class: 'tag ' + (o.transaction_type === 'BUY' ? 'off' : 'hi') }, o.transaction_type)), h('td', {}, o.tradingsymbol, h('small', { class: 'mut' }, ' ' + (o.exchange || ''))), h('td', {}, o.product), h('td', { class: 'n' }, `${o.filled_quantity || 0} / ${o.quantity}`), h('td', { title: /^SL/.test(o.order_type) ? J.entryText(o, o.transaction_type) : null }, o.order_type + (o.variety === 'amo' ? ' · AMO' : ''), o.order_type === 'SL' ? h('div', { class: 'mut sm otx' }, J.entryText(o, o.transaction_type) + (o.variety === 'amo' ? ' · AMO: Zerodha sends it at 09:15' : '')) : null), h('td', { class: 'n' }, orderPx(o)), h('td', { class: 'n' }, Number(o.filled_quantity) > 0 && Number(o.average_price) > 0 ? J.rupee(o.average_price) : '–'), h('td', {}, h('span', { class: 'tag ost ' + (o.status === 'COMPLETE' ? 'pos' : o.status === 'REJECTED' || o.status === 'CANCELLED' ? 'neg' : ''), 'data-oid': o.order_id }, o.status), o.status_message ? h('div', { class: 'mut', style: 'font-size:11px' }, o.status_message) : null), h('td', { class: 'mut' }, o.tag || ''), h('td', { class: 'acts' }, canCancel ? [h('button', { title: 'Change price / trigger / qty', onclick: () => J.modifyOrder(o) }, 'Modify'), h('button', { onclick: async (e) => { const b = e.currentTarget; const st = b.closest('tr').querySelector('.tag.ost'); b.disabled = true; if (st) st.textContent = 'cancelling…'; const c0 = performance.now(); try { await T.invoke('cancelOrder', { id: o.order_id, variety: o.variety }); if (st) { st.textContent = `CANCELLED · ${Math.round(performance.now() - c0)} ms`; st.className = 'tag ost neg'; } } catch (er) { b.disabled = false; if (st) st.textContent = o.status; toast(errText(er), 'err'); } } }, 'Cancel')] : null));
+    const oRow = (o, canCancel) => h('tr', {}, h('td', { class: 'mut' }, orderTime(o)), h('td', {}, h('span', { class: 'tag ' + (o.transaction_type === 'BUY' ? 'off' : 'hi') }, o.transaction_type)), h('td', {}, o.tradingsymbol, h('small', { class: 'mut' }, ' ' + (o.exchange || ''))), h('td', {}, o.product), h('td', { class: 'n' }, `${o.filled_quantity || 0} / ${o.quantity}`), h('td', { title: /^SL/.test(o.order_type) ? J.entryText(o, o.transaction_type) : null }, o.order_type + (o.variety === 'amo' ? ' · AMO' : ''), o.order_type === 'SL' ? h('div', { class: 'mut sm otx' }, J.entryText(o, o.transaction_type) + (o.variety === 'amo' ? ' · AMO: Zerodha sends it at 09:15' : '')) : null), h('td', { class: 'n' }, orderPx(o)), h('td', { class: 'n' }, Number(o.filled_quantity) > 0 && Number(o.average_price) > 0 ? J.rupee(o.average_price) : '–'), h('td', {}, h('span', { class: 'tag ost ' + (o.status === 'COMPLETE' ? 'pos' : o.status === 'REJECTED' || o.status === 'CANCELLED' ? 'neg' : ''), 'data-oid': o.order_id }, o.status), o.status_message ? h('div', { class: 'mut', style: 'font-size:11px' }, o.status_message) : null), h('td', { class: 'mut' }, o.tag || ''), h('td', { class: 'acts' }, canCancel ? [h('button', { title: 'Change price / trigger / qty', onclick: () => J.modifyOrder(o) }, 'Modify'), h('button', { onclick: async (e) => { const b = e.currentTarget; const st = b.closest('tr').querySelector('.tag.ost'); b.disabled = true; if (st) st.textContent = 'cancelling…'; const c0 = performance.now(); try { await T.invoke('cancelOrder', { id: o.order_id, variety: o.variety }); if (st) { st.textContent = `CANCELLED · ${Math.round(performance.now() - c0)} ms`; st.className = 'tag ost neg'; } } catch (er) { b.disabled = false; if (st) st.textContent = o.status; toast(errText(er), 'err'); } } }, 'Cancel')] : null));
     const heads = ['Time', 'Type', 'Instrument', 'Product', 'Qty', 'Order', 'Price', 'Avg. price', 'Status', 'Tag', ''];
     // v0.12 QA (#6): a plan's SL / target legs sit under their entry as pending child rows until the entry fills
     const legRows = (b) => b.legs.map((l) => h('tr', { class: 'child' }, h('td', { class: 'mut' }, '└'), h('td', {}, h('span', { class: 'tag ' + (l.transaction_type === 'BUY' ? 'off' : 'hi') }, l.transaction_type)), h('td', {}, l.label, h('small', { class: 'mut' }, ' ' + b.tradingsymbol)), h('td', {}, b.product), h('td', { class: 'n' }, `0 / ${l.quantity}`), h('td', {}, l.order_type), h('td', { class: 'n' }, l.role === 'sl' ? 'trg ' + J.rupee(l.trigger_price) : J.rupee(l.price)), h('td', { class: 'n' }, '–'), h('td', {}, h('span', { class: 'tag ost wait' }, b.status)), h('td', { class: 'mut' }, 'plan'), h('td', {})));
@@ -387,7 +387,7 @@
       return !OPEN_ST.includes(u.status) && pend.some((o) => String(o.order_id) === String(u.order_id)) ? 'move' : 'none';
     };
     V.orders.onClock = () => { if (qCard.tick) qCard.tick(); };
-    viewTimer = setInterval(async () => { if (S.tab === 'orders' && !hasModal() && !document.activeElement.matches('input,select')) { const o2 = await safe(T.invoke('orders')); if (o2 && o2.length !== (ord || []).length) render(); } }, 3000);
+    viewTimer = setInterval(async () => { if (S.tab === 'orders' && !hasModal() && !isTypingTarget(document.activeElement)) { const o2 = await safe(T.invoke('orders')); if (o2 && o2.length !== (ord || []).length) render(); } }, 3000);
   };
 
   V.positions = async (root) => {
@@ -543,7 +543,7 @@
   const wlSig = (st) => JSON.stringify(((st && st.watchlists) || []).map((w) => [w.name, (w.items || []).map((i) => i.instrument_token)]));
   T.on('trd:state', (s) => { const before = wlSig(S.ST); const wasReady = S.ST && S.ST.ready; S.ST = s; renderHeader(); noteSession(s.session); if (wlSig(s) !== before) { renderWlTabs(); drawWl(); if (!S.selected) S.selected = wlItems()[0] || null; }
     if (wasReady && s.ready && wasReady.seedPending && !s.ready.seedPending && ['dash', 'positions'].includes(S.tab)) whenIdle(() => render()); });
-  T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency }); renderHeader(); noteSession(c.session); const v = V[S.tab]; if (v && v.onClock) v.onClock(); });
+  T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency, clock: c.clock || S.ST.clock }); renderHeader(); noteSession(c.session); const v = V[S.tab]; if (v && v.onClock) v.onClock(c); });
   T.on('trd:aiSwitch', (n) => { if (n && n.text) toast('🔁 ' + n.text); refreshAi(); });
   T.on('trd:ticker', (s) => { if (S.ST) { S.ST.ticker = s; renderHeader(); } });
   T.on('trd:latency', (l) => { if (l && l.total != null) $('#lat').textContent = `last tick→order ${l.total} ms`; });
@@ -551,8 +551,8 @@
   T.on('trd:notice', (n) => toast(n.text || n.message || JSON.stringify(n), n.level === 'error' ? 'err' : ''));
   T.on('trd:proposal', (p) => { pendingProposals++; renderTabs(); toast(`New trade proposal: ${p.side} ${p.qty} ${p.tradingsymbol} – review in More ▸ AI Proposals.`); });
   T.on('trd:news', (n) => toast(`${n.symbol}: ${n.item.title}`));
-  T.on('trd:tomorrow', (t) => { const first = !tomorrow; tomorrow = t; renderTabs(); if (first) toast(`Tomorrow's list is ready (${t.rows.length} symbols, ${t.counts.plans} plans).`); if (S.tab === 'tomorrow' && !document.activeElement.matches('input,select')) render(); });
-  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, () => { if (['rules', 'planner'].includes(S.tab) && !hasModal() && !document.activeElement.matches('input,select')) render(); });
+  T.on('trd:tomorrow', (t) => { const first = !tomorrow; tomorrow = t; renderTabs(); if (first) toast(`Tomorrow's list is ready (${t.rows.length} symbols, ${t.counts.plans} plans).`); if (S.tab === 'tomorrow' && !isTypingTarget(document.activeElement)) render(); });
+  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, () => { if (['rules', 'planner'].includes(S.tab) && !hasModal() && !isTypingTarget(document.activeElement)) render(); });
   // v0.11 QA (#7): background re-renders wait until the pointer is idle – a view rebuilt between mousedown and mouseup
   // swallows that click (e.g. the second Cancel right after the first).
   let ptrDown = false; let ptrAt = 0;
@@ -562,14 +562,14 @@
   J.whenIdle = whenIdle;
   { let rt = 0; T.on('trd:order', (u) => {
     if (S.tab === 'positions' && V.positions.refresh) { clearTimeout(rt); rt = setTimeout(() => V.positions.refresh(), 60); return; }
-    if (S.tab === 'dash') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'dash' && !hasModal() && !document.activeElement.matches('input,select')) render(); }), 300); return; } // qty/avg changed → redraw dashboard
+    if (S.tab === 'dash') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'dash' && !hasModal() && !isTypingTarget(document.activeElement)) render(); }), 300); return; } // qty/avg changed → redraw dashboard
     if (S.tab !== 'orders' || hasModal() || document.activeElement.matches('input,select')) return;
     const what = V.orders.onOrder ? V.orders.onOrder(u || {}) : 'new'; if (what !== 'none') { clearTimeout(rt); rt = setTimeout(() => whenIdle(() => { if (S.tab === 'orders') render(); }), what === 'move' ? 250 : 0); }
   }); }
 
   // ---------- keyboard ----------
   document.addEventListener('keydown', (e) => {
-    const typing = e.target.matches && e.target.matches('input,select,textarea');
+    const typing = isTypingTarget(e.target);
     if (e.key === 'Escape') { if (closeModal() || closeDrawer()) e.preventDefault(); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey || hasModal()) return;
     const k = e.key.toLowerCase();

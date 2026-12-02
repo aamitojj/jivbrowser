@@ -131,7 +131,7 @@ function createTrading(deps) {
   // then the 09:15:00 queue fires at that moment); JIV_QA_FAULTS=1 → PAPER entries on TCS are margin-rejected, HDFCBANK
   // circuit-rejected and BHARTIARTL fill slowly, so the backup-trade failover can be watched (the mock's --qa-faults does the same for LIVE-on-mock).
   const qaOpenAt = MOCK_KITE && !QA.marketOpen && !QA.marketClosed ? (Number(process.env.JIV_QA_OPEN_AT) || (Number(process.env.JIV_QA_OPEN_IN) > 0 ? Date.now() + Number(process.env.JIV_QA_OPEN_IN) * 1000 : 0)) : 0;
-  if (qaOpenAt > Date.now()) { market.setQaOpenAt(qaOpenAt); console.warn(`[jiv-trade] QA simulated open at ${new Date(qaOpenAt + 5.5 * 3600e3).toISOString().slice(11, 23)} IST (in ${Math.round((qaOpenAt - Date.now()) / 1000)} s)`); }
+  if (qaOpenAt > Date.now()) { market.setQaOpenAt(qaOpenAt); console.warn(`[jiv-trade] QA simulated open at ${market.clockIst(qaOpenAt)} IST (virtual 09:15:00 maps to that wall-clock instant; in ${Math.round((qaOpenAt - Date.now()) / 1000)} s)`); }
   const qaFaultsOn = !!MOCK_KITE && process.env.JIV_QA_FAULTS === '1';
   if (qaFaultsOn) { paper.faults = (o) => require('../../shared/trading/qaFaults').faultFor(o); console.warn('[jiv-trade] QA faults ON (PAPER): TCS margin reject · HDFCBANK circuit reject · BHARTIARTL slow fill'); }
   if (QA.marketOpen || QA.marketClosed || QA.seed) console.warn(`[jiv-trade] QA switches: market ${QA.marketOpen ? 'OPEN override' : QA.marketClosed ? 'CLOSED override' : 'real clock'} · paper seed ${QA.seed ? 'ON' : 'off'}`);
@@ -1338,7 +1338,7 @@ function createTrading(deps) {
   function start() {
     if (started) return; started = true;
     makeKite(); loadInstruments(false).then(() => { if (kite && !SMOKE && !tomorrowFresh()) setTimeout(() => kickTomorrow('startup'), 3000); }).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
-    statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
+    statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, clock: market.preopenClock(now()), latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
     if (!SMOKE) startPreopenLoop();
     pro.start(); goal.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);

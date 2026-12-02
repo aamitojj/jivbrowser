@@ -2,6 +2,12 @@
 /** Paper (simulated) broker driven by live ticks. Same order params as Kite. Includes Zerodha charges in P&L. */
 const charges = require('./charges');
 const key = (o) => `${o.exchange}:${o.tradingsymbol}`;
+/** Kite's order_timestamp shape: "YYYY-MM-DD HH:MM:SS" in IST. */
+function kiteTs(ms) {
+  const t = new Date((Number(ms) || Date.now()) + 5.5 * 3600e3).toISOString();
+  return t.slice(0, 10) + ' ' + t.slice(11, 19);
+}
+
 
 class PaperBroker {
   constructor({ now = () => Date.now(), slippageTicks = 0, faults = null } = {}) { this.now = now; this.slip = slippageTicks; this.faults = faults; /* v0.13 QA only: (order) → null | { reject } | { slowFillMs } */ this.seq = 0; this.ordersById = new Map(); this.trades = []; this.pos = new Map(); this.ltp = new Map(); this.book = new Map(); }
@@ -13,7 +19,7 @@ class PaperBroker {
   }
   place(o) {
     const id = 'PAPER' + String(++this.seq).padStart(6, '0'); const sym = key(o);
-    const ord = { order_id: id, ...o, status: 'OPEN', placed_at: this.now(), filled_quantity: 0, average_price: 0, paper: true };
+    const at = this.now(); const ord = { order_id: id, ...o, status: 'OPEN', placed_at: at, ts: at, order_timestamp: kiteTs(at), filled_quantity: 0, average_price: 0, paper: true };
     if (!(o.quantity > 0)) { ord.status = 'REJECTED'; ord.status_message = 'Bad quantity'; }
     const f = this.faults && ord.status === 'OPEN' ? this.faults({ ...o, ltp: this.ltp.get(sym) }) : null;
     if (f && f.reject) { ord.status = 'REJECTED'; ord.status_message = f.reject; } else if (f && f.slowFillMs) ord.slowUntil = this.now() + f.slowFillMs;
@@ -40,7 +46,7 @@ class PaperBroker {
     return this.fill(ord, px);
   }
   fill(ord, px) {
-    ord.status = 'COMPLETE'; ord.filled_quantity = ord.quantity; ord.average_price = px; ord.filled_at = this.now();
+    ord.status = 'COMPLETE'; ord.filled_quantity = ord.quantity; ord.average_price = px; ord.filled_at = this.now(); ord.exchange_update_timestamp = kiteTs(ord.filled_at);
     const seg = charges.segmentFor(ord.exchange, ord.product, ord.instrument_type);
     const ch = charges.calc({ segment: seg, exchange: ord.exchange, [ord.transaction_type === 'BUY' ? 'buy' : 'sell']: px, qty: ord.quantity }).total;
     const tr = { order_id: ord.order_id, exchange: ord.exchange, tradingsymbol: ord.tradingsymbol, transaction_type: ord.transaction_type, quantity: ord.quantity, price: px, product: ord.product, charges: ch, ts: ord.filled_at, tag: ord.tag };

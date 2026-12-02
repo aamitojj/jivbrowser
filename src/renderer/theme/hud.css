@@ -157,7 +157,7 @@ body.hud.trd input:focus, body.hud.trd select:focus { border-color: var(--hud-ac
 body.hud.trd .disclaimer { background: #1a1108; border-color: #6b4a12; color: #f3dfb6; border-radius: 0; }
 /* Quick scalp in HUD: big techy numbers, reticle corners, glowing arm button */
 body.hud.trd .qs-panel h3 { font-size: 16px; }
-body.hud.trd .qs-in { background: #050607; font-size: 22px; letter-spacing: .5px; color: #fff; border: 1px solid var(--hud-edge); clip-path: var(--clip); }
+body.hud.trd .qs-in { background: #050607; font-size: 20px; letter-spacing: .4px; color: #fff; border: 1px solid var(--hud-edge); clip-path: none; padding: 8px 10px; }
 body.hud.trd .qs-in:focus { border-color: var(--hud-acc); }
 body.hud.trd .qs-grid label > span, body.hud.trd .qs-lab { font-family: var(--hud-head); font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--hud-mut); }
 body.hud.trd .qs-sb { clip-path: none; text-transform: uppercase; letter-spacing: 1px; font-weight: 700; }
@@ -178,9 +178,17 @@ body.hud.trd .tag.ai { color: #ff8a8a; border-color: #ff1a1a; background: rgba(2
 body.hud.trd::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 9999; background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .018) 0 1px, transparent 1px 3px); }
 @media (prefers-reduced-motion: reduce) { body.hud.trd .qs-clock .tag.hi { animation: none; } }
 
-/* side-panel composer: angular, dark, red focus (v0.13) */
-body.hud #inputrow { background: var(--hud-panel2); border: 1px solid var(--hud-line); border-radius: 0;
-  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+/* side-panel composer: angular, dark, red focus (v0.13) – no clip-path, the placeholder must stay readable */
+body.hud #inputrow { background: var(--hud-panel2); border: 1px solid var(--hud-line); border-radius: 0; clip-path: none; min-height: 44px; padding: 6px 8px; overflow: visible; }
 body.hud #inputrow:focus-within { border-color: var(--hud-acc); }
-body.hud #input { background: transparent; color: var(--hud-ink); font-family: var(--hud-font); }
+body.hud #input { background: transparent; color: var(--hud-ink); font-family: var(--hud-font); font-size: 14px; line-height: 1.4; min-height: 28px; padding: 8px 10px; }
+body.hud #input::placeholder { color: var(--hud-mut); opacity: 1; }
 body.hud #send { background: var(--hud-acc); color: #fff; border-radius: 0; }
+
+/* v0.13 QA: readable Connect / login dialog; themed autocomplete; visible placeholders */
+body.hud.trd .modal, body.hud.trd .kite-card, body.hud.trd .kc-guide, body.hud.trd .kc-status, body.hud.trd .kc-foot { font-family: var(--hud-font); font-size: 15px; line-height: 1.45; letter-spacing: 0; text-transform: none; }
+body.hud.trd .modal h3 { font-size: 18px; letter-spacing: .6px; }
+body.hud.trd .kite-card input, body.hud.trd .kc-key, body.hud.trd .kc-secret, body.hud.trd .kc-redir, body.hud.trd .kc-ip { font-size: 16px; min-height: 34px; font-family: var(--hud-font); }
+body.hud.trd .qs-in::placeholder, body.hud.trd .ac .qs-in::placeholder { color: #a3abb5; opacity: 1; }
+body.hud.trd .ac-list { background: #121419; color: #eceef1; border-color: var(--hud-acc); }
+body.hud.trd .ac-it.on, body.hud.trd .ac-it:hover { background: var(--hud-acc); color: #fff; }
