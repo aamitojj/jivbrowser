@@ -17,6 +17,7 @@ const net = require('../shared/netutil');
 const uaHints = require('../shared/uaHints');
 const gacct = require('../shared/googleAccount');
 const botBlock = require('../shared/botBlock');
+const { stripTrackingParams, trimReferrer } = require('../shared/linkPrivacy');
 
 const frameUrl = (d) => { try { return (d.frame && d.frame.url) || ''; } catch { return ''; } }; // a WebFrameMain can be gone
 
@@ -100,6 +101,10 @@ function applyPolicy(ses, o) {
     try {
       const st = o.getSettings();
       if (d.resourceType === 'mainFrame') {
+        if (st.stripTrackingParams && d.method === 'GET' && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+          const clean = stripTrackingParams(d.url);
+          if (clean) return cb({ redirectURL: clean });
+        }
         if (/^http:/.test(d.url) && net.shouldUpgrade(d.url, { enabled: st.httpsFirst, allowed: (h) => o.data.httpAllowed(h) || allowedOnce.has(h), anyPort: !!o.smoke })) {
           const https = net.upgraded(d.url);
           if (d.webContentsId) pendingUpgrades.set(d.webContentsId, { http: d.url, https });
@@ -137,7 +142,16 @@ function applyPolicy(ses, o) {
     try {
       const h = uaHints.addHints({ ...d.requestHeaders }, d.url, hintOpts(d.url));
       if (blockCookie(d) && (h.Cookie || h.cookie)) { delete h.Cookie; delete h.cookie; bump(d.webContents, 'cookies'); }
-      if (o.getSettings().doNotTrack) { h.DNT = '1'; h['Sec-GPC'] = '1'; }
+      const settings = o.getSettings();
+      if (settings.trimCrossSiteReferrer && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+        const name = Object.keys(h).find((key) => key.toLowerCase() === 'referer');
+        if (name) {
+          const referrer = trimReferrer(h[name], d.url, net.isThirdParty);
+          if (referrer === '') delete h[name];
+          else if (referrer !== null) h[name] = referrer;
+        }
+      }
+      if (settings.doNotTrack) { h.DNT = '1'; h['Sec-GPC'] = '1'; }
       return cb({ requestHeaders: h });
     } catch { return cb({}); }
   });

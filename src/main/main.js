@@ -535,6 +535,7 @@ function applyLiveSettings() {
     if (process.platform !== 'darwin') { const avail = ses.availableSpellCheckerLanguages || []; const langs = b.spellLangs.filter((l) => !avail.length || avail.includes(l)); if (langs.length) ses.setSpellCheckerLanguages(langs); }
   } catch { /* spell check is best-effort */ }
   send('theme', themeName());
+  try { if (downloads) downloads.pump(); } catch { /* ignore */ }
   try { if (downloadPower) downloadPower.sync(); } catch { /* ignore */ }
   try { syncDownloadTray(); } catch { /* ignore */ }
   // Push gesture config to open tabs (preload listens on jiv:gestures)
@@ -616,7 +617,6 @@ function torStart() {
 }
 function torStatus() { return { ...(torMgr ? torMgr.status() : torLast), tor: TOR, firstRunSeen: torLib.sanitizeTorSettings(store.getSettings().tor).firstRunSeen }; }
 function torHardenSession(ses) {
-  ses.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {});
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(torLib.permissionAllowed(perm)));
   ses.setPermissionCheckHandler((_wc, perm) => torLib.permissionAllowed(perm));
   try { ses.setDevicePermissionHandler(() => false); } catch { /* older Electron */ }
@@ -784,6 +784,15 @@ function browserHandlers() {
     'downloads:remove': (id) => downloads.remove(id), 'downloads:clear': () => downloads.clear(),
     'downloads:pauseAll': () => downloads.pauseAll(), 'downloads:resumeAll': () => downloads.resumeAll(),
     'downloads:copyLink': (id) => downloads.copyLink(id),
+    'downloads:addBatch': (pattern, ctx) => {
+      if (!ctx || ctx.page !== 'downloads') throw new Error('Open Downloads to start a batch.');
+      if (TOR) throw new Error('Batch downloads are disabled in Tor windows.');
+      return downloads.addBatch(pattern, ctx.wc);
+    },
+    'downloads:checksum': ({ id, expected } = {}, ctx) => {
+      if (!ctx || ctx.page !== 'downloads') throw new Error('Open Downloads to verify a file.');
+      return downloads.checksum(id, expected);
+    },
     'downloads:retry': (id) => { const t = activeTab(); return downloads.retry(id, t && t.view.webContents); },
     'downloads:pickDir': async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return null; saveBset({ downloads: { ...b().downloads, dir: r.filePaths[0] } }); return r.filePaths[0]; },
     'downloads:powerStatus': () => (downloadPower ? downloadPower.status() : null),
@@ -1900,7 +1909,7 @@ function setupSession() {
   const ses = session.fromPartition(PARTITION);
   internal.registerProtocol(ses);
   policy = netPolicy.applyPolicy(ses, { getSettings: bset, data, incognito: INCOGNITO, smoke: SMOKE, onPermissionPrompt: permissionPrompt });
-  if (TOR) { torHardenSession(ses); session.defaultSession.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {}); }
+  if (TOR) torHardenSession(ses);
   downloads = createDownloads({
     data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard,
     getDir: () => (SMOKE ? path.join(app.getPath('userData'), 'Downloads') : (bset().downloads.dir || app.getPath('downloads'))),
@@ -1959,6 +1968,15 @@ app.whenReady().then(async () => {
   updater = new Updater({ getSettings: () => store.getSettings(), send, win: () => win });
   kb = KnowledgeBase.load(KB_FILE);
   Menu.setApplicationMenu(menus.appShortcuts(A)); // Chrome keyboard shortcuts (menu bar hidden)
+  if (TOR) {
+    try {
+      await torLib.configureTorProxy([session.fromPartition(PARTITION), session.defaultSession], TOR_PORTS.socks);
+    } catch {
+      dialog.showErrorBox('Jiv Browser Tor window', 'The Tor proxy could not be configured. This Tor window will close.');
+      app.quit();
+      return;
+    }
+  }
   setupSession();
   files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
   lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });

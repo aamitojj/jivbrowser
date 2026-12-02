@@ -13,6 +13,7 @@ const THEMES = ['hud', 'light', 'dark', 'system'];
 const THEME_V = 2;
 const COOKIE_MODES = ['allow', 'block3p', 'block3pIncognito', 'blockAll'];
 const STARTUP = ['newtab', 'continue', 'pages'];
+const { normalizeSchedule } = require('./downloadSchedule');
 
 function defaults() {
   return {
@@ -20,6 +21,7 @@ function defaults() {
     startup: { mode: 'newtab', pages: [] },
     showHome: true, homeUrl: '',             // '' = new-tab page
     showBookmarksBar: true,
+    newTabShortcuts: { mode: 'custom', items: [], dismissed: [] },
     theme: 'hud',
     themeV: THEME_V,
     httpsFirst: true,
@@ -31,12 +33,14 @@ function defaults() {
     passwords: { offer: true, autofill: true },
     addressAutofill: false,
     spellcheck: true, spellLangs: ['en-US'],
-    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false },
+    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false, categoryFolders: false, schedule: normalizeSchedule() },
     mouseGestures: { enabled: false, thresholdPx: 40 },
     touchpadSwipe: { enabled: true },
     itr: { autoCheckRules: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
+    stripTrackingParams: false,
+    trimCrossSiteReferrer: false,
   };
 }
 
@@ -45,6 +49,32 @@ function cleanUrl(u) {
   const s = String(u || '').trim().slice(0, 2000);
   if (!s) return '';
   try { const x = new URL(s); return ['http:', 'https:', 'jiv:', 'file:'].includes(x.protocol) ? x.href : ''; } catch { return ''; }
+}
+
+function shortcutUrl(input) {
+  const value = typeof input === 'string' ? input.trim() : '';
+  if (!value || value.length > 2000) return null;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+function normalizeShortcuts(options) {
+  const mode = ['custom', 'visited', 'hidden'].includes(options?.mode) ? options.mode : 'custom';
+  const items = new Map();
+  for (const entry of Array.isArray(options?.items) ? options.items.slice(0, 50) : []) {
+    const url = shortcutUrl(entry?.url);
+    if (!url || items.has(url.href)) continue;
+    const title = typeof entry.title === 'string' ? entry.title.trim().slice(0, 50) : '';
+    items.set(url.href, { url: url.href, title: title || url.hostname });
+    if (items.size === 12) break;
+  }
+  const dismissed = Array.isArray(options?.dismissed) ? options.dismissed.slice(-500) : [];
+  return { mode, items: [...items.values()], dismissed: [...new Set(dismissed.flatMap((value) => {
+    const url = shortcutUrl(value);
+    return url ? [url.origin] : [];
+  }))] };
 }
 
 /** Merge a partial update into current settings (both may be partial/old). */
@@ -58,6 +88,7 @@ function merge(cur, partial = {}) {
     showHome: bool(p.showHome, bool(c.showHome, base.showHome)),
     homeUrl: 'homeUrl' in p ? cleanUrl(p.homeUrl) : cleanUrl(c.homeUrl),
     showBookmarksBar: bool(p.showBookmarksBar, bool(c.showBookmarksBar, true)),
+    newTabShortcuts: normalizeShortcuts({ ...c.newTabShortcuts, ...p.newTabShortcuts }),
     theme: THEMES.includes(p.theme) ? p.theme : (Number(cur && cur.themeV) >= THEME_V && THEMES.includes(c.theme) ? c.theme : 'hud'),
     themeV: THEME_V,
     httpsFirst: bool(p.httpsFirst, bool(c.httpsFirst, true)),
@@ -77,6 +108,8 @@ function merge(cur, partial = {}) {
         const raw = (p.downloads && 'maxConcurrent' in p.downloads) ? p.downloads.maxConcurrent : (c.downloads && c.downloads.maxConcurrent);
         const n = Number(raw); return Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 3;
       })(),
+      categoryFolders: bool(p.downloads?.categoryFolders, bool(c.downloads?.categoryFolders, false)),
+      schedule: normalizeSchedule(c.downloads?.schedule, p.downloads?.schedule),
       parallelAccelerated: bool(
         p.downloads && 'parallelAccelerated' in p.downloads ? p.downloads.parallelAccelerated : undefined,
         bool(c.downloads && c.downloads.parallelAccelerated, false)
@@ -117,6 +150,8 @@ function merge(cur, partial = {}) {
       };
     })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
+    stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
+    trimCrossSiteReferrer: bool(p.trimCrossSiteReferrer, bool(c.trimCrossSiteReferrer, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
   const st = p.startup || {};
