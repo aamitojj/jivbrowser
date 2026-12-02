@@ -9,23 +9,25 @@
   const fmt = (x) => J.rupee(x);
   const signed = (x) => (x >= 0 ? '+' : '−') + fmt(Math.abs(x)).replace('−', '');
   const STEPS = [['queued', 'Queued'], ['entered', 'Entered'], ['exits', 'Target + SL placed'], ['booked', 'Booked']];
+  // v0.13.0 QA round 2: the chips follow the slot's REAL state. A card that is finished (booked, stopped out, repeat done, stopped,
+  // failed) shows its last round's outcome on the last chip – it no longer falls back to "Queued … Booked" or a stale "Sending…".
   const stepOf = (s) => {
-    if (['booked', 'done'].includes(s.state) || (s.state === 'between' && s.rounds.length)) return 3;
     if (s.state === 'inTrade') return s.cur && s.cur.latency ? 2 : 1;
-    if (s.state === 'entering' || s.state === 'waitingBias') return 0;
-    return s.state === 'queued' ? 0 : -1;
+    if (s.state === 'stopping') return s.cur && s.cur.fill ? (s.cur.latency ? 2 : 1) : 0;
+    if (['queued', 'waitingBias', 'waitingTick', 'entering'].includes(s.state)) return 0;
+    return (s.rounds || []).length ? 3 : -1; // between / done / stopped / failed / idle with a booked round
   };
   function statusLine(s) {
     const k = stepOf(s); const r = s.rounds[s.rounds.length - 1]; const c = s.cur || {};
-    const txt = (i) => i === 0 ? (s.state === 'queued' ? `Queued ${new Date(s.queueAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}` : s.state === 'waitingBias' ? 'Reading direction…' : 'Sending…')
-      : i === 1 ? (c.fill ? `Entered @ ${fmt(c.fill)}` : 'Entered') : i === 2 ? (c.target ? `Target ${fmt(c.target.price)} · SL ${c.stop ? fmt(c.stop.trigger) : '–'}${c.latency ? ` · ${c.latency.fillToSentMs} ms` : ''}` : 'Target + SL placed')
-        : r ? (r.how === 'target' ? `Booked ${signed(r.net)} net` : `Stopped ${signed(r.net)} net`) : 'Booked';
+    const txt = (i) => i === 0 ? (k > 0 ? 'Sent' : s.state === 'queued' ? `Queued ${new Date(s.queueAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}` : s.state === 'waitingBias' ? 'Reading direction…' : s.state === 'waitingTick' ? 'Waiting for a price…' : 'Sending…')
+      : i === 1 ? (c.fill || (r && r.fill) ? `Entered @ ${fmt(c.fill || r.fill)}` : 'Entered') : i === 2 ? (c.target ? `Target ${fmt(c.target.price)} · SL ${c.stop ? fmt(c.stop.trigger) : '–'}${c.latency ? ` · ${c.latency.fillToSentMs} ms` : ''}` : 'Target + SL placed')
+        : r ? (r.how === 'target' ? `Booked ${signed(r.net)} net` : r.how === 'flatten' ? `Exited ${signed(r.net)} net` : `Stopped out ${signed(r.net)} net`) : 'Booked';
     const steps = STEPS.map(([, lab], i) => h('span', { class: 'qs-step' + (i < k || (i === k && i === 3) ? ' done' : i === k ? ' now' : '') + (i === 3 && r && r.net < 0 ? ' neg' : '') }, i <= k ? txt(i) : lab));
     const bad = ['failed', 'stopped'].includes(s.state);
     return h('div', { class: 'qs-run' + (bad ? ' bad' : ''), 'data-scalp': s.id },
       h('div', { class: 'qs-run-h' }, h('b', {}, s.tradingsymbol), h('span', { class: 'tag ' + (s.mode === 'live' ? 'hi' : 'off') }, s.mode.toUpperCase()), h('span', { class: 'mut' }, ` ${s.side === 'AUTO' ? 'Auto' : s.side} ${s.qty} · +${fmt(s.profit)} / −${fmt(s.sl)}${s.repeat ? ` · repeat ${s.rounds.length ? Math.max(0, s.rounds.length - 1) : 0}/${s.repeat}` : ''}`),
         h('span', { class: 'qs-net ' + (s.net >= 0 ? 'pos' : 'neg') }, s.rounds.length ? `${signed(s.net)} net` : ''),
-        ['queued', 'waitingBias', 'entering', 'inTrade', 'between'].includes(s.state) ? h('button', { class: 'sm', title: 'No new entries; cancels an unfilled entry. An open trade keeps its target and SL (press X to exit it now).', onclick: () => act('scalpStop', { id: s.id }) }, 'Stop')
+        ['queued', 'waitingBias', 'waitingTick', 'entering', 'inTrade', 'between'].includes(s.state) ? h('button', { class: 'sm', title: 'No new entries; cancels an unfilled entry. An open trade keeps its target and SL (press X to exit it now).', onclick: () => act('scalpStop', { id: s.id }) }, 'Stop')
           : h('button', { class: 'sm ghost', onclick: () => act('scalpRemove', { id: s.id }) }, 'Clear')),
       h('div', { class: 'qs-steps' }, steps), h('div', { class: 'mut qs-msg' }, s.status),
       s.aiReason ? h('div', { class: 'qs-ai-why' }, h('span', { class: 'tag ai' }, 'AI'), ' ', s.aiReason) : null,

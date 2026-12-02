@@ -142,8 +142,13 @@ function createTrading(deps) {
   const posSubs = new Set(); // instrument tokens of live positions (subscribed for live P&L)
   S.fast = { exitHow: 'market', exitLimitPct: 0.5, ...(S.fast || {}) };
   let oneClick = false; // one-click trading: opt-in per session, never saved – Jiv always starts with confirmations on
+  const openQueueLib = require('../../shared/trading/openQueue');
   const desk = createDesk({ exec, guard, paper, kite: () => kite, live: () => S.mode === 'live', now, audit, push, marketProtection: () => S.marketProtection, meta: (ex, sym) => instCache.get(ex, sym), ltpOf: (ex, sym) => { const i = findSym(ex, sym); const t = i && lastTick.get(i.instrument_token); return t ? t.last_price : undefined; }, clockOffset: () => (timeSync && Number.isFinite(timeSync.offset) ? timeSync.offset : 0) , prepare: (it) => scalper.prepare(it.scalp, it.tag) });
-  desk.queue.onChange = (l) => { S.openQueue = desk.queue.toJSON(); save(); push('trd:queue', l); };
+  // v0.13.0 QA round 2: queue rows show the final outcome of what they fired (booked / stopped out / filled / rejected), not just 'sent'
+  const qStatus = new Map(); // order_id → { status, filled, quantity, message } (last broker update, bounded)
+  const queueView = (l) => openQueueLib.decorate(l, { scalpOf: (id) => { try { return scalper.get(id); } catch { return null; } }, orderStatusOf: (id) => qStatus.get(String(id)) || null });
+  const pushQueue = () => push('trd:queue', queueView(desk.queue.list()));
+  desk.queue.onChange = (l) => { S.openQueue = desk.queue.toJSON(); save(); push('trd:queue', queueView(l)); };
   desk.queue.restore(S.openQueue || []);
   // ---------- v0.12 Quick scalp (opening scalp): fixed ₹/share target + SL-M, OCO by Jiv, placed on the fill event ----------
   const scalper = new scalpMod.Scalper({
@@ -151,7 +156,7 @@ function createTrading(deps) {
     place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role, protective: role !== 'entry' } }),
     cancel: (id) => exec.cancel(String(id)),
     quote: (ex, sym) => scalpQuote(ex, sym),
-    onChange: (l) => push('trd:scalp', l),
+    onChange: (l) => { push('trd:scalp', l); if (desk.queue.items.some((x) => x.scalp && x.state === 'sent')) pushQueue(); },
     canTrade: () => market.status(now(), 'NSE').session === 'open',
     fallback: () => exec.poll(), // REST order-book check when a LIVE entry's WebSocket postback is late
     // H3: an entry whose REST reply never came (timeout) is looked up in the order book by its unique tag
@@ -318,6 +323,7 @@ function createTrading(deps) {
     push('trd:rule', engine.get(r.id));
   }
   async function onOrderUpdate(u, t) {
+    if (u && u.order_id && !u.gtt) { qStatus.set(String(u.order_id), { status: u.status, filled: Number(u.filled_quantity) || 0, quantity: Number(u.quantity) || 0, message: u.status_message || null }); if (qStatus.size > 600) qStatus.delete(qStatus.keys().next().value); if (desk.queue.items.some((x) => x.state === 'sent' && !x.scalp && x.result && String(x.result.order_id) === String(u.order_id))) pushQueue(); }
     // Quick scalp first: the target / SL-M go out on the fill event before anything else runs
     if (u && !u.gtt) { try { scalper.onOrderUpdate(u, u.tag || (t && t.order && t.order.tag) || null); } catch (e) { audit({ kind: 'scalp', error: e.message }); } }
     push('trd:order', u.status === 'REJECTED' && u.status_message ? { ...u, plain: prep.plainError(u.status_message) } : u);
@@ -1266,7 +1272,7 @@ function createTrading(deps) {
       audit({ kind: 'queue', action: 'add', live: S.mode === 'live', id: it.id, at: it.at, order: o }); if (S.mode === 'live') startWarm(); return desk.queue.list();
     },
     queueRemove: ({ id }) => { const ok = desk.queue.remove(String(id)); audit({ kind: 'queue', action: 'remove', id, ok }); return desk.queue.list(); },
-    queueList: () => ({ plans: queuedPlans(), list: desk.queue.list(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null, nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)) }),
+    queueList: () => ({ plans: queuedPlans(), list: queueView(desk.queue.list()), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null, nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)) }),
     /** v0.11 fast-trading prefs. Turning one-click ON needs a real click + a confirmation dialog; it is never saved. */
     fastPrefs: async ({ oneClick: oc, exitHow, exitLimitPct, exitMaxOps, isTrusted } = {}) => {
       if (oc === true && !oneClick) {

@@ -39,7 +39,7 @@ class OpenQueue {
   remove(id) { const it = this.items.find((x) => x.id === id); if (!it || !['queued', 'retrying'].includes(it.state)) return false; it.state = 'removed'; this.arm(); this.onChange(this.list()); return true; }
   clear() { for (const it of this.items) if (['queued', 'retrying'].includes(it.state)) it.state = 'removed'; this.arm(); this.onChange(this.list()); }
   pending() { return this.items.filter((x) => ['queued', 'retrying'].includes(x.state)); }
-  list() { return this.items.filter((x) => x.state !== 'removed').slice(-50).map((x) => ({ id: x.id, tag: x.tag, mode: x.mode, at: x.at, state: x.state, attempts: x.attempts, order: x.order, label: x.label, result: x.result || null, firedAt: x.firedAt || null, ackMs: x.ackMs != null ? x.ackMs : null, log: x.log.slice(-6) })); }
+  list() { return this.items.filter((x) => x.state !== 'removed').slice(-50).map((x) => ({ id: x.id, tag: x.tag, mode: x.mode, at: x.at, state: x.state, attempts: x.attempts, order: x.order, label: x.label, ...(x.scalp ? { scalp: x.scalp } : {}), result: x.result || null, firedAt: x.firedAt || null, ackMs: x.ackMs != null ? x.ackMs : null, log: x.log.slice(-6) })); }
   /** earliest due time among pending items */
   nextAt() { let a = Infinity; for (const it of this.pending()) a = Math.min(a, it.retryAt || it.at); return a; }
   arm() {
@@ -79,4 +79,50 @@ class OpenQueue {
   toJSON() { return this.pending().map((x) => ({ id: x.id, tag: x.tag, mode: x.mode, order: x.order, variety: x.variety, at: x.at, label: x.label, ...(x.scalp ? { scalp: x.scalp } : {}) })); }
   restore(list) { for (const x of list || []) if (x && x.order && !x.scalp && x.at > this.trueNow()) this.items.push({ ...x, state: 'queued', attempts: 0, log: [] }); this.arm(); }
 }
-module.exports = { OpenQueue, nextOpen, RETRYABLE };
+/**
+ * v0.13.0 QA round 2: 'sent' only says the order left Jiv at the open. Once it has a later fate the queue row must show it
+ * (a fired SAIL order kept saying 'sent' after it was booked / stopped out). Adds `outcome: { text, kind }` to fired rows:
+ *  - Quick-scalp rows follow the scalp slot (entering → in trade → booked / stopped out / cancelled / failed / cleared)
+ *  - other rows follow the order's last known broker status (filled / rejected / cancelled / open).
+ * scalpOf(id) → scalp view or null; orderStatusOf(order_id) → { status, filled, quantity, message } or null.
+ */
+const rs = (x) => (Math.abs(x) >= 1000 ? Math.round(x).toLocaleString('en-IN') : x.toFixed(2));
+const sgn = (x) => (x >= 0 ? '+' : '−') + '₹' + rs(Math.abs(x));
+function scalpOutcome(s, sym) {
+  const r = (s.rounds || [])[(s.rounds || []).length - 1]; const on = s.tradingsymbol && sym && s.tradingsymbol !== sym ? ` (now ${s.tradingsymbol})` : '';
+  switch (s.state) {
+    case 'queued': return null;
+    case 'waitingBias': case 'waitingTick': case 'entering': return { text: `Entry sent – waiting for the fill${on}`, kind: 'wait' };
+    case 'stopping': return { text: `Stopping – cancelling the entry${on}`, kind: 'wait' };
+    case 'inTrade': return { text: s.cur && s.cur.latency ? `In trade – target + stop-loss placed${on}` : `Filled – placing target + stop-loss${on}`, kind: 'live' };
+    default: break;
+  }
+  if (r) {
+    const txt = r.how === 'target' ? `Booked ${sgn(r.net)} net` : r.how === 'flatten' ? `Exited ${sgn(r.net)} net` : `Stopped out ${sgn(r.net)} net`;
+    const more = s.rounds.length > 1 ? ` · ${s.rounds.length} rounds, ${sgn(s.net)} total` : '';
+    const live = s.state === 'between' ? ' · next round pending' : '';
+    return { text: txt + more + on + live, kind: r.net >= 0 ? 'pos' : 'neg' };
+  }
+  if (s.state === 'failed') return { text: `Failed – ${String(s.status || 'no trade').slice(0, 120)}`, kind: 'neg' };
+  if (s.state === 'stopped') return { text: 'Stopped – nothing filled', kind: '' };
+  if (s.state === 'done') return { text: String(s.status || 'Done').slice(0, 120), kind: '' };
+  return null;
+}
+function orderOutcome(st) {
+  if (!st) return null; const S2 = String(st.status || '').toUpperCase();
+  if (S2 === 'COMPLETE') return { text: 'Filled', kind: 'pos' };
+  if (S2 === 'REJECTED') return { text: `Rejected${st.message ? ': ' + String(st.message).slice(0, 100) : ''}`, kind: 'neg' };
+  if (S2 === 'CANCELLED') return { text: 'Cancelled at the exchange', kind: '' };
+  if (S2 === 'OPEN' || S2 === 'TRIGGER PENDING' || S2 === 'PUT ORDER REQ RECEIVED' || S2 === 'VALIDATION PENDING') return { text: S2 === 'OPEN' && st.filled > 0 ? `Partly filled (${st.filled}/${st.quantity})` : 'Open at the exchange', kind: 'wait' };
+  return null;
+}
+function decorate(list, { scalpOf = () => null, orderStatusOf = () => null } = {}) {
+  return (list || []).map((it) => {
+    if (it.state !== 'sent') return it;
+    let outcome = null;
+    if (it.scalp) { const s = scalpOf(it.scalp); outcome = s ? scalpOutcome(s, it.order && it.order.tradingsymbol) : { text: 'Cleared from Quick scalp', kind: '' }; }
+    else if (it.result && it.result.order_id) outcome = orderOutcome(orderStatusOf(String(it.result.order_id)));
+    return outcome ? { ...it, outcome } : it;
+  });
+}
+module.exports = { OpenQueue, nextOpen, RETRYABLE, decorate, scalpOutcome, orderOutcome };
