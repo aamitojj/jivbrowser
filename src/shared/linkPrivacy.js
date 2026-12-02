@@ -24,4 +24,13 @@ function stripTrackingParams(input) {
   return url[1] + (kept.length ? '?' + kept.join('&') : '') + (url[3] || '');
 }
 
-module.exports = { stripTrackingParams };
+function trimReferrer(value, target, isThirdParty) {
+  if (typeof value !== 'string' || !/^https?:/i.test(value) || !/^https?:/i.test(target)) return null;
+  try {
+    const source = new URL(value);
+    if (!isThirdParty(target, source.href)) return null;
+    return source.protocol === 'https:' && target.toLowerCase().startsWith('http:') ? '' : source.origin + '/';
+  } catch { return null; }
+}
+
+module.exports = { stripTrackingParams, trimReferrer };

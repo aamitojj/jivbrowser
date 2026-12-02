@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 function batchUrls(input) {
@@ -46,4 +47,16 @@ async function fileSha256(filePath, expected) {
   }
 }
 
-module.exports = { batchUrls, fileSha256 };
+const CATEGORIES = new Map(Object.entries({
+  Documents: ['.csv', '.doc', '.docx', '.epub', '.odt', '.pdf', '.ppt', '.pptx', '.rtf', '.txt', '.xls', '.xlsx'],
+  Images: ['.avif', '.bmp', '.gif', '.heic', '.jpeg', '.jpg', '.png', '.tiff', '.webp'],
+  Video: ['.avi', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.ogv', '.webm'],
+  Audio: ['.aac', '.flac', '.m4a', '.mp3', '.ogg', '.opus', '.wav'],
+  Archives: ['.7z', '.bz2', '.gz', '.rar', '.tar', '.xz', '.zip'],
+}).flatMap(([folder, extensions]) => extensions.map((ext) => [ext, folder])));
+
+function downloadCategory(filename) {
+  return CATEGORIES.get(path.extname(filename).toLowerCase()) || null;
+}
+
+module.exports = { batchUrls, fileSha256, downloadCategory };

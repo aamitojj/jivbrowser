@@ -11,6 +11,7 @@ const PERM_KINDS = ['camera', 'microphone', 'geolocation', 'notifications', 'pop
 const THEMES = ['light', 'dark', 'system'];
 const COOKIE_MODES = ['allow', 'block3p', 'block3pIncognito', 'blockAll'];
 const STARTUP = ['newtab', 'continue', 'pages'];
+const { normalizeSchedule } = require('./downloadSchedule');
 
 function defaults() {
   return {
@@ -29,13 +30,14 @@ function defaults() {
     passwords: { offer: true, autofill: true },
     addressAutofill: false,
     spellcheck: true, spellLangs: ['en-US'],
-    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false },
+    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false, categoryFolders: false, schedule: normalizeSchedule() },
     mouseGestures: { enabled: false, thresholdPx: 40 },
     touchpadSwipe: { enabled: true },
     itr: { autoCheckRules: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
     stripTrackingParams: false,
+    trimCrossSiteReferrer: false,
   };
 }
 
@@ -102,6 +104,8 @@ function merge(cur, partial = {}) {
         const raw = (p.downloads && 'maxConcurrent' in p.downloads) ? p.downloads.maxConcurrent : (c.downloads && c.downloads.maxConcurrent);
         const n = Number(raw); return Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 3;
       })(),
+      categoryFolders: bool(p.downloads?.categoryFolders, bool(c.downloads?.categoryFolders, false)),
+      schedule: normalizeSchedule(c.downloads?.schedule, p.downloads?.schedule),
       parallelAccelerated: bool(
         p.downloads && 'parallelAccelerated' in p.downloads ? p.downloads.parallelAccelerated : undefined,
         bool(c.downloads && c.downloads.parallelAccelerated, false)
@@ -143,6 +147,7 @@ function merge(cur, partial = {}) {
     })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
     stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
+    trimCrossSiteReferrer: bool(p.trimCrossSiteReferrer, bool(c.trimCrossSiteReferrer, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
   const st = p.startup || {};

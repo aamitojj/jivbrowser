@@ -37,6 +37,7 @@ async function showChecksum(d) {
 }
 
 function status(d) {
+  if (d.state === 'queued' && d.scheduledStart) return 'Waiting for the download window at ' + d.scheduledStart;
   if (d.state === 'queued') return 'Waiting in queue' + (d.total ? ` · ${fmtBytes(d.total)}` : '');
   if (d.state === 'progressing' || d.state === 'paused') {
     const pct = d.total ? Math.round(d.received / d.total * 100) : null;
