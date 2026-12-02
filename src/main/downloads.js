@@ -16,16 +16,20 @@ const path = require('path');
 const { shell, clipboard: electronClipboard } = require('electron');
 const net = require('../shared/netutil');
 const stats = require('../shared/downloadStats');
+const { batchUrls, fileSha256 } = require('../shared/downloadTools');
 
 function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard }) {
   const live = new Map(); // id -> { item, samples, queued, userPaused }
   let seq = Date.now();
+  const reserved = new Set();
+  const pathKey = (p) => process.platform === 'win32' ? p.toLowerCase() : p;
+  let verifying = false;
   const clip = clipboard || electronClipboard;
 
   const uniquePath = (dir, name) => {
     const ext = path.extname(name); const base = name.slice(0, name.length - ext.length);
     let p = path.join(dir, name); let i = 1;
-    while (fs.existsSync(p) || fs.existsSync(p + '.unconfirmed')) p = path.join(dir, `${base} (${i++})${ext}`);
+    while (reserved.has(pathKey(p)) || fs.existsSync(p) || fs.existsSync(p + '.unconfirmed')) p = path.join(dir, `${base} (${i++})${ext}`);
     return p;
   };
   const rec = (id) => data.listDownloads().find((d) => d.id === id);
@@ -80,6 +84,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
         finalPath = picked; dir = path.dirname(picked);
       }
       item.setSavePath(danger ? finalPath + '.unconfirmed' : finalPath);
+      reserved.add(pathKey(finalPath));
 
       const overLimit = activeRunningCount() >= maxConcurrent();
       const L = { item, samples: [], queued: overLimit, userPaused: false };
@@ -116,6 +121,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
         if (now - last > 250 || cur.state !== 'progressing') { last = now; save(cur); }
       });
       item.once('done', (_ev, state) => {
+        reserved.delete(pathKey(finalPath));
         live.delete(id);
         const cur = rec(id) || r;
         cur.received = item.getReceivedBytes(); cur.end = Date.now();
@@ -181,7 +187,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       const r = rec(id); if (!r || r.state !== 'dangerous') return false;
       // never overwrite a file that appeared at the final name while this one waited for Keep/Discard
       let dest = r.path;
-      if (fs.existsSync(dest)) { dest = uniquePath(path.dirname(r.path), path.basename(r.path)); }
+      if (reserved.has(pathKey(dest)) || fs.existsSync(dest)) { dest = uniquePath(path.dirname(r.path), path.basename(r.path)); }
       try { fs.renameSync(r.path + '.unconfirmed', dest); } catch (e) { return { error: e.message }; }
       r.path = dest; r.filename = path.basename(dest);
       r.state = 'completed'; r.kept = true; save(r); return true;
@@ -243,6 +249,23 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       if (!r || !r.url || !wc || (wc.isDestroyed && wc.isDestroyed())) return false;
       if (!/^https?:/i.test(r.url)) return false; // blob: URLs die with their page; file: retries are not needed
       try { wc.downloadURL(r.url); return true; } catch { return false; }
+    },
+    addBatch(pattern, wc) {
+      if (!wc || wc.isDestroyed()) throw new Error('Open Downloads to start a batch.');
+      const urls = batchUrls(pattern);
+      let started = 0;
+      for (const url of urls) {
+        try { wc.downloadURL(url); started++; } catch { break; }
+      }
+      return { started, total: urls.length };
+    },
+    async checksum(id, expected) {
+      const r = rec(id);
+      if (!r || r.state !== 'completed') throw new Error('Choose a completed download to verify.');
+      if (verifying) throw new Error('Wait for the current checksum to finish.');
+      verifying = true;
+      try { return await fileSha256(r.path, expected); }
+      finally { verifying = false; }
     },
     active: () => activeRunningCount(),
     liveCount: () => live.size,
