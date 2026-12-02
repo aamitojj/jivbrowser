@@ -128,11 +128,18 @@ function frame(packets) { const parts = [Buffer.alloc(2)]; parts[0].writeInt16BE
  * Start the mock. opts: { port, wsPort, rtt:[lo,hi], keepAliveMs, dir, fillMs:[lo,hi], openAt (epoch ms; regular orders before it are rejected "markets closed"), seed: true, ticks: true, rateLimit: 10,
  *   openStream (true | 'all' | { symbols, everyMs, amp }: ±paisa opening ticks), preopen (v0.13: before openAt quotes carry the
  *   pre-open IEP in ohlc.open, last_price = yesterday's close and a buy/sell imbalance; at openAt the price opens at the IEP),
- *   faults (v0.13: true = shared/trading/qaFaults.js FAULTS, or a table: margin / circuit rejects, slow fills on entries) }
+ *   faults (v0.13: true = shared/trading/qaFaults.js FAULTS, or a table: margin / circuit rejects, slow fills on entries),
+ *   scenarios (v0.13.1 order-safety QA; each value is true = every symbol, or an array of symbols):
+ *     wsBeforeRest   – the WebSocket postbacks (OPEN, then the fill) are sent before the REST reply (reply held wsLeadMs, default 120)
+ *     rest400Margin  – entries are refused at the REST level: HTTP 400 InputException "Insufficient funds…" (no order created)
+ *     hangAfterLand  – the order is created and works normally, but the REST reply is held hangMs (default 15000) – past the client timeout
+ *                      (hangCount: only the first N such orders)
+ *     slReject       – SL / SL-M orders are accepted (200) and then REJECTED by RMS over the WebSocket }
  */
 async function startMockKite(opts = {}) {
   const o = { port: 0, wsPort: 0, rtt: [20, 60], keepAliveMs: 15000, dir: path.join(os.tmpdir(), 'jiv-mock-kite'), fillMs: [10, 40], openAt: 0, seed: true, ticks: true, rateLimit: 10, openStream: false, preopen: false, faults: false, ...opts };
   const faults = o.faults === true ? qa.FAULTS : o.faults || null;
+  const sc = { wsLeadMs: 120, hangMs: 15000, ...(o.scenarios || {}) }; const hit = (v, sym) => v === true || (Array.isArray(v) && v.includes(sym));
   const preOpenNow = () => !!(o.preopen && o.openAt && Date.now() < o.openAt);
   const iep = (i) => qa.iepOf(i.last_price, i.tradingsymbol, i.tick_size);
   const certs = ensureCerts(o.dir);
@@ -164,14 +171,19 @@ async function startMockKite(opts = {}) {
     if ((b.order_type === 'MARKET' || b.order_type === 'SL-M') && !(Number(b.market_protection) === -1 || Number(b.market_protection) > 0)) return [400, 'InputException', 'Market orders without market protection are not allowed via API.'];
     for (const f of ['price', 'trigger_price']) if (b[f] != null && Math.abs(Math.round(Number(b[f]) / i.tick_size) * i.tick_size - Number(b[f])) > 1e-6) return [400, 'InputException', `Tick size for this script is ${i.tick_size}. Kindly enter ${f} in the multiple of tick size for this script.`];
     if (variety === 'regular' && o.openAt && Date.now() < o.openAt) return [400, 'InputException', 'Markets are closed right now. Use GTT for placing long standing orders instead.'];
+    const isStop = b.order_type === 'SL' || b.order_type === 'SL-M';
+    if (!isStop && hit(sc.rest400Margin, i.tradingsymbol)) { const need = q * (Number(b.price) || st.ltp.get(i.instrument_token)) / 5; st.stats.rest400 = (st.stats.rest400 || 0) + 1; return [400, 'InputException', `Insufficient funds. Required margin is ${need.toFixed(2)} but available margin is ${(need * 0.4).toFixed(2)}. Check the orderbook for open orders.`]; }
     const id = String(261115000000000 + (++st.seq)); const now = new Date().toISOString();
     const x = { order_id: id, variety, exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token, transaction_type: b.transaction_type, product: b.product, order_type: b.order_type, quantity: q, price: Number(b.price) || 0, trigger_price: Number(b.trigger_price) || 0, validity: b.validity || 'DAY', tag: b.tag || null, status: variety === 'amo' ? 'AMO REQ RECEIVED' : (b.order_type === 'SL' || b.order_type === 'SL-M') ? 'TRIGGER PENDING' : 'OPEN', filled_quantity: 0, pending_quantity: q, average_price: 0, order_timestamp: now, status_message: null };
     st.orders.set(id, x); st.stats.orders++;
     const f = faults && variety === 'regular' ? qa.faultFor({ ...b, ltp: st.ltp.get(i.instrument_token) }, faults) : null;
     if (f && f.reject) { x.status = 'REJECTED'; x.pending_quantity = 0; x.status_message = f.reject; st.stats.rejectedFaults = (st.stats.rejectedFaults || 0) + 1; setTimeout(() => push({ type: 'order', data: pubOrder(x) }), 2); return [200, null, { order_id: id }]; }
     if (f && f.slowFillMs) x.slowUntil = Date.now() + f.slowFillMs;
+    if (isStop && hit(sc.slReject, i.tradingsymbol)) { x.status = 'REJECTED'; x.pending_quantity = 0; x.status_message = 'RMS:Rule: Check circuit limit including square off order exceeds for entity account-MK0001 across exchange across segment across product'; st.stats.slRejected = (st.stats.slRejected || 0) + 1; setTimeout(() => push({ type: 'order', data: pubOrder(x) }), 2); return [200, null, { order_id: id }]; }
+    if (hit(sc.wsBeforeRest, i.tradingsymbol)) { push({ type: 'order', data: pubOrder(x) }); evaluate(x); st.stats.wsFirst = (st.stats.wsFirst || 0) + 1; return [200, null, { order_id: id }, sc.wsLeadMs]; }
+    const hold = !isStop && hit(sc.hangAfterLand, i.tradingsymbol) && (sc.hangCount == null || sc.hangCount-- > 0) ? sc.hangMs : 0; if (hold) st.stats.hung = (st.stats.hung || 0) + 1;
     setTimeout(() => { push({ type: 'order', data: pubOrder(x) }); setTimeout(() => evaluate(x), fillDelay()); }, 2);
-    return [200, null, { order_id: id }];
+    return [200, null, { order_id: id }, hold];
   }
   const recent = [];
   function rateOk() { const t = Date.now(); while (recent.length && t - recent[0] >= 1000) recent.shift(); if (recent.length >= o.rateLimit) return false; recent.push(t); return true; }
@@ -187,7 +199,7 @@ async function startMockKite(opts = {}) {
     if (om && ['POST', 'PUT', 'DELETE'].includes(m)) {
       if (!rateOk()) { st.stats.rejected429++; return send(429, 'Too many requests', 'NetworkException'); }
       const b = Object.fromEntries(new URLSearchParams(body));
-      if (m === 'POST') { const [code, type, d] = placeOrder(om[1], b); return code === 200 ? send(200, d) : send(code, d, type); }
+      if (m === 'POST') { const [code, type, d, holdMs] = placeOrder(om[1], b); if (code === 200 && holdMs > 0) { const ht = setTimeout(() => { if (!res.writableEnded && !res.destroyed) send(200, d); }, holdMs); if (ht.unref) ht.unref(); return undefined; } return code === 200 ? send(200, d) : send(code, d, type); }
       const x = st.orders.get(om[2]); if (!x) return send(400, 'Order not found', 'InputException');
       if (!OPEN.includes(x.status)) return send(400, `Order cannot be ${m === 'PUT' ? 'modified' : 'cancelled'} as it is being processed or already ${x.status.toLowerCase()}.`, 'InputException');
       if (m === 'DELETE') { x.status = 'CANCELLED'; x.pending_quantity = 0; setTimeout(() => push({ type: 'order', data: pubOrder(x) }), 2); return send(200, { order_id: x.order_id }); }
