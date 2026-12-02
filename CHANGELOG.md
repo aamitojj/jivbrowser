@@ -1,5 +1,11 @@
 ## 0.13.0 — unreleased (local build for QA)
 
+### Connect AI: fixes after hands-on QA
+- **Incognito** windows (Settings, Connect AI and the rest) now use the red HUD look like normal windows. **Tor** keeps its violet accent.
+- **Private and Tor windows** show only AIs that run on this PC in the chat panel (**Local AI only** when there are none). Cloud AIs are no longer listed there, because those windows never hold keys.
+- **Add keys:** the drop-down for a key Jiv can't identify now registers a mouse pick as well as the keyboard, and **Add keys** reads the drop-downs when you press it.
+- **Test** in Normal mode still refuses (AI stays off), but now offers **Switch to AI mode and test**. It uses the normal AI-mode switch and its confirmation, and tests only if you accept.
+
 ### AI keys and providers (Settings → Connect AI)
 - **More providers, each labelled Free or Paid.** Paid: OpenAI, Anthropic Claude, Google Gemini (paid key), xAI Grok, Mistral, DeepSeek. Free / free-tier: Gemini (AI Studio key), Groq, OpenRouter (`:free` models and `openrouter/free`), Cerebras, plus local Ollama / LM Studio and any custom OpenAI-compatible URL. Hugging Face Inference is included. Base URLs, auth headers and model-list endpoints were checked against each provider's official docs on 2 Dec 2026. DeepSeek's base URL is now `https://api.deepseek.com` (as in its docs).
   - Honest labels from those docs: **Mistral has ended its free API plan** (free-plan keys answer HTTP 402 until pay-as-you-go is on), **Cerebras** is $5 trial credit for 30 days, and **Hugging Face** free accounts must buy credits. They stay selectable. The label on each key can be changed.

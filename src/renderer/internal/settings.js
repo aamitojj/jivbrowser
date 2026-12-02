@@ -249,7 +249,7 @@ function appearanceSection() {
   const home = h('input', { type: 'url', placeholder: 'New tab page', value: B.homeUrl || '', 'aria-label': 'Home page URL' });
   home.addEventListener('change', () => save({ homeUrl: home.value }, home.value ? 'Home page saved' : 'Home button opens the new-tab page'));
   return section('appearance', 'Appearance',
-    card(row('Theme', B.incognito ? 'Incognito windows are always dark' : null, theme),
+    card(row('Theme', B.incognito ? 'Incognito windows always use the red HUD look (Tor adds violet)' : null, theme),
       toggleRow('Show home button', null, () => B.showHome, (v) => save({ showHome: v }, 'Saved')),
       row('Home page', 'Leave empty to use the new-tab page', home),
       toggleRow('Show bookmarks bar', 'Ctrl+Shift+B', () => B.showBookmarksBar, (v) => save({ showBookmarksBar: v }, 'Saved'))));

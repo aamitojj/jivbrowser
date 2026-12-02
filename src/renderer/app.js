@@ -212,17 +212,18 @@ document.querySelectorAll('#tiles button').forEach((b) => { b.onclick = () => RO
 // ---------- providers / settings ----------
 async function refreshProviders() {
   state.settings = await aib.invoke('settings:get');
-  const bs = state.settings.providers.length ? await aib.invoke('aiBackup:status').catch(() => null) : null;
-  const act = (bs && bs.activeId && state.settings.providers.find((p) => p.id === bs.activeId)) || activeProv(); // the AI answering now (skips ones at their limit)
+  const priv = !!state.settings.privateWindow; // Private / Tor windows never have keys: only AIs on this PC can answer
+  const usable = priv ? state.settings.providers.filter(isLocal) : state.settings.providers;
+  const bs = usable.length ? await aib.invoke('aiBackup:status').catch(() => null) : null;
+  const act = (bs && bs.activeId && usable.find((p) => p.id === bs.activeId)) || usable.find((p) => p.id === state.settings.activeProviderId) || (priv ? usable[0] : null); // the AI answering now (skips ones at their limit)
   const sel = $('#provider-select'); sel.textContent = '';
-  sel.append(el('option', { value: '', text: 'No AI (built-in only)' }));
-  for (const p of state.settings.providers) sel.append(el('option', { value: p.id, selected: !!act && p.id === act.id, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
-  $('#ai-status').textContent = act ? `AI: ${act.name.replace(/^Google /, '').replace(/ \(this PC\)$/, '')}${isLocal(act) ? ' (local)' : ''}` : 'AI: none';
-  $('#ai-status').title = act ? `${act.name} answers first${state.settings.providers.length > 1 ? '; the next AI in your backup list takes over when it reaches its limit' : ''}. Click to manage your AIs.` : 'Connect an AI';
+  sel.append(el('option', { value: '', text: priv ? 'Local AI only' : 'No AI (built-in only)' }));
+  for (const p of usable) sel.append(el('option', { value: p.id, selected: !!act && p.id === act.id, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
+  $('#ai-status').textContent = act ? `AI: ${act.name.replace(/^Google /, '').replace(/ \(this PC\)$/, '')}${isLocal(act) ? ' (local)' : ''}` : priv ? 'Local AI only' : 'AI: none';
+  $('#ai-status').title = act ? `${act.name} answers first${usable.length > 1 ? '; the next AI in your backup list takes over when it reaches its limit' : ''}. Click to manage your AIs.` : priv ? 'Private and Tor windows have no AI keys: only AIs running on this PC can answer here.' : 'Connect an AI';
   $('#ai-status').classList.toggle('on', !!act);
-  if ($('#btn-connect-ai')) $('#btn-connect-ai').hidden = !!act;
+  if ($('#btn-connect-ai')) $('#btn-connect-ai').hidden = !!act || priv;
 }
-function activeProv() { return state.settings && state.settings.providers.find((p) => p.id === state.settings.activeProviderId); }
 function isLocal(p) { return p.type === 'mock' || /^https?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(p.baseUrl || ''); }
 $('#provider-select').onchange = async (e) => { await aib.invoke('providers:setActive', e.target.value || null); refreshProviders(); };
 
@@ -269,7 +270,9 @@ function providerForm(existing, prefill, opts = {}) {
       if (!opts.wizard) { await refreshProviders(); openSettings(); return; }
       await refreshProviders(); // saved keys join the backup list in the default order (Gemini, Groq, Mistral, OpenRouter, others, local last)
       result.hidden = false; result.className = 'ai-result note'; result.textContent = 'Saved 🔒. Testing the connection…';
-      const r = await aib.invoke('providers:testPlain', saved.id);
+      const r0 = await testAi(saved.id);
+      if (r0.modeOff) { result.className = 'ai-result badbox'; result.textContent = 'Saved 🔒. '; const tail = el('span'); result.append(tail); showTestResult(tail, r0, async () => { tail.textContent = 'Testing…'; const r1 = await testAi(saved.id); showTestResult(tail, r1, () => {}); await refreshProviders(); if (opts.onSaved) opts.onSaved(saved, r1); }); if (opts.onSaved) opts.onSaved(saved, r0); return; }
+      const r = r0;
       const where = saved.total > 1 ? ` Added to your AI backup list as number ${saved.position} of ${saved.total}${saved.position === 1 ? ': Jiv tries it first.' : '.'}` : ' It is now the AI Jiv uses.';
       result.className = 'ai-result ' + (r.ok ? 'okbox' : 'badbox'); result.textContent = r.ok ? r.message + where : r.message;
       if (opts.onSaved) opts.onSaved(saved, r);
@@ -364,6 +367,21 @@ function aiChips(p, active) {
     !local && p.type !== 'mock' ? el('span', { class: 'aichip ai-keymask ' + (p.hasKey ? 'aichip-ok' : 'aichip-warn'), text: p.hasKey ? '🔒 ' + (p.keyMask || 'key saved') : 'no key' }) : null,
     active ? el('span', { class: 'aichip aichip-ok', text: '✓ in use' }) : null];
 }
+/** Normal mode refuses AI calls in main (ipcGate). Tests keep that gate; this only recognises the refusal and offers the normal switch. */
+const isModeOff = (e) => /AI is off \(Normal mode\)/.test(String((e && e.message) || e));
+/** One Test call through the existing gate: never throws, tells the caller when the gate said "AI is off". */
+async function testAi(id) {
+  try { return await aib.invoke('providers:testPlain', id); } catch (e) { return isModeOff(e) ? { ok: false, modeOff: true, message: 'AI is off (Normal mode). A test sends one short message to the provider, so AI mode has to be on.' } : { ok: false, message: cleanErr(e) }; }
+}
+/** Result text for a Test; when the gate refused, add a button that uses the normal Normal→AI switch (its consent dialog included) and then retries. */
+function showTestResult(out, t, retry) {
+  out.textContent = t.message; out.className = 'ai-test-res ' + (t.ok ? 'ok' : t.modeOff ? 'warn' : 'bad');
+  if (!t.modeOff) return;
+  out.append(' ', el('button', { class: 'primary ai-modeoff-btn', text: 'Switch to AI mode and test', onclick: async () => {
+    await setMode('assisted'); // aimode:set → main shows the consent dialog the first time; declining leaves Normal mode on
+    if (MODE.mode === 'assisted') retry(); else out.textContent = 'Staying in Normal mode – nothing was sent to the AI.';
+  } }));
+}
 /** Show: asks main for the key (only the Jiv window can; never in Private/Tor windows) and hides it again after 15 s. */
 function keyShowButton(p, out) {
   let timer = null;
@@ -383,7 +401,11 @@ function bulkKeysPanel(onDone) {
   const ta = el('textarea', { id: 'ai-bulk-text', class: 'ai-bulk-text', rows: 5, spellcheck: 'false', autocomplete: 'off', placeholder: 'One key per line. The provider is recognised from the key.\ngsk_…\nsk-ant-…\nAIza… free\ngroq: gsk_…   (name the provider if a key has no clear prefix)\nOPENAI_API_KEY=sk-proj-…' });
   const out = el('div', { id: 'ai-bulk-out', class: 'ai-bulk-out' });
   let choices = {};
+  // keyboard and mouse picks both land here ('change' and 'input'); Add keys also reads every drop-down straight from the page, so a pick is never lost
+  const pickChoice = (e) => { const t = e && e.target; if (t && t.getAttribute) { const line = t.getAttribute('data-line'); if (line) choices[line] = t.value; } };
+  const readPicks = () => { for (const sel of (out.querySelectorAll ? out.querySelectorAll('select.ai-bulk-pick') : [])) { const line = sel.getAttribute('data-line'); if (line && sel.value) choices[line] = sel.value; } };
   const run = async () => {
+    readPicks();
     out.textContent = ''; const text = ta.value;
     if (!text.trim()) { out.append(el('p', { class: 'note', text: 'Paste at least one key first.' })); return; }
     let r; try { r = await aib.invoke('providers:bulkAdd', { text, choices }); } catch (e) { out.append(el('p', { class: 'bad', text: cleanErr(e) })); return; }
@@ -395,7 +417,7 @@ function bulkKeysPanel(onDone) {
       const names = Object.fromEntries(state.presets.map((x) => [x.id, x.name]));
       lines.push(el('p', { class: 'warnbox', text: 'These keys could not be matched to a provider. Pick one for each, then press Add keys again:' }));
       for (const n of r.needsChoice) lines.push(el('div', { class: 'row' }, el('span', { class: 'aichip aichip-warn', text: `line ${n.line} · ${n.masked}` }),
-        el('select', { class: 'ai-bulk-pick', onchange: (e) => { choices[n.line] = e.target.value; } }, [el('option', { value: '', text: 'Choose provider…' }), ...n.candidates.map((id) => el('option', { value: id, text: names[id] || id }))])));
+        el('select', { class: 'ai-bulk-pick', 'data-line': String(n.line), onchange: pickChoice, oninput: pickChoice }, [el('option', { value: '', text: 'Choose provider…' }), ...n.candidates.map((id) => el('option', { value: id, text: names[id] || id }))])));
     } else { ta.value = ''; choices = {}; }
     out.append(...lines);
     if (r.added.length) { await refreshProviders(); if (onDone) onDone(); }
@@ -442,19 +464,30 @@ async function connectAiCard() {
     const rows = st ? st.rows : s.providers.map((p, i) => ({ id: p.id, name: p.name, position: i + 1, enabled: true, state: 'untested', text: '', active: p.id === s.activeProviderId }));
     const byId = new Map(s.providers.map((p) => [p.id, p]));
     const redraw = async (r) => { await refreshProviders(); await drawSaved(); return r; };
+    const allNote = el('span', { class: 'note ai-test-res ai-testall-note' });
     const testAll = el('button', { id: 'ai-test-all', text: '🧪 Test all', title: 'Sends a one-word test message to every AI that is switched on', onclick: async () => {
       testAll.disabled = true; testAll.textContent = 'Testing all…';
-      try { await aib.invoke('aiBackup:testAll'); } catch (e) { sys('Test all failed: ' + cleanErr(e), true); }
-      testAll.disabled = false; testAll.textContent = '🧪 Test all'; redraw();
+      allNote.textContent = '';
+      try { await aib.invoke('aiBackup:testAll'); } catch (e) {
+        if (isModeOff(e)) showTestResult(allNote, { ok: false, modeOff: true, message: 'AI is off (Normal mode), so nothing was tested.' }, () => testAll.click());
+        else sys('Test all failed: ' + cleanErr(e), true);
+      }
+      testAll.disabled = false; testAll.textContent = '🧪 Test all'; if (!allNote.textContent) redraw();
     } });
     const spread = el('label', { class: 'note', title: 'Off: always use the first AI that is free, and only move down the list when it is busy. On: take turns between your online AIs so each one\'s free limit lasts longer.' },
       el('input', { type: 'checkbox', id: 'ai-spread', checked: !!(st && st.spread), onchange: async (e) => { await aib.invoke('aiBackup:save', { spread: e.target.checked }); redraw(); } }), ' Spread usage (take turns)');
     saved.append(el('div', { class: 'row ai-backup-head' },
       el('b', { text: '🔁 Your AI backup list' }),
       el('span', { class: 'note grow', text: rows.length > 1 ? 'Jiv uses the first AI that is free. When one reaches its limit or stops working, Jiv switches to the next one by itself and goes back when it is free again. Drag rows or use ▲ ▼ to change the order.' : 'Add a second AI (for example a free Groq or Mistral key) and Jiv will switch to it by itself when this one reaches its limit.' }),
-      rows.length > 1 ? spread : null, testAll));
+      rows.length > 1 ? spread : null, testAll, allNote));
     const list = el('div', { id: 'ai-backup-list', class: 'ai-backup-list' });
     let dragId = null;
+    const resOf = (id) => saved.querySelector(`.ai-saved-row[data-id="${id}"] .ai-test-res`);
+    const testById = async (id) => {
+      const o = resOf(id); if (o) { o.textContent = 'Testing…'; o.className = 'note ai-test-res'; }
+      const t = await testAi(id); await drawSaved();
+      const o2 = resOf(id); if (o2) showTestResult(o2, t, () => testById(id));
+    };
     for (const row of rows) {
       const p = byId.get(row.id); if (!p) continue;
       const res = el('span', { class: 'note ai-test-res' });
@@ -480,7 +513,7 @@ async function connectAiCard() {
         !isLocal(p) && p.type !== 'mock' ? el('select', { class: 'ai-tier-sel', title: 'Label this key Free or Paid', onchange: async (e) => { await aib.invoke('providers:setTier', { id: p.id, tier: e.target.value }); redraw(); } }, ['free', 'paid'].map((t) => el('option', { value: t, selected: (p.tier || 'paid') === t, text: t === 'free' ? 'Free' : 'Paid' }))) : null,
         p.hasKey ? keyShowButton(p, res) : null,
         el('button', { class: 'danger ai-del', text: 'Delete', title: p.hasKey ? 'Delete this key and AI from this PC' : 'Remove this AI', onclick: async () => { if (!confirm(`Delete ${p.name}${p.hasKey ? ' and its saved key' : ''} from this PC?`)) return; await aib.invoke('providers:delete', p.id); redraw(); } }),
-        el('button', { text: 'Test', onclick: async () => { res.textContent = 'Testing…'; res.className = 'note ai-test-res'; const t = await aib.invoke('providers:testPlain', p.id).catch((e) => ({ ok: false, message: cleanErr(e) })); await drawSaved(); const res2 = saved.querySelector(`.ai-saved-row[data-id="${p.id}"] .ai-test-res`); if (res2) { res2.textContent = t.message; res2.className = 'ai-test-res ' + (t.ok ? 'ok' : 'bad'); } } }));
+        el('button', { text: 'Test', onclick: () => testById(p.id) }));
       list.append(r);
     }
     saved.append(list);

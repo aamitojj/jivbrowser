@@ -241,7 +241,9 @@ async function runIncognito(ctx, { step, shot }) {
   const bms = data.bookmarkOp('list');
   step('incognito: bookmarks are visible (read-only copy, like Chrome)', bms.length > 0, { bookmarks: bms.length });
   const cls = await ui(ctx, "document.body.classList.contains('incognito') && !document.getElementById('incog-badge').hidden");
-  step('incognito: dark Incognito look with the badge', cls === true);
+  step('incognito: Incognito look with the badge', cls === true);
+  const hud = await ui(ctx, "document.body.classList.contains('hud') && !document.body.classList.contains('tor')");
+  step('incognito: red HUD theme like normal windows (Tor stays violet)', hud === true);
   await shot('ui-incognito.png');
 }
 

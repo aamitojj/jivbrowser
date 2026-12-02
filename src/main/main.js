@@ -173,7 +173,7 @@ function bset() {
 }
 internal.setThemeGetter(() => (TOR ? 'hud-tor' : themeName()));
 // v0.13: Tor windows use the HUD look with their own violet accent (body.tor); Incognito stays plain dark
-function themeName() { return TOR ? 'hud' : INCOGNITO ? 'dark' : (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
+function themeName() { return TOR || INCOGNITO ? 'hud' : /* Incognito uses the red HUD like normal windows; Tor adds its violet accent via body.tor */ (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
 function tabInfo(t) {
   const wc = t.view.webContents; const url = wc.getURL();
   let bookmarked = false; try { bookmarked = !!(data && url && url !== 'about:blank' && data.bookmarkOp('find', { url })); } catch { bookmarked = false; }
@@ -1657,7 +1657,7 @@ function registerIpc() {
 
   handle('settings:get', () => {
     const s = store.getSettings();
-    return { ...s, providers: s.providers.map((p) => ({ ...p, hasKey: store.hasKey(p.id), keyMask: aiKeysLib.maskKey(store.getKey(p.id)), tier: aiKeysLib.tierOf(p, providers.PRESETS, providers.isLocalProvider) })), privateWindow: INCOGNITO, encryptionMode: store.encryptionMode, secretStore: secretStoreInfo(), platform: process.platform, version: app.getVersion() };
+    return { ...s, providers: s.providers.filter((p) => !INCOGNITO || providers.isLocalProvider(p)).map((p) => ({ ...p, hasKey: store.hasKey(p.id), keyMask: aiKeysLib.maskKey(store.getKey(p.id)), tier: aiKeysLib.tierOf(p, providers.PRESETS, providers.isLocalProvider) })), privateWindow: INCOGNITO, encryptionMode: store.encryptionMode, secretStore: secretStoreInfo(), platform: process.platform, version: app.getVersion() };
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
@@ -1908,7 +1908,7 @@ function runGestureAction(action, wc) {
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: TOR ? 'Jiv Browser (Tor)' : INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: TOR ? '#0b0712' : INCOGNITO ? '#202124' : themeName() === 'hud' ? '#07080a' : themeName() === 'dark' ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
+    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: TOR ? 'Jiv Browser (Tor)' : INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: TOR ? '#0b0712' : INCOGNITO ? '#07080a' : themeName() === 'hud' ? '#07080a' : themeName() === 'dark' ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
     icon: branding.iconPath(),
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -1940,7 +1940,7 @@ function createWindow() {
 
 async function startup() {
   const s = store.getSettings();
-  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !TOR && !s.startupResearch.asked, profileEmpty: (() => { try { return !Object.keys(store.getProfile()).length; } catch { return false; } })(), locked: lock.status(), kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: !!activeProvider() });
+  send('startup', { migrated, version: app.getVersion(), needsResearchConsent: !TOR && !s.startupResearch.asked, profileEmpty: (() => { try { return !Object.keys(store.getProfile()).length; } catch { return false; } })(), locked: lock.status(), kb: kb.stats(), encryptionMode: store.encryptionMode, hasProvider: (() => { const a = activeProvider(); return !!a && (!INCOGNITO || providers.isLocalProvider(a)); })() });
   setTimeout(() => checkAlerts(true), 3000);
   if (SMOKE || TOR) return; // Tor windows: no update checks, AI detection or research requests
   setInterval(() => checkAlerts(true), 3600 * 1000);

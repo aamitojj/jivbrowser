@@ -126,7 +126,7 @@ test('AI keys: stored encrypted with store.setKey, settings:get / aiStatus / ai:
   fs.rmSync(dir, { recursive: true });
   const main = read('src/main/main.js');
   assert.match(main, /store\.setKey\(clean\.id, apiKey\)/);
-  assert.match(main, /providers: s\.providers\.map\(\(p\) => \(\{ \.\.\.p, hasKey: store\.hasKey\(p\.id\), keyMask: aiKeysLib\.maskKey\(store\.getKey\(p\.id\)\)/);
+  assert.match(main, /providers: s\.providers\.filter\(\(p\) => !INCOGNITO \|\| providers\.isLocalProvider\(p\)\)\.map\(\(p\) => \(\{ \.\.\.p, hasKey: store\.hasKey\(p\.id\), keyMask: aiKeysLib\.maskKey\(store\.getKey\(p\.id\)\)/);
   // getKey is only ever passed into provider calls, never returned from a handler
   for (const line of main.split('\n').filter((l) => l.includes('store.getKey('))) assert.match(line, /providers\.(chat|listModels)\(|const key = |apiKey: prov \? store\.getKey|keyMask: aiKeysLib\.maskKey\(store\.getKey|const have = new Set\(s\.providers\.map\(\(p\) => store\.getKey\(p\.id\)\)|providers:revealKey|getKey: \(id\) => store\.getKey\(id\)|getApiKey: \(id\) => \{ try \{ return store\.getKey\(`jivsearch:\$\{id\}`\)/, line.trim().slice(0, 120)); // v0.10: Jiv Search API key goes only into the search request
   assert.match(main, /return \{ ok: true, provider: \{ \.\.\.prov, hasKey: false \} \}/);
