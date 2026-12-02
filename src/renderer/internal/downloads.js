@@ -120,7 +120,7 @@ $('#addBatch').addEventListener('click', async () => {
   ], 'Start batch');
   if (!input) return;
   const result = await safe(api('downloads:addBatch', input.pattern));
-  if (result) toast(`Requested ${result.started} of ${result.total} downloads`);
+  if (result) toast(result.queued ? `Started ${result.started} of ${result.total} downloads; the rest are queued` : `Started ${result.started} of ${result.total} downloads`);
 });
 $('#clear').addEventListener('click', async () => { await safe(api('downloads:clear'), 'Completed downloads cleared from the list (files stay on disk)'); load(); });
 $('#pauseAll').addEventListener('click', async () => { await safe(api('downloads:pauseAll')); load(); });

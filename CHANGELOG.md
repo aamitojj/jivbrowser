@@ -3,6 +3,8 @@
 ### Merged from main (PRs #8 and #9) and follow-up fixes
 - Merged `origin/main` (`a54b34f`): customizable new-tab shortcuts, numbered batch downloads, SHA-256 verification, opt-in category folders and a daily download window, opt-in tracking-parameter removal and cross-site referrer trimming, offline unit answers in Jiv Search, and fail-closed Tor proxy setup. Privacy features stay off until you turn them on; normal windows still never use Tor.
 - **HUD theme** now styles those new controls: new-tab shortcut tiles and the editor modal, the checksum card, filter chips, the scheduled-download “waiting” pill, and Settings time fields, using HUD colours, fonts and square clipped corners (no leftover light-theme rounding or amber-on-white text).
+- **SHA-256** only hashes a regular file (no symlinks) that realpath shows is inside your download folder or a category subfolder; a missing checksum is treated like a blank one (just calculate).
+- **Batch downloads** are queued and started only up to the simultaneous-download limit; the rest wait, so a 50-link pattern no longer fires 50 `downloadURL` calls at once.
 
 ### Order-safety review fixes (Quick scalp / backups)
 - **LIVE Quick scalp is beta, off by default:** LIVE scalps are refused unless “Enable LIVE Quick scalp (beta)” is ticked (real click). PAPER is unchanged.

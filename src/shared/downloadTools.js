@@ -23,15 +23,79 @@ function batchUrls(input) {
   });
 }
 
-async function fileSha256(filePath, expected) {
-  const checksum = typeof expected === 'string' && expected.length <= 256 ? expected.trim().toLowerCase() : null;
-  if (checksum === null || (checksum && !/^[a-f0-9]{64}$/.test(checksum))) {
+function isInsideRoot(root, target) {
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const r = norm(root);
+  const t = norm(target);
+  const prefix = r.endsWith(path.sep) ? r : r + path.sep;
+  return t === r || t.startsWith(prefix);
+}
+
+/** Resolve a regular, non-symlink file that must sit in root (or a subfolder). */
+async function resolveDownloadFile(filePath, rootDir) {
+  if (typeof filePath !== 'string' || !filePath || typeof rootDir !== 'string' || !rootDir) {
+    throw new Error('Could not verify this file. It may have moved, changed, or become unreadable.');
+  }
+  let rootReal;
+  try { rootReal = await fs.promises.realpath(rootDir); } catch {
+    throw new Error('Could not verify this file. It may have moved, changed, or become unreadable.');
+  }
+  let st;
+  try { st = await fs.promises.lstat(filePath); } catch {
+    throw new Error('Could not verify this file. It may have moved, changed, or become unreadable.');
+  }
+  if (!st.isFile() || st.isSymbolicLink()) {
+    throw new Error('Could not verify this file. It may have moved, changed, or become unreadable.');
+  }
+  let parentReal;
+  try { parentReal = await fs.promises.realpath(path.dirname(filePath)); } catch {
+    throw new Error('Could not verify this file. It may have moved, changed, or become unreadable.');
+  }
+  const resolved = path.join(parentReal, path.basename(filePath));
+  if (!isInsideRoot(rootReal, resolved)) {
+    throw new Error('This file is not in your download folder.');
+  }
+  return resolved;
+}
+
+/** Queue so a batch never starts more downloads than the concurrency limit. */
+function createBatchQueue() {
+  const pending = [];
+  let launching = 0;
+  return {
+    enqueue(items) {
+      const list = Array.isArray(items) ? items : [];
+      pending.push(...list);
+      return pending.length;
+    },
+    pendingCount() { return pending.length; },
+    launchingCount() { return launching; },
+    take({ running = 0, max = 0, canStart = false } = {}) {
+      if (!canStart) return [];
+      const room = Math.max(0, Math.round(Number(max) || 0) - Math.max(0, Math.round(Number(running) || 0)) - launching);
+      const out = pending.splice(0, room);
+      launching += out.length;
+      return out;
+    },
+    launched(count = 1) { launching = Math.max(0, launching - Math.max(0, Math.round(Number(count) || 0))); },
+    clear() { pending.length = 0; launching = 0; },
+  };
+}
+
+async function fileSha256(filePath, expected, opts = {}) {
+  const raw = expected == null ? '' : (typeof expected === 'string' && expected.length <= 256 ? expected : null);
+  if (raw === null) {
     throw new Error('Enter a 64-character SHA-256 checksum or leave the field blank.');
   }
+  const checksum = raw.trim().toLowerCase();
+  if (checksum && !/^[a-f0-9]{64}$/.test(checksum)) {
+    throw new Error('Enter a 64-character SHA-256 checksum or leave the field blank.');
+  }
+  const resolved = await resolveDownloadFile(filePath, opts && opts.root);
   let file;
   try {
-    if (!(await fs.promises.lstat(filePath)).isFile()) throw new Error();
-    file = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
+    if (!(await fs.promises.lstat(resolved)).isFile()) throw new Error();
+    file = await fs.promises.open(resolved, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
     const before = await file.stat();
     if (!before.isFile()) throw new Error();
     const hash = createHash('sha256');
@@ -59,4 +123,4 @@ function downloadCategory(filename) {
   return CATEGORIES.get(path.extname(filename).toLowerCase()) || null;
 }
 
-module.exports = { batchUrls, fileSha256, downloadCategory };
+module.exports = { batchUrls, fileSha256, downloadCategory, resolveDownloadFile, isInsideRoot, createBatchQueue };

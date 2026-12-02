@@ -17,12 +17,13 @@ const { shell, clipboard: electronClipboard } = require('electron');
 const net = require('../shared/netutil');
 const stats = require('../shared/downloadStats');
 const { canStartDownload } = require('../shared/downloadSchedule');
-const { batchUrls, fileSha256, downloadCategory } = require('../shared/downloadTools');
+const { batchUrls, fileSha256, downloadCategory, createBatchQueue } = require('../shared/downloadTools');
 
 function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard }) {
   const live = new Map(); // id -> { item, samples, queued, userPaused }
   let seq = Date.now();
   const reserved = new Set();
+  const batchQueue = createBatchQueue();
   const pathKey = (p) => process.platform === 'win32' ? p.toLowerCase() : p;
   let verifying = false;
   const clip = clipboard || electronClipboard;
@@ -58,6 +59,15 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     return n;
   }
 
+  function launchBatch() {
+    if (!withinSchedule()) return;
+    const items = batchQueue.take({ running: activeRunningCount(), max: maxConcurrent(), canStart: true });
+    for (const it of items) {
+      if (!it || !it.wc || it.wc.isDestroyed()) { batchQueue.launched(1); continue; }
+      try { it.wc.downloadURL(it.url); } catch { batchQueue.launched(1); }
+    }
+  }
+
   function pump() {
     if (!withinSchedule()) return;
     const max = maxConcurrent();
@@ -73,11 +83,13 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       if (r) { r.state = 'progressing'; r.queued = false; r.paused = false; save(r); }
       try { if (L.item.isPaused() || L.item.canResume()) L.item.resume(); } catch { /* ignore */ }
     }
+    launchBatch();
   }
 
   function attach(ses) {
-    if (!incognito) setInterval(() => { if (live.size) pump(); }, 15_000).unref();
+    if (!incognito) setInterval(() => { if (live.size || batchQueue.pendingCount()) pump(); }, 15_000).unref();
     ses.on('will-download', (_e, item, wc) => {
+      batchQueue.launched(1);
       const id = 'd' + (seq++).toString(36);
       const name = net.safeFileName(item.getFilename());
       const src = item.getURL();
@@ -266,18 +278,17 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     addBatch(pattern, wc) {
       if (!wc || wc.isDestroyed()) throw new Error('Open Downloads to start a batch.');
       const urls = batchUrls(pattern);
-      let started = 0;
-      for (const url of urls) {
-        try { wc.downloadURL(url); started++; } catch { break; }
-      }
-      return { started, total: urls.length };
+      batchQueue.enqueue(urls.map((url) => ({ url, wc })));
+      launchBatch();
+      const started = urls.length - batchQueue.pendingCount();
+      return { started, queued: batchQueue.pendingCount(), total: urls.length };
     },
     async checksum(id, expected) {
       const r = rec(id);
       if (!r || r.state !== 'completed') throw new Error('Choose a completed download to verify.');
       if (verifying) throw new Error('Wait for the current checksum to finish.');
       verifying = true;
-      try { return await fileSha256(r.path, expected); }
+      try { return await fileSha256(r.path, expected, { root: getDir() }); }
       finally { verifying = false; }
     },
     active: () => activeRunningCount(),
