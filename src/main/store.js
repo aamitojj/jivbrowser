@@ -2,7 +2,7 @@
 /**
  * Local persistence:
  *  - settings.json        : non-secret settings (providers without keys, consent flags)
- *  - secrets.bin          : API keys, encrypted with Electron safeStorage (Windows DPAPI / macOS Keychain / libsecret)
+ *  - secrets.bin          : API keys (many, also several per provider), encrypted with Electron safeStorage (Windows DPAPI / macOS Keychain / libsecret)
  *  - profile.bin          : the user's applicant profile, encrypted the same way
  *  - research-cache.json  : snapshots of official pages for the launch-time update check
  *  - reminders.bin        : deadlines / appointments (encrypted)
@@ -125,6 +125,10 @@ class IncognitoStore extends Store {
   }
   deleteProfile() { this.mem.set('profile.bin', '{}'); }
   get incognito() { return true; }
+  // v0.13.0: private windows (Incognito and Tor) never read or write AI API keys; cloud AIs show "no key" there and only local AIs answer.
+  getKey() { return null; }
+  hasKey() { return false; }
+  setKey() { throw new Error('AI keys cannot be added or changed in a Private or Tor window. Open Settings in a normal Jiv window.'); }
 }
 
 /** One-time copy of v0.1 data ("Visa AI Browser" folder) into the new "Jiv Browser" folder. Never deletes the old copy. */

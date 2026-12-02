@@ -22,6 +22,8 @@ const { KnowledgeBase } = require('../shared/kb');
 const providers = require('../shared/providers');
 const { detectLocalAI } = require('../shared/detect');
 const aiConnect = require('../shared/aiConnect');
+const aiKeysLib = require('../shared/aiKeys');
+const aiRoutingLib = require('../shared/aiRouting');
 const { createFailover } = require('../shared/aiFailover');
 const localAi = require('./localAi');
 const agent = require('../shared/agent');
@@ -1053,7 +1055,7 @@ let aiRouter = null;
 function router() {
   if (!aiRouter) {
     aiRouter = createFailover({
-      getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id),
+      getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id), presets: providers.PRESETS,
       isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return providers.chat(p, key, msgs, smokeFetch(opts)); },
       loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
       onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
@@ -1065,20 +1067,32 @@ function router() {
 function smokeFetch(opts) { return SMOKE && global.__aiFetchFake ? { ...(opts || {}), fetch: global.__aiFetchFake } : opts; }
 if (SMOKE) global.__aibSmokeAi = { chat: (...a) => aiChat(...a), router: () => router() };
 /** Same signature as providers.chat (the key argument is ignored: each AI gets only its own key). */
-function aiChat(prov, _key, messages, opts) { return aiMode.run('AI request', (signal) => router().chat(prov, messages, { ...(opts || {}), signal }), opts && opts.signal); }
-const aiProviders = Object.freeze({ ...providers, chat: aiChat, current: () => router().current(), backupStatus: () => router().status() });
+function aiChat(prov, _key, messages, opts) { return aiMode.run('AI request', (signal) => router().chat(prov, messages, { feature: 'browser', ...(opts || {}), signal }), opts && opts.signal); }
+const aiProviders = Object.freeze({ ...providers, chat: aiChat, current: () => router().current('browser'), backupStatus: () => router().status() });
+/** Jiv Trade AI: same keys and failover, but its own default AI / model / Free-first order (Settings → AI → "AI for each feature"). */
+const tradeProviders = Object.freeze({ ...providers, chat: (prov, key, messages, opts) => aiChat(prov, key, messages, { ...(opts || {}), feature: 'trade' }), current: () => router().current('trade'), backupStatus: () => router().status() });
+/** A brand-new key has no model yet: list the provider's models once and take a sensible one (free-only for a key labelled Free on OpenRouter). */
+async function ensureModel(p) {
+  if (p.model || p.type === 'azure' || p.type === 'mock') return p;
+  const list = await providers.listModels(p, store.getKey(p.id), smokeFetch({}).fetch);
+  const model = aiKeysLib.pickDefaultModel(p.presetId, list, { freeOnly: aiKeysLib.tierOf(p, providers.PRESETS, providers.isLocalProvider) === 'free' });
+  if (!model) throw new Error('This provider returned no models. Check the key, then press Test again.');
+  const s = store.getSettings(); const i = s.providers.findIndex((x) => x.id === p.id); if (i >= 0) { s.providers[i].model = model; store.saveSettings(s); }
+  return { ...p, model };
+}
 /** Direct test of ONE AI (no failover). A pass clears its cooldown / "Key problem" mark; a failure records it. */
 async function testProvider(p) {
   const t0 = Date.now();
   try {
+    p = await ensureModel(p);
     const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 10, timeoutMs: 60000 }));
     router().markOk(p.id);
     return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
   } catch (e) { router().markFailure(p, e); return { ok: false, message: aiConnect.explainError(e, p) }; }
 }
-function activeProvider() {
+function activeProvider(feature) {
   if (!store) return null;
-  return router().current();
+  return router().current(feature || 'browser');
 }
 
 // ---------------- agent operations ----------------
@@ -1251,7 +1265,7 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     // F6: field values are masked/redacted unless the provider is local or the user shares profile data with cloud AIs
     profile: profile || {}, shareValues: !!(local || store.getSettings().shareProfileWithCloud),
   });
-  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000 });
+  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000, onToken: () => {} }); // streamed inside main: if a key hits its limit mid-answer the next AI continues it (aiFailover resume)
   const parsed = agent.parseChatActions(res.text);
   // Drop click proposals for final buttons; they are never allowed.
   parsed.actions = parsed.actions.filter((a) => a.type !== 'click' || (page && page.buttons.some((b) => b.bid === a.bid && b.cls !== 'final')));
@@ -1643,7 +1657,7 @@ function registerIpc() {
 
   handle('settings:get', () => {
     const s = store.getSettings();
-    return { ...s, providers: s.providers.map((p) => ({ ...p, hasKey: store.hasKey(p.id) })), encryptionMode: store.encryptionMode, secretStore: secretStoreInfo(), platform: process.platform, version: app.getVersion() };
+    return { ...s, providers: s.providers.map((p) => ({ ...p, hasKey: store.hasKey(p.id), keyMask: aiKeysLib.maskKey(store.getKey(p.id)), tier: aiKeysLib.tierOf(p, providers.PRESETS, providers.isLocalProvider) })), privateWindow: INCOGNITO, encryptionMode: store.encryptionMode, secretStore: secretStoreInfo(), platform: process.platform, version: app.getVersion() };
   });
   handle('settings:save', (partial) => {
     const s = store.getSettings();
@@ -1664,7 +1678,8 @@ function registerIpc() {
   handle('providers:presets', () => providers.PRESETS);
   handle('providers:save', ({ provider, apiKey }) => {
     const s = store.getSettings();
-    const clean = { id: provider.id || `p${Date.now()}`, presetId: provider.presetId, name: String(provider.name || 'Provider'), type: provider.type, baseUrl: providers.trimSlash(provider.baseUrl), model: provider.model || '', deployment: provider.deployment || '', apiVersion: provider.apiVersion || '', jsonMode: !!provider.jsonMode };
+    const clean = { id: provider.id || `p${Date.now()}`, presetId: provider.presetId, name: String(provider.name || 'Provider'), type: provider.type, baseUrl: providers.trimSlash(provider.baseUrl), model: provider.model || '', deployment: provider.deployment || '', apiVersion: provider.apiVersion || '', jsonMode: !!provider.jsonMode, tier: aiKeysLib.cleanTier(provider.tier), ctxTokens: Number(provider.ctxTokens) > 0 ? Math.min(2000000, Math.floor(Number(provider.ctxTokens))) : undefined };
+    if (INCOGNITO && apiKey !== undefined && apiKey !== null && apiKey !== '__keep__') throw new Error('AI keys cannot be added or changed in a Private or Tor window. Open Settings in a normal Jiv window.');
     if (!['openai', 'azure', 'anthropic', 'gemini', 'ollama', 'mock'].includes(clean.type)) throw new Error('bad provider type');
     const i = s.providers.findIndex((p) => p.id === clean.id);
     if (i >= 0) s.providers[i] = clean; else s.providers.push(clean);
@@ -1674,6 +1689,41 @@ function registerIpc() {
     // v0.7.3: a new AI joins the backup list at its default place (Gemini, Groq, Mistral, OpenRouter, other cloud, local last)
     const row = router().status().rows.find((r) => r.id === clean.id);
     return { ...clean, position: row ? row.position : null, total: router().status().rows.length };
+  });
+  // ---- v0.13.0 keys: bulk paste, Show, Free/Paid label, AI for each feature ----
+  const noKeysHere = () => { if (INCOGNITO) throw new Error('AI keys cannot be added or shown in a Private or Tor window. Open Settings in a normal Jiv window.'); };
+  /** Paste several keys (one per line). The provider is detected from each key; lines it cannot place come back as needsChoice. Keys are saved encrypted, never echoed back. */
+  handle('providers:bulkAdd', ({ text, choices } = {}) => {
+    noKeysHere();
+    const cloud = providers.PRESETS.filter((x) => !x.local && x.type !== 'mock');
+    const parsed = aiKeysLib.parseBulk(String(text || '').slice(0, 60000), { presetIds: cloud.map((x) => x.id) });
+    const s = store.getSettings(); const have = new Set(s.providers.map((p) => store.getKey(p.id)).filter(Boolean));
+    const added = []; const skipped = []; const needsChoice = []; let n = 0;
+    for (const row of parsed.rows.slice(0, 60)) {
+      const pick = row.presetId || (choices && choices[row.line]);
+      const preset = cloud.find((x) => x.id === pick);
+      if (!preset) { needsChoice.push({ line: row.line, masked: row.masked, candidates: row.candidates.length ? row.candidates : cloud.map((x) => x.id) }); continue; }
+      const key = providers.cleanKey(row.key);
+      if (have.has(key)) { skipped.push({ line: row.line, masked: row.masked, reason: 'already saved' }); continue; }
+      const same = s.providers.filter((p) => p.presetId === preset.id).length;
+      const tier = row.tier || preset.tier || 'paid';
+      const prov = { id: `p${Date.now()}${n++}`, presetId: preset.id, name: same ? `${preset.name} · key ${same + 1}` : preset.name, type: preset.type, baseUrl: preset.baseUrl, model: tier === 'free' && preset.id === 'openrouter' ? 'openrouter/free' : '', deployment: '', apiVersion: preset.apiVersion || '', jsonMode: !!preset.jsonMode, tier };
+      s.providers.push(prov); store.setKey(prov.id, key); have.add(key); router().reset(prov.id);
+      added.push({ id: prov.id, name: prov.name, presetId: prov.presetId, tier, masked: row.masked });
+    }
+    store.saveSettings(s); router().config(); // new keys slot into the backup list by default rank
+    return { added, skipped, needsChoice, ignored: parsed.ignored };
+  });
+  /** Show: the only way a full key leaves main – to the Jiv window's own UI, on request, never to web pages, never in private/Tor windows, never logged. */
+  handle('providers:revealKey', (id) => { noKeysHere(); const k = store.getKey(String(id)); if (!k) throw new Error('No key saved for this AI.'); return k; });
+  handle('providers:setTier', ({ id, tier }) => { const s = store.getSettings(); const p = s.providers.find((x) => x.id === id); if (!p) throw new Error('not found'); const t = aiKeysLib.cleanTier(tier); if (!t) throw new Error('bad tier'); p.tier = t; store.saveSettings(s); return t; });
+  handle('aiFeatures:get', () => { const s = store.getSettings(); return { features: aiRoutingLib.normalizeFeatures(s.aiFeatures, s.providers), labels: aiRoutingLib.FEATURE_LABEL, policies: aiRoutingLib.POLICIES, limits: { perMinute: Number(s.aiLimits && s.aiLimits.perMinute) || 0 } }; });
+  handle('aiFeatures:save', (patch) => {
+    const s = store.getSettings(); const cur = aiRoutingLib.normalizeFeatures(s.aiFeatures, s.providers);
+    for (const f of aiRoutingLib.FEATURES) if (patch && patch[f] && typeof patch[f] === 'object') cur[f] = { ...cur[f], ...patch[f] };
+    s.aiFeatures = aiRoutingLib.normalizeFeatures(cur, s.providers);
+    if (patch && patch.limits && typeof patch.limits === 'object') { const n = Math.floor(Number(patch.limits.perMinute)); s.aiLimits = { perMinute: n > 0 ? Math.min(600, n) : 0 }; }
+    store.saveSettings(s); return { features: s.aiFeatures };
   });
   handle('providers:delete', (id) => { const s = store.getSettings(); s.providers = s.providers.filter((p) => p.id !== id); if (s.activeProviderId === id) s.activeProviderId = null; store.saveSettings(s); store.setKey(id, null); router().reset(id); router().config(); }); // the next AI in the backup list takes over
   // "Use this AI" = move it to the top of the backup list (and turn it on)
@@ -1997,7 +2047,7 @@ app.whenReady().then(async () => {
   slotMon = createSlotMonitor({ isPaused: (tabId) => challenges.paused(tabId) || !(aiMode && aiMode.isAssisted()), store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers: aiProviders, SMOKE, send });
-  trading = createTrading({ store, isPackaged: app.isPackaged, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: aiProviders, activeProvider, aiAssisted: () => !!(aiMode && aiMode.isAssisted()), userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
+  trading = createTrading({ store, isPackaged: app.isPackaged, electron: { BrowserWindow, ipcMain, dialog, Notification, session, screen, globalShortcut, shell }, appMetrics: () => app.getAppMetrics(), providers: tradeProviders, activeProvider: () => activeProvider('trade'), aiAssisted: () => !!(aiMode && aiMode.isAssisted()), userData: app.getPath('userData'), SMOKE, openConnectAI: () => { send('menu:route', { route: 'connectAI' }); if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.focus(); } }, // smoke runs use a fixed in-session IST clock (Wed 14 Oct 2026 11:00 IST + elapsed) so paper orders and screenshots are deterministic
     ...(SMOKE ? { now: ((t0) => () => Date.parse('2026-10-14T05:30:00Z') + (Date.now() - t0))(Date.now()) } : {}), preload: path.join(__dirname, '..', 'preload', 'trading-preload.js'), html: path.join(__dirname, '..', 'renderer', 'trading', 'index.html'), icon: branding.iconPath() });
   global.__trading = trading;
   agentHost = createAgentHost({ trading, store, kb, providers: aiProviders, files, send, activeTab, createTab: (u) => { aiMode.assert('opening a tab for the agent'); return createTab(u); }, scan, plan, fill, click, allowed: () => aiMode.isAssisted() && !challenges.paused((activeTab() || {}).id), capture: cap, slots: slotMon, checklistGet,
