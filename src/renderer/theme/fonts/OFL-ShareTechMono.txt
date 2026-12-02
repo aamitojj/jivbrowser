@@ -1,5 +1,11 @@
 Copyright (c) 2012, Carrois Type Design, Ralph du Carrois (www.carrois.com post@carrois.com), with Reserved Font Name 'Share'
 
+Modification notice (Jiv Browser): the file jiv-hud-mono-latin-400-normal.woff2 is a Modified Version of
+Share Tech Mono (Latin subset, WOFF2). Because 'Share' is a Reserved Font Name, the modified font is renamed
+"Jiv HUD Mono" (PostScript name JivHUDMono-Regular) and is not presented under the Reserved Font Name.
+The copyright notice in the font (name ID 0) and this license are kept unchanged.
+
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 http://scripts.sil.org/OFL

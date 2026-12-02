@@ -1,12 +1,12 @@
 /* v0.13 HUD splash: near-black, red visor glow, scanlines (static; the bar is the only animation) */
 @font-face { font-family: 'Orbitron'; font-weight: 900; src: url('theme/fonts/orbitron-latin-900-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Share Tech Mono'; font-weight: 400; src: url('theme/fonts/share-tech-mono-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Jiv HUD Mono'; font-weight: 400; src: url('theme/fonts/jiv-hud-mono-latin-400-normal.woff2') format('woff2'); }
 html, body { margin: 0; height: 100%; font-family: 'Orbitron', "Segoe UI", system-ui, sans-serif; background: radial-gradient(ellipse at 50% 36%, rgba(255, 26, 26, .18) 0%, rgba(255, 26, 26, 0) 55%), linear-gradient(180deg, #0d0f12, #050607); color: #eef1f4; -webkit-app-region: drag; user-select: none; overflow: hidden; }
 body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 1px solid #3a1010; box-sizing: border-box; position: relative; }
 body::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .03) 0 1px, transparent 1px 3px); }
 #logo { height: 150px; display: flex; align-items: center; }
 h1 { margin: 14px 0 0; font-size: 19px; font-weight: 900; letter-spacing: 4px; text-transform: uppercase; text-shadow: 0 0 14px rgba(255, 26, 26, .35); }
-#ver { margin: 0; font-family: 'Share Tech Mono', ui-monospace, monospace; font-size: 12px; color: #a3abb5; letter-spacing: 1px; }
+#ver { margin: 0; font-family: 'Jiv HUD Mono', ui-monospace, monospace; font-size: 12px; color: #a3abb5; letter-spacing: 1px; }
 #bar { width: 140px; height: 3px; background: #2a1010; overflow: hidden; margin-top: 10px; }
 #bar i { display: block; width: 40%; height: 100%; background: #ff1a1a; box-shadow: 0 0 8px #ff1a1a; animation: sp-load 1.2s ease-in-out infinite; will-change: transform; }
 @keyframes sp-load { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }

@@ -8,13 +8,13 @@
 @font-face { font-family: 'Rajdhani'; font-weight: 500; font-display: swap; src: url('fonts/rajdhani-latin-500-normal.woff2') format('woff2'); }
 @font-face { font-family: 'Rajdhani'; font-weight: 600; font-display: swap; src: url('fonts/rajdhani-latin-600-normal.woff2') format('woff2'); }
 @font-face { font-family: 'Rajdhani'; font-weight: 700; font-display: swap; src: url('fonts/rajdhani-latin-700-normal.woff2') format('woff2'); }
-@font-face { font-family: 'Share Tech Mono'; font-weight: 400; font-display: swap; src: url('fonts/share-tech-mono-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Jiv HUD Mono'; font-weight: 400; font-display: swap; src: url('fonts/jiv-hud-mono-latin-400-normal.woff2') format('woff2'); }
 
 body.hud {
   --hud-bg: #07080a; --hud-bg2: #0c0e11; --hud-panel: #121419; --hud-panel2: #191c22; --hud-line: #2a2f37; --hud-edge: #4b535e;
   --hud-ink: #eceef1; --hud-mut: #a3abb5; --hud-acc: #ff1a1a; --hud-acc-2: #ff5252; --hud-acc-bg: rgba(255, 26, 26, .13); --hud-glow: rgba(255, 26, 26, .5);
   --hud-pos: #27e6c4; --hud-neg: #ff5c5c; --hud-warn: #ffb02e;
-  --hud-font: 'Rajdhani', 'Bahnschrift', 'Segoe UI', system-ui, sans-serif; --hud-head: 'Orbitron', 'Rajdhani', sans-serif; --hud-mono: 'Share Tech Mono', 'JetBrains Mono', ui-monospace, monospace;
+  --hud-font: 'Rajdhani', 'Bahnschrift', 'Segoe UI', system-ui, sans-serif; --hud-head: 'Orbitron', 'Rajdhani', sans-serif; --hud-mono: 'Jiv HUD Mono', 'JetBrains Mono', ui-monospace, monospace;
   --cut: 7px; --clip: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
   /* browser chrome tokens */
   --bg: var(--hud-bg2); --strip: var(--hud-bg); --strip-hover: #15181d; --surface: var(--hud-panel); --ink: var(--hud-ink); --muted: var(--hud-mut); --line: var(--hud-line);

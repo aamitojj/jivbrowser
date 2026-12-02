@@ -27,7 +27,7 @@ test('contrast: HUD text tokens reach WCAG AA (4.5:1) on the darkest and lightes
 
 test('fonts: local OFL woff2 only (no CDN/@import), licences shipped, CSPs allow self fonts', () => {
   const dir = path.join(ROOT, 'src/renderer/theme/fonts'); const files = fs.readdirSync(dir);
-  for (const f of ['orbitron-latin-900-normal.woff2', 'rajdhani-latin-600-normal.woff2', 'share-tech-mono-latin-400-normal.woff2', 'OFL-Orbitron.txt', 'OFL-Rajdhani.txt', 'OFL-ShareTechMono.txt']) assert.ok(files.includes(f), f);
+  for (const f of ['orbitron-latin-900-normal.woff2', 'rajdhani-latin-600-normal.woff2', 'jiv-hud-mono-latin-400-normal.woff2', 'OFL-Orbitron.txt', 'OFL-Rajdhani.txt', 'OFL-ShareTechMono.txt']) assert.ok(files.includes(f), f);
   for (const f of files.filter((x) => x.endsWith('.txt'))) assert.match(fs.readFileSync(path.join(dir, f), 'utf8'), /SIL Open Font License/);
   for (const f of ['src/renderer/theme/hud.css', 'src/renderer/theme/hud-internal.css', 'src/renderer/splash.css']) { const c = read(f); assert.ok(!/https?:\/\/|@import/.test(c), f + ' has no remote URL'); }
   assert.match(read('src/main/internal.js'), /font-src 'self'/); assert.match(read('src/renderer/popup.html'), /font-src 'self'/); assert.match(read('src/renderer/splash.html'), /font-src 'self'/);
