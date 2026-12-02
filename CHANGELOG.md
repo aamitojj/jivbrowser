@@ -1,3 +1,35 @@
+## 0.13.0 — unreleased (local build for QA)
+
+### Quick scalp (Trade ▸ ⚡ Quick scalp)
+- Book a small profit per share right after the open, Kite-style minimal: symbol, ₹ profit / ₹ stop-loss per share (default ₹0.50 / ₹0.50), quantity or capital, Buy / Sell / Auto direction, **Arm for 09:15** or **Start now**, one status line.
+- On fill Jiv places the target LIMIT and the SL-M at once as a one-cancels-other pair (mock: fill → exit orders sent in well under 50 ms).
+- Zerodha charges, break-even and "net after charges" shown before you start (SAIL 1000 @ ₹164, +₹0.50 → ₹500.00 gross − ₹105.49 charges = ₹394.51 net; stop costs ₹605.45).
+- Optional auto-repeat (OFF by default) with a hard cap on rounds; every round obeys the usual limits.
+
+### Backup trades (failover)
+- Up to 8 backup symbols (or auto-ranked from the closing / pre-open analysis). If the entry is rejected (margin / freeze / circuit), not filled within N s, the price runs away by N ticks, an early stop-loss hits, or the pre-open gap breaks the plan, leftovers are cancelled and the next backup fires at once – **inside the same ₹ risk budget, never more**, one position at a time, max attempts (≤ 5), every switch logged with its reason.
+
+### Speed at the open
+- The 09:15 queue pre-warms the connection and spins the last milliseconds; `scripts/bench-open.js` measures fire jitter, place latency, fill → exit and failover switch time against the mock.
+
+### Closing analysis + pre-open board
+- After 15:00 / the close: OHLC, VWAP, close location, last-30-min volume and trend, gap risk → ranks tomorrow's primaries and backups ("Use as symbols + backups").
+- 09:00–09:15: pre-open board (IEP gap vs yesterday, buy/sell imbalance); between 09:08 and 09:14 Jiv auto-adjusts Auto direction and re-ranks backups (Apply, or leave it to auto-adjust).
+
+### AI in trades: Off / Suggest / Assist
+- Suggest shows the AI's pick and reason; Assist may choose direction and backup order. AI never invents prices or raises risk – every suggestion is validated against live quotes and your limits, with its reason shown. PAPER stays the default; LIVE asks for confirmation that names AI Assist.
+
+### New look: red HUD
+- New default theme "HUD (red)": aggressive red-on-black, angular clipped panels, techy fonts (Orbitron, Rajdhani, Share Tech Mono – bundled locally under the SIL OFL, no CDN), across tabs, address bar, new tab, side panel, settings, Trade, Jiv Search, ITR and all jiv:// pages. Profit is cyan-green with ▲, loss red with ▼; text contrast ≥ 4.5:1; honours "reduce motion"; no heavy blur.
+- Tor windows keep a violet accent so they can't be confused with normal windows; Incognito stays dark. Light / dark themes remain in Settings ▸ Appearance (existing profiles move to HUD once; a later choice sticks).
+- New original icon (angular visor "J" with a red eye): app icon, multi-size ICO, taskbar animation frames, installer sidebar/header art, animated logo, and an SVG line-icon set for the toolbar.
+
+### QA (mock Kite + unpackaged only)
+- `JIV_QA_OPEN_AT=<epoch ms>` / `JIV_QA_OPEN_IN=<s>`: simulated market open on a virtual clock (pre-open board, 09:15 queue and Quick scalp follow it). Mock Kite: `--open-at`, `--open-stream-all`, pre-open IEP quotes, `--qa-faults` (margin rejects, slow fills, run-aways). `JIV_CAPTURE_DIR` writes read-only UI screenshots.
+
+### Safety
+- Unchanged: PAPER by default, LIVE needs explicit confirmation, kill switch, per-order / per-day limits, automation is labelled. Nothing is ever placed beyond the risk you set.
+
 ## 0.12.0 — unreleased (local build for QA)
 
 ### Final desktop QA fixes
