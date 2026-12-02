@@ -127,6 +127,13 @@ function createTrading(deps) {
   const qaClosedEnv = !!MOCK_KITE && (process.env.JIV_QA_MARKET_CLOSED === '1' || process.env.JIV_QA_MARKET_OPEN === '0');
   const QA = Object.freeze({ marketOpen: !!MOCK_KITE && !qaClosedEnv && process.env.JIV_QA_MARKET_OPEN === '1', marketClosed: qaClosedEnv, seed: !!MOCK_KITE && process.env.JIV_QA_SEED === '1' });
   market.setQaMarketOpen(QA.marketOpen); market.setQaMarketClosed(QA.marketClosed);
+  // v0.13 QA (mock only): JIV_QA_OPEN_IN=<s> / JIV_QA_OPEN_AT=<epoch ms> → simulated opening (pre-open board + 09:08–09:14 adjust,
+  // then the 09:15:00 queue fires at that moment); JIV_QA_FAULTS=1 → PAPER entries on TCS are margin-rejected, HDFCBANK
+  // circuit-rejected and BHARTIARTL fill slowly, so the backup-trade failover can be watched (the mock's --qa-faults does the same for LIVE-on-mock).
+  const qaOpenAt = MOCK_KITE && !QA.marketOpen && !QA.marketClosed ? (Number(process.env.JIV_QA_OPEN_AT) || (Number(process.env.JIV_QA_OPEN_IN) > 0 ? Date.now() + Number(process.env.JIV_QA_OPEN_IN) * 1000 : 0)) : 0;
+  if (qaOpenAt > Date.now()) { market.setQaOpenAt(qaOpenAt); console.warn(`[jiv-trade] QA simulated open at ${new Date(qaOpenAt + 5.5 * 3600e3).toISOString().slice(11, 23)} IST (in ${Math.round((qaOpenAt - Date.now()) / 1000)} s)`); }
+  const qaFaultsOn = !!MOCK_KITE && process.env.JIV_QA_FAULTS === '1';
+  if (qaFaultsOn) { paper.faults = (o) => require('../../shared/trading/qaFaults').faultFor(o); console.warn('[jiv-trade] QA faults ON (PAPER): TCS margin reject · HDFCBANK circuit reject · BHARTIARTL slow fill'); }
   if (QA.marketOpen || QA.marketClosed || QA.seed) console.warn(`[jiv-trade] QA switches: market ${QA.marketOpen ? 'OPEN override' : QA.marketClosed ? 'CLOSED override' : 'real clock'} · paper seed ${QA.seed ? 'ON' : 'off'}`);
   if (MOCK_KITE) console.warn(`[jiv-trade] MOCK Kite active (unpackaged QA build): REST ${MOCK_KITE.root} · WS ${MOCK_KITE.ws || '-'} · login ${MOCK_KITE.login || '-'}`);
   const kiteOpts = () => (MOCK_KITE ? { root: MOCK_KITE.root, ca: MOCK_KITE.ca } : {});
@@ -145,6 +152,10 @@ function createTrading(deps) {
     cancel: (id) => exec.cancel(String(id)),
     quote: (ex, sym) => scalpQuote(ex, sym),
     onChange: (l) => push('trd:scalp', l),
+    canTrade: () => market.status(now(), 'NSE').session === 'open',
+    fallback: () => exec.poll(), // REST order-book check when a LIVE entry's WebSocket postback is late
+    // a backup took over: make sure its ticks flow (quotes, run-away check, paper fills)
+    onSwitch: (sc, { token }) => { if (token && !wanted().includes(Number(token))) { posSubs.add(Number(token)); resubscribe(); } },
     log: (e) => { audit({ ...e, live: S.mode === 'live' }); if (e.latency) console.warn(`[jiv-trade] scalp ${e.symbol}: target+SL sent ${e.latency.fillToSentMs} ms after the fill event, acked ${e.latency.fillToAckMs} ms`); if (e.critical) notify('Quick scalp', e.text, true); },
   });
   function scalpQuote(ex, sym) {
@@ -311,6 +322,7 @@ function createTrading(deps) {
     if (goal && !u.gtt) { try { goal.onOrderUpdate(u); } catch { /* ignore */ } }
     if (u.gtt) { for (const p of planner.list()) if (p.gttId === u.gtt) planner.onGttStatus(p.id, u.status); return; }
     await doActions(planner.onOrderUpdate(u));
+    if (u && u.status === 'REJECTED') planFailover(u).catch((e) => audit({ kind: 'planFailover', error: e.message }));
     try { await ocoOnUpdate(u); } catch { /* ignore */ }
     const ro = ruleOrders.get(String(u.order_id));
     if (ro) {
@@ -787,6 +799,12 @@ function createTrading(deps) {
       try { const r = await aiAsk(profitPlan.AI_PROMPT, profitPlan.aiPayload(p)); Object.assign(p, profitPlan.applyAi(p, r.text, { isSafe: aiTextIsSafe }), { aiProvider: r.provider }); } catch (e) { p.aiError = `AI ranking failed (${e.message}) – showing the rule-based ranking.`; }
     } else p.aiError = !aiOn() ? 'AI is off (Normal mode): calculator and rule-based ranking only.' : 'No AI connected: rule-based ranking.';
     audit({ kind: 'profitPlan', action: 'build', profit: prefs.profit, maxRiskTrade: prefs.maxRiskTrade, candidates: p.candidates.length, ranking: p.ranking });
+    // v0.13: the closing analysis feeds the plan – each candidate shows its closing read; the ones outside the day plan are
+    // ranked as backups (closing direction agreeing with the trade first, high gap risk last)
+    const cm = new Map(((closingCache && closingCache.rows) || []).map((r) => [r.symbol, r]));
+    for (const c of p.candidates) { const r = cm.get(c.symbol); if (r) c.closing = { score: r.score, side: r.side, closeLoc: r.closeLoc, gapRisk: r.gapRisk, why: r.why.slice(0, 3), aiNote: r.aiNote || null }; }
+    const agree = (c) => (c.closing ? (c.closing.side === c.side ? Math.abs(c.closing.score) : -Math.abs(c.closing.score) / 2) * (c.closing.gapRisk === 'high' ? 0.5 : 1) : 0);
+    p.backups = p.candidates.filter((c) => !c.inDayPlan && c.qty > 0).sort((a, b) => agree(b) - agree(a)).map((c) => c.symbol).slice(0, 8);
     p.nextOpen = nextSessionDate(); annotateSent(p); lastProfitPlan = p; return p;
   }
   // v0.12 QA round 2 (#3): every placed / queued plan row is remembered (survives tab switches and restarts) so it cannot be
@@ -815,12 +833,19 @@ function createTrading(deps) {
   /** Place one or all (day plan) candidates of the last plan as Planner brackets. queue=true holds the entry until the next 09:15. */
   // ---------- Quick scalp IPC ----------
   const SCALP_ALGO = 'Auto-repeat makes Jiv place orders by itself – that is automated (algo) trading under SEBI\'s retail algo framework. Self-built, own-account strategies under 10 orders/second need no exchange registration (Zerodha tags them with a generic algo ID); Jiv stays at ≤ 8/s. LIVE API orders are accepted only from your whitelisted static IP (Kite Connect developer console → Profile → IP Whitelist). You are responsible for the trades.';
-  function scalpPrefs() { return { profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'limit', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0, entryTimeoutS: 5, qty: 0, capital: 0, symbols: '', ...(S.scalpPrefs || {}) }; }
+  function scalpPrefs() { return { profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'limit', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0, entryTimeoutS: 5, qty: 0, capital: 0, symbols: '', backups: '', autoBackups: true, failover: { ...scalpMod.failover.DEFAULTS }, ...(S.scalpPrefs || {}) }; }
+  /** Ranked backup list for a slot: the user's list, else the pre-open board / closing ranking / watchlist order (never another slot's primary). */
+  function scalpBackupList(txt, { primaries = [], auto = true } = {}) {
+    const own = scalpSyms(txt, scalpMod.failover.LIMITS.maxBackups); const skip = new Set(primaries);
+    let ranked = own.length ? own : [];
+    if (!ranked.length && auto) ranked = rankedOpeningSymbols().filter((x) => !skip.has(x));
+    return ranked.filter((x) => !skip.has(x) && findSym('NSE', x)).slice(0, scalpMod.failover.LIMITS.maxBackups).map((sym) => { const i = findSym('NSE', sym); const q = scalpQuote('NSE', sym); return { exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, why: backupWhy(sym) }; });
+  }
   function scalpState() {
     const wl = (S.watchlists[0] && S.watchlists[0].items) || [];
-    return { list: scalper.list(), prefs: scalpPrefs(), watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: require('../../shared/trading/openQueue').nextOpen(now() + (timeSync ? timeSync.offset : 0)), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
+    return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), ai: closingCache.ai || null, reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
   }
-  const scalpSyms = (txt) => [...new Set(String(txt || '').toUpperCase().split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))].slice(0, scalpMod.LIMITS.maxList);
+  const scalpSyms = (txt, max = scalpMod.LIMITS.maxList) => [...new Set(String(txt || '').toUpperCase().split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))].slice(0, max);
   function scalpMath(o) {
     const out = [];
     for (const sym of scalpSyms(o.symbols)) {
@@ -832,13 +857,15 @@ function createTrading(deps) {
     return { rows: out, example: { symbol: 'SAIL', price: 164, qty: 1000, gross: ex.gross, charges: ex.charges, net: ex.net, lossAtSl: ex.lossAtSl, breakdown: ex.breakdown } };
   }
   /** Create the scalps (one per symbol) and Arm them for 09:15:00 IST (NTP-corrected open queue) or Start now. */
-  async function scalpGo({ symbols, qty, capital, profit, sl, side, entryHow, preTarget, repeat, dailyTarget, maxLoss, entryTimeoutS = 5, when = 'open', algoAck = false, isTrusted } = {}) {
+  async function scalpGo({ symbols, qty, capital, profit, sl, side, entryHow, preTarget, repeat, dailyTarget, maxLoss, entryTimeoutS = 5, when = 'open', algoAck = false, backups = '', autoBackups = true, failover = {}, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Quick scalp needs a real click.');
     if (guard.killed) throw new Error('Kill switch is ON – resume first.');
     const syms = scalpSyms(symbols); if (!syms.length) throw new Error('Enter a symbol (or up to 5, comma-separated).');
     const rep = Math.max(0, Math.min(scalpMod.LIMITS.maxRepeat, Math.floor(Number(repeat) || 0)));
-    if (rep > 0 && S.mode === 'live' && !algoAck) throw new Error('Auto-repeat is automated trading: tick "I understand" under Auto-repeat first.');
-    S.scalpPrefs = { profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', ') }; save();
+    const foCfg = scalpMod.failover.normCfg(failover);
+    const bl = foCfg.enabled ? scalpBackupList(backups, { primaries: syms, auto: autoBackups !== false }) : [];
+    if (S.mode === 'live' && !algoAck && (rep > 0 || bl.length || scalpAiAssist())) throw new Error('Auto-repeat, backup trades and AI Assist are automated trading: tick "I understand" under Automation first.');
+    S.scalpPrefs = { profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', '), backups: String(backups || ''), autoBackups: autoBackups !== false, failover: foCfg }; save();
     const mst = market.status(now(), 'NSE'); const open = mst.session === 'open';
     if (when === 'now' && !open) throw new Error(`${mst.label} – use "Arm for 09:15".`);
     const capEach = Number(capital) > 0 ? Number(capital) / syms.length : 0;
@@ -848,19 +875,159 @@ function createTrading(deps) {
     for (const sym of syms) {
       const i = findSym('NSE', sym); if (!i) throw new Error(`${sym} is not in the instrument list.`);
       const q = scalpQuote('NSE', sym);
-      const s = scalper.add({ exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, price: q.ltp, qty, capital: capEach, profit, sl, side, entryHow, preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutMs: Math.round((Number(entryTimeoutS) || 0) * 1000) });
-      if (!wanted().includes(Number(i.instrument_token))) { posSubs.add(Number(i.instrument_token)); resubscribe(); }
+      const s = scalper.add({ exchange: 'NSE', tradingsymbol: sym, instrument_token: i.instrument_token, tick: q.tickSize, lot: q.lot, price: q.ltp, qty, capital: capEach, profit, sl, side, entryHow, preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutMs: Math.round((Number(entryTimeoutS) || 0) * 1000), backups: bl, failover: foCfg });
+      for (const tok of [i.instrument_token, ...bl.map((b) => b.instrument_token)]) if (tok && !wanted().includes(Number(tok))) posSubs.add(Number(tok));
+      resubscribe();
       if (when === 'now') { await scalper.start(s.id); }
       else {
         const ph = { exchange: 'NSE', tradingsymbol: sym, transaction_type: side === 'SELL' ? 'SELL' : 'BUY', quantity: s.qty, product: 'MIS', order_type: 'LIMIT', price: q.ltp || 0, validity: 'DAY' };
+        // v0.13 speed: pre-validate now (limits, Discipline Lock, instrument) so 09:15 never discovers a block; LIVE also checks the margin
+        const pre = guard.check(ph, { ltp: q.ltp, exit: false, allowAfterHours: true });
+        if (!pre.ok && pre.code !== 'hours' && pre.code !== 'rate') { scalper.remove(s.id); throw new Error(`${sym}: ${pre.reason} – fix it before arming.`); }
+        if (S.mode === 'live') { try { const mg = await marginFor({ order: { ...ph } }); if (mg && mg.available != null && mg.required > mg.available) scalper.note(scalper.get(s.id), `Margin check: needs ₹${mg.required.toFixed(2)}, ₹${Number(mg.available).toFixed(2)} free – the primary may be rejected${bl.length ? '; backups are ready' : ''}.`); } catch { /* checked again by Zerodha at 09:15 */ } }
         const it = desk.queue.add({ order: ph, mode: S.mode, label: `⚡ Quick scalp ${sym} ${side} ${s.qty} · +₹${s.profit.toFixed(2)}`, scalp: s.id });
         scalper.markQueued(s.id, { at: it.at, tag: it.tag, queueId: it.id });
       }
-      audit({ kind: 'scalp', action: when === 'now' ? 'start' : 'arm', live: S.mode === 'live', symbol: sym, side, qty: s.qty, profit: s.profit, sl: s.sl, repeat: rep, preTarget: !!preTarget });
+      audit({ kind: 'scalp', action: when === 'now' ? 'start' : 'arm', live: S.mode === 'live', symbol: sym, side, qty: s.qty, profit: s.profit, sl: s.sl, repeat: rep, preTarget: !!preTarget, backups: bl.map((b) => b.tradingsymbol), failover: foCfg });
       made.push(s.id);
     }
     if (S.mode === 'live') startWarm();
     return { ...scalpState(), made };
+  }
+  // ---------- v0.13 AI in trades: Off / Suggest / Assist (effective only in AI mode with an AI connected) ----------
+  const tradeAiLib = require('../../shared/trading/tradeAi');
+  const sessionsLib = require('../../shared/trading/sessions');
+  function tradeAi() { const e = tradeAiLib.effective(S.tradeAi || 'suggest', { aiMode: aiOn(), provider: !!(activeProvider && activeProvider()) }); return { ...e, labels: tradeAiLib.LABELS, levels: tradeAiLib.LEVELS }; }
+  const scalpAiAssist = () => tradeAi().level === 'assist';
+  function setTradeAi({ level, isTrusted } = {}) {
+    if (!isTrusted || !recentInput('trading')) throw new Error('Changing the AI level needs a real click.');
+    S.tradeAi = tradeAiLib.normLevel(level); save(); audit({ kind: 'tradeAi', level: S.tradeAi, effective: tradeAi().level }); return tradeAi();
+  }
+  // ---------- v0.13 closing analysis (15:00–15:30 and after the close) ----------
+  let closingCache = S.closing || null; let closingBusy = null;
+  function closingSymbols() {
+    const set = new Set(); for (const w of S.watchlists) for (const it of w.items) if ((it.exchange || 'NSE') === 'NSE') set.add(it.tradingsymbol);
+    for (const x of scalpSyms(scalpPrefs().symbols, 10)) set.add(x); for (const x of scalpSyms(scalpPrefs().backups, 10)) set.add(x);
+    return [...set].filter((x) => { const i = findSym('NSE', x); return i && (i.instrument_type || 'EQ') === 'EQ'; }).slice(0, 40);
+  }
+  async function closingScan({ reason = 'manual', ai = true } = {}) {
+    if (closingBusy) return closingBusy;
+    closingBusy = (async () => {
+      const t0 = Date.now(); const syms = closingSymbols(); const rows = []; const prof = Number(scalpPrefs().profit) || 0.5;
+      await pool(syms, TOMORROW_CONCURRENCY, async (sym) => {
+        const i = findSym('NSE', sym); let intraday = []; let daily = [];
+        try { daily = await history(i.instrument_token, 'day', 60); } catch { daily = []; }
+        try { intraday = await history(i.instrument_token, '5minute', 4); } catch { intraday = []; }
+        const tr = tomorrowCache && tomorrowCache.rows ? tomorrowCache.rows.find((r) => r.symbol === sym) : null;
+        rows.push(sessionsLib.closingRow({ symbol: sym, intraday, daily, eventRisk: tr ? tr.eventRisk : null, profit: prof }));
+      });
+      let rank = sessionsLib.rankClosing(rows);
+      const ta = tradeAi();
+      if (ai && ta.level !== 'off') { try { const r = await aiAsk(tradeAiLib.CLOSING_PROMPT, tradeAiLib.closingPayload(rank)); rank = { ...tradeAiLib.applyClosing(rank, r.text, { isSafe: aiTextIsSafe }), aiProvider: r.provider }; } catch (e) { rank.ai = { ok: false, why: `AI ranking failed (${String(e.message).slice(0, 80)}) – rule ranking.` }; } }
+      else rank.ai = { ok: false, why: ta.why };
+      const out = { ...rank, at: now(), reason, session: market.status(now(), 'NSE').session, buildMs: Date.now() - t0, label: 'Ideas, not investment advice.' };
+      closingCache = out; S.closing = out; save(); push('trd:closing', out); audit({ kind: 'closing', reason, symbols: syms.length, primaries: out.primaries, ai: !!(out.ai && out.ai.ok) });
+      return out;
+    })();
+    try { return await closingBusy; } finally { closingBusy = null; }
+  }
+  /** Opening candidates in rank order: pre-open board (if fresh), else the closing ranking, else the watchlist. */
+  function rankedOpeningSymbols() {
+    const out = []; const add = (x) => { if (x && !out.includes(x)) out.push(x); };
+    if (preopenCache && now() - preopenCache.at < 15 * 60e3) for (const r of preopenCache.rows) if (r.gapOk) add(r.symbol);
+    if (closingCache && closingCache.rows) for (const r of closingCache.rows) add(r.symbol);
+    for (const w of S.watchlists) for (const it of w.items) if ((it.exchange || 'NSE') === 'NSE') add(it.tradingsymbol);
+    return out.filter((x) => { const i = findSym('NSE', x); return i && (i.instrument_type || 'EQ') === 'EQ'; });
+  }
+  function backupWhy(sym) {
+    const p = preopenCache && preopenCache.rows.find((r) => r.symbol === sym); const c = closingCache && closingCache.rows && closingCache.rows.find((r) => r.symbol === sym);
+    const w = []; if (p && p.gapPct != null) w.push(`pre-open ${p.gapPct >= 0 ? '+' : ''}${p.gapPct}%`); if (c) w.push(`closing score ${c.score > 0 ? '+' : ''}${c.score}`); if (c && c.aiNote) w.push('AI: ' + c.aiNote);
+    return w.join(' · ') || 'watchlist order';
+  }
+  // ---------- v0.13 pre-open board (09:00–09:08 order entry, 09:08–09:12 discovery, 09:12–09:15 buffer) ----------
+  let preopenCache = null; let preopenBusy = null; let preTimer = null;
+  async function preopenRows(syms) {
+    if (kite) { try { const q = await quotes(syms.map((s) => 'NSE:' + s)); const rows = preopen.fromKite(q); if (rows.length) return rows; } catch { /* fall back to ticks */ } }
+    return syms.map((sym) => { const i = findSym('NSE', sym); const t = i && lastTick.get(Number(i.instrument_token)); if (!t || !t.ohlc || !t.ohlc.close) return null; return preopen.row(sym, t.ohlc.open || t.last_price, t.ohlc.close, t.total_buy_quantity || 0, t.total_sell_quantity || 0, t.volume_traded || 0, { source: 'ticks' }); }).filter(Boolean);
+  }
+  async function preopenRun({ apply = true, reason = 'timer' } = {}) {
+    if (preopenBusy) return preopenBusy;
+    preopenBusy = (async () => {
+      const clock = market.preopenClock(now());
+      const queued = scalper.list().filter((s) => s.state === 'queued');
+      const armed = queued.map((s) => ({ id: s.id, symbol: s.tradingsymbol, side: s.side, sl: s.sl, qty: s.qty, backups: s.backups.map((b) => b.tradingsymbol) }));
+      const syms = [...new Set([...armed.map((a) => a.symbol), ...armed.flatMap((a) => a.backups), ...rankedOpeningSymbols().slice(0, 15)])].slice(0, 40);
+      const rows = await preopenRows(syms);
+      const closingMap = new Map(((closingCache && closingCache.rows) || []).map((r) => [r.symbol, r]));
+      const board = sessionsLib.preopenBoard({ rows, armed, closing: closingMap, gapMaxPct: scalpPrefs().failover.gapMaxPct, clock, cues: tomorrowCache ? tomorrowCache.cues : null });
+      const ta = tradeAi(); board.ai = { level: ta.level, why: ta.why };
+      const adjustWindow = (clock.phase === 'discovery' || clock.phase === 'buffer') && clock.msToOpen >= 2000;
+      if (ta.level !== 'off' && armed.length && (adjustWindow || reason === 'manual')) {
+        try {
+          const r = await aiAsk(tradeAiLib.PREOPEN_PROMPT, tradeAiLib.preopenPayload(board, armed));
+          const v = tradeAiLib.validatePreopen(r.text, { board, armed, isSafe: aiTextIsSafe }); board.ai = { ...board.ai, provider: r.provider, ...v };
+        } catch (e) { board.ai.error = `AI unavailable (${String(e.message).slice(0, 80)}) – rules apply.`; }
+      }
+      if (apply && adjustWindow) {
+        const phase = clock.phase; const aiDec = board.ai && board.ai.ok && ta.level === 'assist' ? new Map(board.ai.decisions.map((d) => [d.id, d])) : null;
+        for (const a of board.actions) {
+          const d = aiDec && aiDec.get(a.id); const use = d ? { action: d.action, side: d.side, why: d.overridden ? a.why : [...a.why], backups: d.backups, by: 'ai', reason: d.reason } : { action: a.action, side: a.side, why: a.why, backups: a.backups, by: 'rules' };
+          const v = scalper.preopenApply(a.id, { ...use, phase });
+          if (v && v.state === 'stopped') { const s = scalper.get(a.id); if (s && s.queueId) desk.queue.remove(s.queueId); }
+          if (v) audit({ kind: 'preopen', id: a.id, symbol: a.symbol, action: use.action, side: use.side, by: use.by, phase, live: S.mode === 'live' });
+        }
+      }
+      preopenCache = board; push('trd:preopen', board); return board;
+    })();
+    try { return await preopenBusy; } finally { preopenBusy = null; }
+  }
+  /** Suggest level: the user clicks "Apply" on one AI/rule suggestion. */
+  function preopenApplyOne({ id, isTrusted } = {}) {
+    if (!isTrusted || !recentInput('trading')) throw new Error('Applying a suggestion needs a real click.');
+    const b = preopenCache; if (!b) throw new Error('No pre-open board yet.');
+    const d = (b.ai && b.ai.decisions || []).find((x) => x.id === id); const a = b.actions.find((x) => x.id === id); const use = d || a; if (!use) throw new Error('No suggestion for that trade.');
+    const v = scalper.preopenApply(id, { action: use.action, side: use.side, why: use.why || a.why, backups: use.backups, by: d ? 'ai' : 'rules', reason: d ? d.reason : null, phase: 'manual-' + now() });
+    if (v && v.state === 'stopped') { const s = scalper.get(id); if (s && s.queueId) desk.queue.remove(s.queueId); }
+    audit({ kind: 'preopen', id, action: use.action, by: d ? 'ai-suggest-click' : 'rules-click' }); return scalpState();
+  }
+  function preopenLoop() {
+    const clock = market.preopenClock(now()); const active = ['order-entry', 'discovery', 'buffer'].includes(clock.phase);
+    if (active) preopenRun({ apply: true }).catch((e) => audit({ kind: 'preopen', error: e.message }));
+    // closing window: refresh the closing analysis every 10 min 15:00–15:30 and once after the close
+    const t = market.ist(now()); const st = market.status(now(), 'NSE');
+    if (kite && !market.qaState().openAt && st.session !== 'weekend' && st.session !== 'holiday') {
+      const inWin = t.min >= 15 * 60 && t.min < 15 * 60 + 30; const after = t.min >= 15 * 60 + 35 && t.min < 18 * 60;
+      const age = closingCache ? now() - closingCache.at : Infinity; const today = closingCache && market.ist(closingCache.at).date === t.date;
+      if ((inWin && age > 10 * 60e3) || (after && !(today && closingCache.reason === 'after-close'))) closingScan({ reason: inWin ? 'closing-window' : 'after-close' }).catch(() => {});
+    }
+  }
+  function startPreopenLoop() { if (preTimer) return; preTimer = setInterval(preopenLoop, market.qaState().openAt ? 5000 : 15000); if (preTimer.unref) preTimer.unref(); }
+  // ---------- v0.13 AI review after the close ----------
+  async function scalpReview() {
+    const items = scalper.list(); const rules = tradeAiLib.ruleReview(items); const ta = tradeAi(); let ai = null;
+    if (ta.level !== 'off' && items.some((s) => s.rounds.length || s.switches.length)) {
+      try { const r = await aiAsk(tradeAiLib.REVIEW_PROMPT, tradeAiLib.reviewPayload(items)); const lines = String(r.text || '').split(/\n+/).map((x) => x.replace(/^[-*•\s]+/, '').trim()).filter(Boolean).slice(0, 8); const okLines = lines.filter((x) => aiTextIsSafe(x.length < 20 ? x + ' – review note line' : x, tradeAiLib.reviewNumbers(items)).ok); ai = { provider: r.provider, lines: okLines, hidden: lines.length - okLines.length }; } catch (e) { ai = { error: `AI review failed (${String(e.message).slice(0, 80)}).` }; }
+    }
+    audit({ kind: 'scalpReview', rounds: rules.wins + rules.losses, net: rules.net, ai: !!(ai && ai.lines) }); return { rules, ai, aiLevel: ta };
+  }
+  // ---------- v0.13 Plan-tomorrow failover: a rejected queued plan entry → the next backup candidate (same or lower risk) ----------
+  async function planFailover(u) {
+    if (!u || u.status !== 'REJECTED') return;
+    const pl = planner.list().find((p) => p.orders && String(p.orders.entry) === String(u.order_id) && ['rejected', 'error'].includes(p.state)); if (!pl) return;
+    const fx = (S.ppFailover || {})[pl.id]; if (!fx || fx.done) return;
+    fx.done = true; const cls = scalpMod.failover.classify(u.status_message); const p = lastProfitPlan;
+    const log = (text, extra = {}) => { audit({ kind: 'planFailover', plan: pl.id, symbol: pl.tradingsymbol, text, ...extra }); push('trd:notice', { level: 'warn', text }); };
+    if (!cls.switchable || !p || !p.candidates || guard.killed) { log(`${pl.tradingsymbol} plan rejected (${cls.plain}) – no backup fired.`); save(); return; }
+    const used = new Set(Object.values(S.ppPlaced || {}).map((m) => m.symbol)); const budget = Number(fx.lossAtStop) || 0;
+    const next = p.candidates.find((c) => !used.has(c.symbol) && c.qty > 0 && !c.inDayPlan && (fx.backups || []).includes(c.symbol) && (!budget || c.lossAtStop <= budget + 0.01));
+    if (!next || (fx.attempt || 1) >= (fx.max || 3)) { log(`${pl.tradingsymbol} plan rejected (${cls.plain}) – no backup inside the same risk (₹${budget.toFixed(2)}).`); save(); return; }
+    try {
+      const input = profitPlan.toPlannerInput(next, { source: 'Backup for ' + pl.tradingsymbol }); const key = ppKey(next, p.forDate); input.ppKey = key;
+      const np = await planCreate(input); await planArm(np.id, { confirmed: true });
+      S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: np.id, queued: false, at: now(), symbol: next.symbol, backupFor: pl.tradingsymbol } };
+      S.ppFailover = { ...(S.ppFailover || {}), [np.id]: { backups: fx.backups, lossAtStop: budget, attempt: (fx.attempt || 1) + 1, max: fx.max || 3 } }; save();
+      log(`⤳ ${pl.tradingsymbol} plan rejected (${cls.plain}) → backup ${next.side} ${next.qty} ${next.symbol} placed (loss at stop ₹${next.lossAtStop.toFixed(2)} ≤ ₹${budget.toFixed(2)}).`, { to: next.symbol, kind: cls.kind });
+    } catch (e) { log(`Backup ${next.symbol} for ${pl.tradingsymbol} not placed: ${e.message}`); }
   }
   async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Placing a plan needs a real click.');
@@ -880,7 +1047,10 @@ function createTrading(deps) {
         const mktOpen = market.status(now(), c.exchange || 'NSE').session === 'open';
         if (queue && (c.product === 'MIS' || mktOpen)) { input.mode = 'local'; input.notBefore = openAt; input.when = { type: 'open' }; }
         const pl = await planCreate(input); const armed = await planArm(pl.id, { confirmed: true });
-        S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: pl.id, queued: !!queue, at: now(), symbol: c.symbol } }; save();
+        S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: pl.id, queued: !!queue, at: now(), symbol: c.symbol } };
+        // v0.13: queued opening plans get the plan's ranked backups (rejected at the open → next backup inside the same risk)
+        if (queue) S.ppFailover = { ...(S.ppFailover || {}), [pl.id]: { backups: (p.backups || []).slice(0, 8), lossAtStop: c.lossAtStop, attempt: 1, max: 3 } };
+        save();
         out.push({ symbol: c.symbol, ok: true, id: pl.id, state: armed.state, key, sent: ppSent(key) }); audit({ kind: 'profitPlan', action: 'place', symbol: c.symbol, qty: c.qty, queue, live: S.mode === 'live' });
       } catch (e) { out.push({ symbol: c.symbol, ok: false, error: e.message }); }
     }
@@ -975,7 +1145,7 @@ function createTrading(deps) {
     return rows.concat(held.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })));
   }
   function state() {
-    return { ready: { instruments: instruments.length > 0 || !kite, seedPending: !!(kite && QA.seed && !qaSeeded && S.mode === 'paper') }, qa: QA.marketOpen || QA.marketClosed || QA.seed ? { ...QA } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { ready: { instruments: instruments.length > 0 || !kite, seedPending: !!(kite && QA.seed && !qaSeeded && S.mode === 'paper') }, qa: QA.marketOpen || QA.marketClosed || QA.seed || qaOpenAt || qaFaultsOn ? { ...QA, ...(qaOpenAt || qaFaultsOn ? { openAt: market.qaState().openAt, faults: qaFaultsOn } : {}) } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -1114,6 +1284,8 @@ function createTrading(deps) {
     stock: (o) => stockDetail(o), margin: (o) => marginFor(o), cues: () => globalCues(),
     pendingLegs: () => require('../../shared/trading/planner').pendingLegs(planner.list()),
     profitSent: () => { const o = {}; for (const k of Object.keys(S.ppPlaced || {})) { const v = ppSent(k); if (v) o[k] = v; } return o; },
+    tradeAi: () => tradeAi(), setTradeAi: (o) => setTradeAi(o || {}), closing: ({ rebuild } = {}) => (rebuild || !closingCache ? closingScan({ reason: 'manual' }) : closingCache),
+    preopen: () => preopenRun({ apply: false, reason: 'manual' }), preopenApply: (o) => preopenApplyOne(o || {}), scalpReview: () => scalpReview(),
     scalpState: () => scalpState(), scalpMath: (o) => scalpMath(o || {}), scalpGo: (o) => scalpGo(o || {}), scalpStop: ({ id } = {}) => { if (id) scalper.stop(String(id), 'Stopped by you'); else scalper.stopAll('Stopped by you'); return scalpState(); },
     scalpRemove: ({ id } = {}) => { const s = scalper.get(String(id)); if (s && s.queueId) desk.queue.remove(s.queueId); if (s && s.state === 'queued') s.state = 'stopped'; scalper.remove(String(id)); return scalpState(); },
     profitPrefs: () => ppPrefs(), profitPlan: (o) => profitPlanRun(o || {}), profitPlace: (o) => profitPlace(o || {}), profitCalc: (o) => profitCalc(o || {}), adjustExit: (o) => adjustExit(o || {}), addExit: (o) => addExit(o || {}), exitLegs: () => exitLegs(), aiMode: () => ({ assisted: aiOn(), provider: !!activeProvider() }),
@@ -1168,11 +1340,12 @@ function createTrading(deps) {
     makeKite(); loadInstruments(false).then(() => { if (kite && !SMOKE && !tomorrowFresh()) setTimeout(() => kickTomorrow('startup'), 3000); }).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
     statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
+    if (!SMOKE) startPreopenLoop();
     pro.start(); goal.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { desk.stopWarm(); desk.queue.stop(); for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
