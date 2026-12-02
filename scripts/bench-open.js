@@ -55,7 +55,7 @@ function rig(faults) {
   const exec = new Executor({ guard, paper, onUpdate: (u, t) => { if (sc) sc.onOrderUpdate(u, u.tag || (t && t.order && t.order.tag)); } });
   const desk = createDesk({ exec, guard, paper });
   const px = { SAIL: 164, SBIN: 812.35, TCS: 3120.4 }; for (const [k, v] of Object.entries(px)) paper.setTick('NSE:' + k, { last_price: v });
-  sc = new Q.Scalper({ place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: (ex, s) => ({ ltp: paper.ltp.get('NSE:' + s), tickSize: s === 'SAIL' ? 0.01 : 0.05, lot: 1, tick: { last_price: paper.ltp.get('NSE:' + s), ohlc: {} } }) });
+  sc = new Q.Scalper({ place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: (ex, s) => ({ ltp: paper.ltp.get('NSE:' + s), tickSize: s === 'SAIL' ? 0.01 : 0.05, lot: 1, tick: { last_price: paper.ltp.get('NSE:' + s), ohlc: {} } }) });
   return { sc, paper };
 }
 async function fillToExit() {
@@ -64,8 +64,11 @@ async function fillToExit() {
   return { sent: stats(xs), acked: acks.length ? stats(acks) : null };
 }
 async function switchTime() {
+  // TCS margin-reject fault → SAIL 1000 (≤ the primary's ₹500 stop and above break-even). The old SBIN backup at 50 shares was below
+  // break-even, so no switch was ever sampled.
   const xs = [];
-  for (let i = 0; i < RUNS; i++) { const r = rig(true); const s = r.sc.add({ tradingsymbol: 'TCS', tick: 0.05, qty: 50, profit: 0.5, sl: 0.5, side: 'BUY', backups: [{ tradingsymbol: 'SBIN', tick: 0.05 }] }); await r.sc.start(s.id); await sleep(2); const v = r.sc.get(s.id); if (v.switches[0] && v.switches[0].switchMs != null) xs.push(v.switches[0].switchMs); await sleep(150); }
+  for (let i = 0; i < RUNS; i++) { const r = rig(true); const s = r.sc.add({ tradingsymbol: 'TCS', tick: 0.05, qty: 1000, profit: 0.5, sl: 0.5, side: 'BUY', backups: [{ tradingsymbol: 'SAIL', tick: 0.01 }] }); await r.sc.start(s.id); await sleep(2); const v = r.sc.get(s.id); if (v.switches[0] && v.switches[0].switchMs != null) xs.push(v.switches[0].switchMs); await sleep(150); }
+  if (!xs.length) throw new Error('failover bench: no switch was sampled – the backup was skipped; fix the scenario');
   return stats(xs);
 }
 (async () => {

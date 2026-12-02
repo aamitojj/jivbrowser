@@ -1,5 +1,29 @@
 ## 0.13.0 — unreleased (local build for QA)
 
+### Order-safety review fixes (Quick scalp / backups)
+- **LIVE Quick scalp is beta, off by default:** LIVE scalps are refused unless “Enable LIVE Quick scalp (beta)” is ticked (real click). PAPER is unchanged.
+- **WebSocket fill before the REST reply** is no longer dropped: postbacks carry the order tag, and unmatched updates are parked and replayed once the order id is known.
+- **REST-level rejects** (HTTP 400 “Insufficient funds”, …) are classified and fail over to the next backup, the same as a postback reject.
+- **Ambiguous timeouts:** the slot stays entering and the order book is checked by tag (0.4 / 1.5 / 4 s). Nothing is re-sent; the 09:15 queue does not retry an ambiguous scalp entry.
+- **Stop / Kill during entry:** new `stopping` state. The late order id is cancelled, and a racing fill still gets its target + SL-M. The kill switch now lets exit orders through (it blocks new risk, never the way out).
+- **09:15 retry works for scalps:** a retryable miss (market not open, rate, not sent) puts the slot back to queued for the queue's retry.
+- **Daily-loss poll** also runs while LIVE scalps are open. The **Discipline Lock** stops scalps too.
+- **Stop-loss rejected** (at REST or by RMS afterwards) → the target is cancelled and a market-protected exit is sent at once.
+- **Round-scoped order tracking:** late updates from an earlier round are ignored, with a critical note.
+- **Risk caps:** each backup risks at most the primary's stop, including the SL cushion. All trades together stay within one stop, or within your stop-at-loss when set. With no live price, a backup never gets more shares than the primary. The LIVE confirmation now says this.
+- **Entry type:** market-protected by default. A LIMIT entry waits for the first live tick after the open, max 1.5 s, then goes market-protected.
+- One active slot per symbol. One pre-open AI call per phase and armed set. Pre-open gaps are ignored before 09:08, and stale or zero quotes are not counted as gaps. Backups below break-even are always skipped.
+- **Lows:**
+  - removed the dead margin `scale`; anchored the 429 rate pattern;
+  - saved scalp prefs are validated and bounded;
+  - `JIV_CAPTURE_*` is stripped in packaged builds;
+  - Kite client timeout is configurable;
+  - delivery % is used in the closing ranking after ~18:00 IST;
+  - Share Tech Mono subset renamed “Jiv HUD Mono” (OFL Reserved Font Name “Share”);
+  - charges re-checked against zerodha.com/charges (2 Dec 2026, no change);
+  - bench samples a real failover.
+- **Mock Kite scenarios** for QA: `wsBeforeRest`, `rest400Margin`, `hangAfterLand`, `slReject`.
+
 ### Desktop QA round 1
 - **Quick scalp form no longer eats or doubles typed symbols.** The panel is built once and kept across ticks, tab switches and theme changes; only the live price, status, clock and Arm/Start-now buttons are updated. Start/Arm refuse an empty symbol (toast + focus the field) as well as in the host.
 - **Hotkeys (B/S/X, …)** are ignored whenever focus is in an input, textarea, select, contenteditable or combobox, everywhere in Trade.

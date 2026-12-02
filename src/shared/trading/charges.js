@@ -1,5 +1,8 @@
 'use strict';
-/** Zerodha charges calculator (rates from https://zerodha.com/charges/ as of Oct 2026). All amounts in ₹. */
+/** Zerodha charges calculator (rates from https://zerodha.com/charges/ as of Oct 2026). All amounts in ₹.
+ *  Re-checked 2 Dec 2026 against https://zerodha.com/charges/ (Equity → Intraday): brokerage 0.03% or ₹20 per executed order
+ *  (lower), STT 0.025% on the sell side, transaction charges NSE 0.00307% / BSE 0.00375%, GST 18% on brokerage + SEBI +
+ *  transaction charges, SEBI ₹10 / crore, stamp duty 0.003% on the buy side – equity_intraday below matches. */
 const R = {
   equity_delivery: { brok: () => 0, stt: { buy: 0.001, sell: 0.001 }, txn: { NSE: 0.0000307, BSE: 0.0000375 }, stamp: 0.00015 },
   equity_intraday: { brok: (v) => Math.min(v * 0.0003, 20), stt: { sell: 0.00025 }, txn: { NSE: 0.0000307, BSE: 0.0000375 }, stamp: 0.00003 },
