@@ -166,7 +166,7 @@ test('#5 open queue card redraws from every trd:queue push (one listener) and sh
 });
 test('#6 after adding a symbol the search gives focus back to the list (B/S/X work); typing in inputs is never hijacked', () => {
   assert.match(TR, /if \(document\.activeElement === sInp\) \{ sInp\.blur\(\); list\.focus\(\{ preventScroll: true \}\); \}/);
-  assert.match(TR, /const typing = isTypingTarget\(e\.target\);[\s\S]{0,200}if \(typing \|\| e\.ctrlKey/);
+  assert.match(TR, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey \|\| hasModal\(\) \|\| !J\.hotkeyOK\(e\)\) return;/); // v0.13 QA round 2: one hotkey gate (guard.js)
 });
 test('#7 click-safe repaints: positions rows reused, background re-renders wait for an idle pointer, tabs/header only rewrite on change', () => {
   assert.match(TR, /if \(c && c\.sig === sigOf\(p0\)\) \{/); assert.match(TR, /if \(!same\) put\(body, \.\.\.trs\);/);

@@ -38,25 +38,14 @@
     const ms = Date.parse(hasZone ? iso : iso + '+05:30');
     return Number.isFinite(ms) ? new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : t;
   }
-  /** True when keyboard focus is in a field the user is typing into – Trade hotkeys must not fire. */
-  function isTypingTarget(el) {
-    if (!el) return false;
-    const n = el.nodeType === 3 ? el.parentElement : el;
-    if (!n) return false;
-    if (n.isContentEditable) return true;
-    const ce = typeof n.closest === 'function' && n.closest('[contenteditable=""],[contenteditable="true"],[contenteditable=true]');
-    if (ce) return true;
-    const f = typeof n.closest === 'function' ? n.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="searchbox"]') : null;
-    if (!f) return false;
-    if (f.tagName === 'INPUT' && /^(button|checkbox|radio|file|submit|reset|range|color|hidden|image)$/i.test(f.type || '')) return false;
-    return true;
-  }
+  /** True when keyboard focus is in a field the user is typing into – Trade hotkeys must not fire (logic lives in guard.js). */
+  const isTypingTarget = (el) => window.JGuard.isTypingTarget(el);
   /** Themed, keyboard-accessible autocomplete (replaces the native <datalist>, whose popup is always white). */
   function acInput({ className, value, placeholder, title, getItems, onInput, ariaLabel } = {}) {
     const inp = h('input', { class: className || 'qs-in', type: 'text', value: value || '', placeholder: placeholder || '', spellcheck: 'false', title: title || '', autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-label': ariaLabel || placeholder || 'symbol' });
     const list = h('ul', { class: 'ac-list', role: 'listbox', hidden: true });
     const wrap = h('div', { class: 'ac' }, inp, list);
-    let idx = -1; let items = [];
+    let idx = -1; let items = []; let picking = false;
     const token = () => { const p = String(inp.value || '').split(/[\s,]+/); return (p[p.length - 1] || '').trim(); };
     const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); idx = -1; };
     const paint = () => { list.replaceChildren(...items.map((s, i) => h('li', { class: 'ac-it' + (i === idx ? ' on' : ''), role: 'option', id: 'ac-opt-' + i, 'aria-selected': String(i === idx), onmousedown: (e) => { e.preventDefault(); pick(s); } }, s))); list.hidden = !items.length; inp.setAttribute('aria-expanded', String(!!items.length)); if (idx >= 0 && items[idx]) inp.setAttribute('aria-activedescendant', 'ac-opt-' + idx); else inp.removeAttribute('aria-activedescendant'); };
@@ -71,11 +60,15 @@
       if (parts.length && !parts[parts.length - 1].trim()) { /* trailing sep – append */ inp.value = raw.replace(/\s*$/, '') + (raw.trim() ? ', ' : '') + s; }
       else if (parts.length) { parts[parts.length - 1] = s; inp.value = parts.join('').replace(/,\s*$/, ''); }
       else inp.value = s;
-      hide(); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus();
+      // v0.13 QA round 2: the synthetic input event must not re-open the list (it then covered the Qty field, and the next click on
+      // "Qty" landed on the suggestion → pick() again → focus back in Symbol: digits typed as 'SAIL100'). No async focus either:
+      // the mousedown is preventDefault()ed, so focus never left the field; only reclaim it if it fell to <body>.
+      hide(); picking = true; try { inp.dispatchEvent(new Event('input', { bubbles: true })); } finally { picking = false; }
+      const a = document.activeElement; if (a !== inp && (!a || a === document.body)) inp.focus({ preventScroll: true });
     };
-    inp.addEventListener('input', () => { show(); if (onInput) onInput(); });
-    inp.addEventListener('focus', show);
-    inp.addEventListener('blur', () => setTimeout(hide, 150));
+    inp.addEventListener('input', () => { if (!picking) show(); if (onInput) onInput(); });
+    inp.addEventListener('focus', () => { if (!picking) show(); });
+    inp.addEventListener('blur', hide); // immediately: suggestions are picked on mousedown (preventDefault keeps focus), so nothing waits on this
     inp.addEventListener('keydown', (e) => {
       if (list.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { show(); e.preventDefault(); return; }
       if (list.hidden) return;

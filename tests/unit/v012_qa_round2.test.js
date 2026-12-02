@@ -32,7 +32,7 @@ const INST = [{ instrument_token: 408065, exchange: 'NSE', tradingsymbol: 'INFY'
 // ---------- #1 the analysis never blocks the UI ----------
 test('#1 renderer: a slow view never blocks another tab; Plan tomorrow never waits for the build; progress only in the plan card', () => {
   assert.match(TR, /if \(rendering && renderingTab === S\.tab\) \{ renderAgain = true; return rendering; \}/);
-  assert.match(TR, /const root = h\('div', \{ class: 'vhost' \}\)/); assert.match(TR, /if \(seq !== renderSeq\) \{ if \(S\.tab === tab\) render\(\); return; \}/);
+  assert.match(TR, /const root = keepRoot \|\| h\('div', \{ class: 'vhost' \}\)/); assert.match(TR, /if \(seq !== renderSeq\) \{ if \(S\.tab === tab\) render\(\); return; \}/);
   const vt = TR.slice(TR.indexOf('V.tomorrow = async'), TR.indexOf('V.tomorrow = async') + 1500);
   assert.match(vt, /T\.invoke\('tomorrow', \{ peek: true \}\)/); assert.doesNotMatch(vt, /await safe\(T\.invoke\('tomorrow', \{\}\)\)/); assert.match(vt, /T\.invoke\('tomorrowBuild'/);
   assert.equal((PLAN.match(/T\.on\('trd:tomorrowProgress'/g) || []).length, 1); assert.ok(PLAN.indexOf("T.on('trd:tomorrowProgress'") < PLAN.indexOf('J.profitPlanCard = async'), 'one listener, outside the card');

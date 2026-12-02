@@ -30,13 +30,14 @@ test('orderTime: paper/Kite timestamps (epoch, ISO, Kite IST string) format in I
 
 test('renderer: Orders TIME uses orderTime(o); Trade hotkeys ignore any editable field', () => {
   const ui = read('src/renderer/trading/ui.js'); const tr = read('src/renderer/trading/trading.js'); const pro = read('src/renderer/trading/pro.js');
-  assert.match(ui, /function isTypingTarget\(el\)/);
-  assert.match(ui, /contenteditable/);
-  assert.match(ui, /role="combobox"/);
-  assert.match(tr, /const typing = isTypingTarget\(e\.target\)/);
+  const guard = read('src/renderer/trading/guard.js'); // v0.13 QA round 2: the logic moved to guard.js
+  assert.match(ui, /JGuard\.isTypingTarget/); assert.match(guard, /function isTypingTarget\(el\)/);
+  assert.match(guard, /contenteditable/);
+  assert.match(guard, /role="combobox"/);
+  assert.match(tr, /J\.hotkeyOK\(e\)/);
   assert.match(tr, /orderTime\(o\)/);
   assert.doesNotMatch(tr, /o\.order_timestamp \|\| tm\(o\.ts\)/);
-  assert.match(pro, /isTypingTarget\(e\.target\)/);
+  assert.match(pro, /hotkeyOK\(e\)/);
 });
 
 test('renderer: Quick scalp never rebuilds a live form, validates the symbol, refreshes Arm/Start now on the clock, shows virtual + wall-clock open, review loading/empty, themed autocomplete', () => {

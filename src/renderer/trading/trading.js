@@ -519,13 +519,18 @@
     for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].refresh = null; V[k].current = null; }
     // v0.12: a skeleton instead of a blank flash (only visible if the view takes >120 ms) and a short fade on tab change
     const entering = lastView !== S.tab; lastView = S.tab;
-    const root = h('div', { class: 'vhost' }); { const ap = root.append.bind(root); root.append = (...k) => { if (seq === renderSeq) { const sk = view.querySelector(':scope > .skel-view'); if (sk) sk.remove(); } ap(...k); }; }
-    put(view, skeleton(), root); view.scrollTop = 0;
+    // v0.13 QA round 2: Quick scalp keeps its form for the whole session. A background re-render while a field of it is focused must not
+    // detach it (a detached field loses focus → keys fall to <body>): reuse the mounted host instead of swapping in a fresh one.
+    const focusSnap = window.JGuard.captureFocus(view, document);
+    const keepRoot = tab === 'scalp' && !entering && focusSnap ? view.querySelector(':scope > .vhost') : null;
+    const root = keepRoot || h('div', { class: 'vhost' }); if (!keepRoot) { const ap = root.append.bind(root); root.append = (...k) => { if (seq === renderSeq) { const sk = view.querySelector(':scope > .skel-view'); if (sk) sk.remove(); } ap(...k); }; }
+    if (!keepRoot) { put(view, skeleton(), root); view.scrollTop = 0; }
     if (entering) { view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter'); clearTimeout(enterT); enterT = setTimeout(() => view.classList.remove('enter'), 260); }
     if (S.ST && !S.ST.disclaimerAccepted && S.tab !== 'about') { root.append(h('div', { class: 'disclaimer' }, S.ST.disclaimer), h('button', { class: 'pri', onclick: async () => { await call('acceptDisclaimer'); await refresh(); render(); } }, 'I understand and accept')); return; }
     try { await V[tab](root); } catch (e) { root.append(h('div', { class: 'dn' }, errText(e))); }
     if (seq !== renderSeq) { if (S.tab === tab) render(); return; } // stale: the user moved on (its handlers may be stale → re-render if back here)
     { const sk = view.querySelector(':scope > .skel-view'); if (sk) sk.remove(); }
+    window.JGuard.restoreFocus(focusSnap, document); // belt and braces: same field, still mounted, focus fell to <body>
     markInteractive();
   }
   // v0.12 QA round 2 (#1): time-to-interactive after login = login seen → the next view fully rendered and painted (logged in QA builds)
@@ -568,10 +573,16 @@
   }); }
 
   // ---------- keyboard ----------
+  // v0.13 QA round 2: one gate for every hotkey (J.hotkeyOK). It looks at the key target AND document.activeElement, ignores IME
+  // composition, and stays shut for 1.5 s after the last keystroke typed into a field with no click since – a field that lost focus
+  // mid-typing (view rebuilt) would otherwise let the next 'S' / 'B' of a symbol open a ticket.
+  const hotGuard = window.JGuard.createHotkeyGuard();
+  J.hotkeyOK = (e) => hotGuard.allow(e, document.activeElement);
+  document.addEventListener('keydown', (e) => hotGuard.note(e), true);
+  document.addEventListener('pointerdown', () => hotGuard.pointer(), true);
   document.addEventListener('keydown', (e) => {
-    const typing = isTypingTarget(e.target);
     if (e.key === 'Escape') { if (closeModal() || closeDrawer()) e.preventDefault(); return; }
-    if (typing || e.ctrlKey || e.metaKey || e.altKey || hasModal()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || hasModal() || !J.hotkeyOK(e)) return;
     const k = e.key.toLowerCase();
     if (k === 'b' || k === 's') { const it = S.selected || wlItems()[Math.max(0, wlSel)]; if (it) { e.preventDefault(); openOrder(it, k === 'b' ? 'BUY' : 'SELL'); } }
     else if (e.key === 'x' && !e.shiftKey && S.tab === 'positions') { e.preventDefault(); J.exitSelected(e.isTrusted); }

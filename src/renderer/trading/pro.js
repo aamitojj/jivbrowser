@@ -40,7 +40,7 @@
   }
   J.exitAll = exitAll;
   exitBtn.addEventListener('click', (e) => exitAll(e.isTrusted));
-  document.addEventListener('keydown', (e) => { if (e.key === 'X' && e.shiftKey && !e.ctrlKey && !e.altKey && !((window.J.isTypingTarget && window.J.isTypingTarget(e.target)) || (e.target.matches && e.target.matches('input,select,textarea')))) { e.preventDefault(); exitAll(e.isTrusted); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'X' && e.shiftKey && !e.ctrlKey && !e.altKey && !(window.J.hotkeyOK ? !window.J.hotkeyOK(e) : ((window.J.isTypingTarget && window.J.isTypingTarget(e.target)) || (e.target.matches && e.target.matches('input,select,textarea'))))) { e.preventDefault(); exitAll(e.isTrusted); } });
   T.on('trd:hotkey', (x) => { if (x && x.action === 'exitAll') exitAll(false, true); });
   T.on('trd:discipline', (d) => { J.setDisc(d); if (S.tab === 'discipline' && !document.activeElement.matches('input,select')) render(); });
   T.on('trd:exits', () => { if (S.tab === 'exits' && !document.activeElement.matches('input,select')) render(); });
