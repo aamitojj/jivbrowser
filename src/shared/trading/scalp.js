@@ -15,8 +15,8 @@ const charges = require('./charges');
 const { rupee } = require('./fmt');
 const fo = require('./failover');
 
-const LIMITS = Object.freeze({ wsFallbackMs: 600, profitMin: 0.05, profitMax: 5, slMin: 0.05, slMax: 50, maxRepeat: 10, maxList: 5, repeatGapMs: 1000, biasWaitMs: 3000, entryTimeoutMs: 5000, entryTimeoutMaxMs: 60000 });
-const DEFAULTS = Object.freeze({ profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'limit', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0 });
+const LIMITS = Object.freeze({ reconcileMs: [400, 1500, 4000], firstTickWaitMs: 1500, staleTickMs: 120000, unmatchedMax: 200, unmatchedMs: 30000, wsFallbackMs: 600, profitMin: 0.05, profitMax: 5, slMin: 0.05, slMax: 50, maxRepeat: 10, maxList: 5, repeatGapMs: 1000, biasWaitMs: 3000, entryTimeoutMs: 5000, entryTimeoutMaxMs: 60000 });
+const DEFAULTS = Object.freeze({ profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'market', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0 });
 const n0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const r2 = (x) => Math.round(x * 100) / 100;
 const EPS = 1e-9;
@@ -75,8 +75,10 @@ function qtyFor({ qty, capital, price, lot = 1 }) {
 function math(inp = {}) {
   const tick = n0(inp.tick) > 0 ? n0(inp.tick) : 0.05; const lot = n0(inp.lot) > 1 ? Math.floor(n0(inp.lot)) : 1; const ex = inp.exchange || 'NSE';
   const side = inp.side === 'SELL' ? 'SELL' : 'BUY'; const price = n0(inp.price); const profit = snapProfit(inp.profit, tick); const sl = snapSl(inp.sl, tick);
+  // M5: an optional stop-loss cushion (ticks beyond the ₹ stop) is real extra risk – count it in the loss at the stop
+  const slEff = r2(sl + Math.max(0, Math.floor(n0(inp.cushionTicks))) * tick);
   const qty = qtyFor({ qty: inp.qty, capital: inp.capital, price, lot });
-  const out = { ok: price > 0 && qty > 0, side, price, qty, profit, sl, tick, warns: [] };
+  const out = { ok: price > 0 && qty > 0, side, price, qty, profit, sl, slEff, tick, warns: [] };
   if (!(price > 0)) { out.warns.push('No price yet for this symbol.'); return out; }
   const be = breakEvenQty({ price, profit, exchange: ex, side }); out.breakEvenQty = be;
   out.chargesPerShareBig = r2(roundTrip({ side, entry: price, exit: side === 'BUY' ? price + profit : price - profit, qty: 1e6, exchange: ex }).total / 1e6);
@@ -86,8 +88,8 @@ function math(inp = {}) {
   if (spread != null && spread >= profit - EPS) out.warns.push(`The spread is ${rupee(spread)} – as big as your ₹${profit.toFixed(2)} target, so buying at the offer and selling ₹${profit.toFixed(2)} higher needs a move of more than the whole spread. Unrealistic right now.`);
   else if (spread != null && spread >= profit / 2 - EPS) out.warns.push(`The spread (${rupee(spread)}) is half or more of your ₹${profit.toFixed(2)} target – fills may be slow.`);
   if (qty > 0) {
-    const t = netAt(price, qty, profit, ex, side); const s = netAt(price, qty, -sl, ex, side);
-    Object.assign(out, { gross: t.gross, charges: t.charges, net: t.net, breakdown: t.c, lossAtSl: r2(-s.net), grossLoss: r2(sl * qty), value: r2(price * qty), rrNet: t.net > 0 && s.net < 0 ? Math.floor((t.net / -s.net) * 100) / 100 : 0 });
+    const t = netAt(price, qty, profit, ex, side); const s = netAt(price, qty, -slEff, ex, side);
+    Object.assign(out, { gross: t.gross, charges: t.charges, net: t.net, breakdown: t.c, lossAtSl: r2(-s.net), grossLoss: r2(slEff * qty), value: r2(price * qty), rrNet: t.net > 0 && s.net < 0 ? Math.floor((t.net / -s.net) * 100) / 100 : 0 });
     if (be != null && qty < be) out.warns.push(`${qty} shares is too few: charges eat the ₹${profit.toFixed(2)}. You need at least ${be} shares to make anything (net ${rupee(t.net)} now).`);
     else if (t.net <= 0) out.warns.push(`At ${qty} shares the target makes ${rupee(t.net)} after charges.`);
     out.winRateNeeded = t.net > 0 ? Math.round((out.lossAtSl / (t.net + out.lossAtSl)) * 100) : null;
@@ -135,20 +137,25 @@ function exitOrders({ exchange = 'NSE', tradingsymbol, side, qty, fill, profit, 
   return { target, stop };
 }
 
-const OPEN_STATES = new Set(['queued', 'waitingBias', 'entering', 'inTrade', 'between']);
+const OPEN_STATES = new Set(['queued', 'waitingBias', 'waitingTick', 'entering', 'stopping', 'inTrade', 'between']);
+/** Local RiskGuard refusals where a different (smaller / allowed) backup can still pass. */
+const SWITCHABLE_GUARD = new Set(['maxQty', 'maxValue', 'symbol']);
 /**
  * Engine. deps: { now, hr (ms, high-res), place(order, { exit, role, scalpId }) → {ok, order_id, reason, code},
  * cancel(orderId) → any, quote(exchange, symbol) → { ltp, bid, ask, tick }, onChange(list), log(entry), setTimer, killed() }
  */
 class Scalper {
   constructor(deps = {}) {
-    this.d = { canTrade: () => true, onSwitch: () => {}, fallback: null, now: () => Date.now(), hr: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()), place: async () => ({ ok: false, reason: 'no broker' }), cancel: async () => true, quote: () => null, onChange: () => {}, log: () => {}, setTimer: (f, ms) => setTimeout(f, ms), killed: () => false, mode: () => 'paper', marketProtection: () => -1, ...deps };
-    this.items = new Map(); this.byTag = new Map(); this.byOrder = new Map(); this.seq = 0; this.lat = []; this.swLat = [];
+    this.d = { canTrade: () => true, onSwitch: () => {}, fallback: null, now: () => Date.now(), hr: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()), place: async () => ({ ok: false, reason: 'no broker' }), cancel: async () => true, quote: () => null, onChange: () => {}, log: () => {}, setTimer: (f, ms) => setTimeout(f, ms), killed: () => false, mode: () => 'paper', marketProtection: () => -1, reconcile: null, clock: () => null, ...deps };
+    // unmatched: order updates that arrived before we knew the order id (WS postback before the REST reply, no tag) – replayed once the id is known
+    this.items = new Map(); this.byTag = new Map(); this.byOrder = new Map(); this.unmatched = new Map(); this.seq = 0; this.lat = []; this.swLat = [];
   }
   /** cfg: { exchange, tradingsymbol, instrument_token, tick, lot, side BUY|SELL|AUTO, qty, capital, profit, sl, entryHow, preTarget, repeat, dailyTarget, maxLoss } */
   add(cfg = {}) {
     const sym = String(cfg.tradingsymbol || '').toUpperCase(); if (!sym) throw new Error('Pick a symbol.');
     if ([...this.items.values()].filter((x) => OPEN_STATES.has(x.state)).length >= LIMITS.maxList) throw new Error(`At most ${LIMITS.maxList} quick scalps at a time.`);
+    // M9: one slot per symbol (also a not-yet-started one) – two slots on one symbol would share one position at Zerodha
+    if ([...this.items.values()].some((x) => (OPEN_STATES.has(x.state) || x.state === 'idle') && x.tradingsymbol === sym)) throw new Error(`${sym} already has an active quick scalp – stop it first.`);
     const tick = n0(cfg.tick) > 0 ? n0(cfg.tick) : 0.05; const lot = n0(cfg.lot) > 1 ? Math.floor(n0(cfg.lot)) : 1;
     const q = this.d.quote(cfg.exchange || 'NSE', sym) || {}; const qty = qtyFor({ qty: cfg.qty, capital: cfg.capital, price: n0(q.ltp) || n0(cfg.price), lot });
     if (!(qty > 0)) throw new Error('Enter a quantity (or capital, with a live price).');
@@ -158,11 +165,23 @@ class Scalper {
     const backups = (Array.isArray(cfg.backups) ? cfg.backups : []).map((b) => (typeof b === 'string' ? { tradingsymbol: b } : b)).filter((b) => b && b.tradingsymbol && String(b.tradingsymbol).toUpperCase() !== sym)
       .slice(0, fo.LIMITS.maxBackups).map((b) => ({ exchange: b.exchange || cfg.exchange || 'NSE', tradingsymbol: String(b.tradingsymbol).toUpperCase(), instrument_token: b.instrument_token || null, tick: n0(b.tick) > 0 ? n0(b.tick) : null, lot: n0(b.lot) > 1 ? Math.floor(n0(b.lot)) : 1, why: b.why || null }));
     const price0 = n0(q.ltp) || n0(cfg.price);
-    const s = { id, exchange: cfg.exchange || 'NSE', tradingsymbol: sym, primary: sym, backups, fo: fo.normCfg(cfg.failover), attempts: 1, tried: new Set([sym]), switches: [], profitAsked: n0(cfg.profit) || DEFAULTS.profit, slAsked: n0(cfg.sl) || DEFAULTS.sl, riskBudget: 0, lossBooked: 0, notional: r2(qty * price0), aiReason: cfg.aiReason || null, instrument_token: cfg.instrument_token || null, tick, lot, side, qty, profit: snapProfit(cfg.profit, tick), sl: snapSl(cfg.sl, tick), entryHow: cfg.entryHow === 'market' ? 'market' : 'limit', preTarget: !!cfg.preTarget, repeat, dailyTarget: Math.max(0, n0(cfg.dailyTarget)), maxLoss: Math.max(0, n0(cfg.maxLoss)), entryTimeoutMs: cfg.entryTimeoutMs == null ? LIMITS.entryTimeoutMs : Math.max(0, Math.min(LIMITS.entryTimeoutMaxMs, Math.floor(n0(cfg.entryTimeoutMs)))), mode: this.d.mode(), state: 'idle', round: 0, rounds: [], net: 0, cur: null, status: 'Ready', log: [], createdAt: this.d.now() };
-    // slot risk budget: your 'stop at loss ₹' when set (the daily risk you accepted for this slot), else one stop of the primary
-    s.riskBudget = s.maxLoss > 0 ? r2(s.maxLoss) : r2(s.qty * s.sl);
+    const s = { id, exchange: cfg.exchange || 'NSE', tradingsymbol: sym, primary: sym, backups, fo: fo.normCfg(cfg.failover), attempts: 1, tried: new Set([sym]), switches: [], profitAsked: n0(cfg.profit) || DEFAULTS.profit, slAsked: n0(cfg.sl) || DEFAULTS.sl, riskBudget: 0, riskPerTrade: 0, lossBooked: 0, primaryQty: qty, notional: price0 > 0 ? r2(qty * price0) : 0, aiReason: cfg.aiReason || null, instrument_token: cfg.instrument_token || null, tick, lot, side, qty, profit: snapProfit(cfg.profit, tick), sl: snapSl(cfg.sl, tick), entryHow: cfg.entryHow === 'limit' ? 'limit' : 'market', preTarget: !!cfg.preTarget, repeat, dailyTarget: Math.max(0, n0(cfg.dailyTarget)), maxLoss: Math.max(0, n0(cfg.maxLoss)), entryTimeoutMs: cfg.entryTimeoutMs == null ? LIMITS.entryTimeoutMs : Math.max(0, Math.min(LIMITS.entryTimeoutMaxMs, Math.floor(n0(cfg.entryTimeoutMs)))), mode: this.d.mode(), state: 'idle', round: 0, rounds: [], net: 0, cur: null, status: 'Ready', log: [], createdAt: this.d.now() };
+    // M3/M5: each trade in the slot (primary or backup) risks at most the primary's stop (incl. any cushion); the slot in total
+    // risks your 'stop at loss ₹' when set (never less than one primary stop), else exactly one primary stop
+    s.riskPerTrade = r2(s.qty * (s.sl + this.padOf(s, s.tick)));
+    s.riskBudget = s.maxLoss > 0 ? r2(Math.max(s.maxLoss, s.riskPerTrade)) : s.riskPerTrade;
     this.items.set(id, s); this.changed(); return this.view(s);
   }
+  padOf(s, tick) { return Math.max(0, Math.floor(n0(s.fo && s.fo.slCushionTicks))) * (n0(tick) > 0 ? n0(tick) : 0.05); }
+  /** byOrder entries are scoped to the round that placed them (M2): a late update of an old round never touches the current one. */
+  track(s, oid, role) { this.byOrder.set(String(oid), { id: s.id, role, round: s.cur ? s.cur.round : s.round }); }
+  park(u) {
+    const now = this.d.now(); this.unmatched.set(String(u.order_id), { u, at: now });
+    for (const [k, v] of this.unmatched) { if (this.unmatched.size <= LIMITS.unmatchedMax && now - v.at <= LIMITS.unmatchedMs) break; this.unmatched.delete(k); }
+  }
+  takeUnmatched(oid) { const v = this.unmatched.get(String(oid)); if (!v) return null; this.unmatched.delete(String(oid)); return this.d.now() - v.at <= LIMITS.unmatchedMs ? v.u : null; }
+  /** live price for the RiskGuard's order-value check of a MARKET order (no price on the order itself) */
+  ltpOf(s) { const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; return n0(q.ltp) || undefined; }
   get(id) { return this.items.get(id) || null; }
   list() { return [...this.items.values()].map((s) => this.view(s)); }
   view(s) { const { cur, tried, ...rest } = s; return { ...rest, tried: [...(tried || [])], budgetLeft: r2(s.riskBudget - s.lossBooked), cur: cur ? { side: cur.side, entry: cur.entry || null, fill: cur.fill || null, target: cur.target || null, stop: cur.stop || null, latency: cur.latency || null } : null, log: s.log.slice(-8), latency: this.latencyStats() }; }
@@ -179,7 +198,7 @@ class Scalper {
     const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; const b = bias(q.tick, { ref: s.biasRef, tick: s.tick });
     return { side: b.side, why: b.why };
   }
-  buildEntry(s, side, tag) { const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; return entryOrder({ exchange: s.exchange, tradingsymbol: s.tradingsymbol, side, qty: s.qty, how: s.entryHow, tick: s.tick, ltp: q.ltp, bid: q.bid, ask: q.ask, marketProtection: this.d.marketProtection(), tag }); }
+  buildEntry(s, side, tag, how = s.entryHow) { const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; return entryOrder({ exchange: s.exchange, tradingsymbol: s.tradingsymbol, side, qty: s.qty, how, tick: s.tick, ltp: q.ltp, bid: q.bid, ask: q.ask, marketProtection: this.d.marketProtection(), tag }); }
   /** Called by the host's queue at 09:15:00 (NTP-corrected). Returns { order } to fire now, or { result } when nothing is sent now. */
   prepare(id, tag) {
     const s = this.items.get(id); if (!s || s.state !== 'queued') return { result: { ok: false, code: 'scalp', reason: 'Quick scalp was stopped.' } };
@@ -190,61 +209,124 @@ class Scalper {
     const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; s.biasRef = n0(q.ltp) || null;
     const d = this.sideNow(s);
     if (!d.side) { this.waitBias(s); return { result: { ok: true, deferred: true, reason: 'waiting for a clear direction from the first ticks' } }; }
+    // M8: a LIMIT entry at 09:15:00.000 would use the pre-open quote – wait for the first live tick (max 1.5 s), else market-protected
+    if (s.entryHow === 'limit') { this.waitTick(s, d.side, d.why); return { result: { ok: true, deferred: true, reason: 'waiting for the first live tick after the open' } }; }
     const o = this.buildEntry(s, d.side, tag); if (!o) { s.state = 'failed'; this.note(s, 'No price at the open – not sent.'); return { result: { ok: false, reason: 'No price yet.' } }; }
-    this.beginRound(s, d.side, tag, o, d.why); return { order: o, after: (r) => this.onEntryPlaced(s.id, r, tag) };
+    this.beginRound(s, d.side, tag, o, d.why); return { order: o, ltp: this.ltpOf(s), after: (r, x) => this.onEntryPlaced(s.id, r, tag, { queue: true, ...(x || {}) }) };
   }
   beginRound(s, side, tag, order, why) {
-    s.round++; s.state = 'entering'; s.cur = { side, tag, entry: { price: order.price || null, type: order.order_type }, sentAt: this.d.now(), why };
+    s.round++; s.state = 'entering'; s.cur = { round: s.round, side, tag, entry: { price: order.price || null, type: order.order_type }, sentAt: this.d.now(), why };
     this.byTag.set(tag, s.id); this.note(s, `Round ${s.round}: ${side} ${s.qty} ${s.tradingsymbol} ${order.order_type}${order.price ? ' @ ' + rupee(order.price) : ''}${s.side === 'AUTO' ? ' (auto: ' + why.join(', ') + ')' : ''}`);
   }
   waitBias(s) {
     s.state = 'waitingBias'; s.biasUntil = this.d.now() + LIMITS.biasWaitMs; this.note(s, 'Auto: waiting for a clear direction from the first ticks (max 3 s)…');
     this.d.setTimer(() => { if (s.state === 'waitingBias') { s.state = 'stopped'; this.note(s, 'Auto: no clear direction in the first 3 s – not traded (safe).'); } }, LIMITS.biasWaitMs + 20);
   }
+  waitTick(s, side, why) {
+    s.state = 'waitingTick'; s.tickSince = this.d.now(); s.tickWait = { side, why: why || [] };
+    this.note(s, 'Limit entry: waiting for the first live tick after the open (max 1.5 s)…');
+    this.d.setTimer(() => {
+      if (s.state !== 'waitingTick') return; s.state = 'idle';
+      this.fire(s, side, [...(why || []), 'no live tick in 1.5 s – market-protected entry'], { how: 'market' }).catch((e) => { s.state = 'failed'; this.note(s, e.message); });
+    }, LIMITS.firstTickWaitMs);
+  }
   /** Start now (market open) – or the next round of a repeat. */
   async start(id) {
     const s = this.items.get(id); if (!s) throw new Error('No such scalp.');
     if (this.d.killed()) throw new Error('Kill switch is ON – resume first.');
-    if (['entering', 'inTrade', 'waitingBias'].includes(s.state)) throw new Error('Already running.');
+    if (['entering', 'stopping', 'inTrade', 'waitingBias', 'waitingTick'].includes(s.state)) throw new Error('Already running.');
     const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; s.biasRef = n0(q.ltp) || null;
     const d = this.sideNow(s); if (!d.side) { this.waitBias(s); return this.view(s); }
     return this.fire(s, d.side, d.why);
   }
-  async fire(s, side, why, { t0 } = {}) {
-    const tag = this.newTag(s); const o = this.buildEntry(s, side, tag);
+  async fire(s, side, why, { t0, how } = {}) {
+    const tag = this.newTag(s); const o = this.buildEntry(s, side, tag, how || s.entryHow);
     if (!o) { s.state = 'failed'; this.note(s, 'No live price yet – nothing sent.'); return this.view(s); }
     this.beginRound(s, side, tag, o, why || []);
     if (t0 != null) { const sw = s.switches[s.switches.length - 1]; if (sw && sw.switchMs == null) { sw.switchMs = r2(this.d.hr() - t0); this.swLat.push(sw.switchMs); if (this.swLat.length > 200) this.swLat.shift(); } }
-    const r = await this.d.place(o, { exit: false, role: 'entry', scalpId: s.id });
+    const r = await this.d.place(o, { exit: false, role: 'entry', scalpId: s.id, ltp: this.ltpOf(s) });
     this.onEntryPlaced(s.id, r, tag); return this.view(s);
   }
-  onEntryPlaced(id, r, tag) {
+  /** Result of the entry's place() (REST reply / local guard). queue: fired by the 09:15 queue; willRetry: the queue will retry it. */
+  onEntryPlaced(id, r, tag, { queue = false, willRetry = false } = {}) {
     const s = this.items.get(id); if (!s || !s.cur) return;
     // a synchronous reject may already have failed over to a backup round – never apply this (old) result to it
     if (tag && s.cur.tag !== tag) return;
-    if (!r || !r.ok) { if (s.state === 'entering') { s.state = 'failed'; this.note(s, `Entry not sent: ${(r && (r.plain || r.reason)) || 'unknown error'}`); } return; }
-    if (r.deferred) return;
-    s.cur.entryId = String(r.order_id); this.byOrder.set(s.cur.entryId, { id: s.id, role: 'entry' });
+    if (r && r.ok && r.deferred) return;
+    if (!r || !r.ok) {
+      if (!['entering', 'stopping'].includes(s.state) || s.cur.entryId) return; // already adopted (postback before the reply)
+      if (r && r.ambiguous) { this.reconcileEntry(s, 0); return; } // H3: it may have reached Zerodha – find it by tag, never assume
+      if (s.state === 'stopping') { s.state = 'stopped'; this.note(s, 'Stopped – the entry was not sent.'); return; }
+      if (queue && willRetry) { s.round--; s.cur = null; s.state = 'queued'; this.note(s, `Open: ${(r && (r.plain || r.reason)) || 'not accepted'} – the queue retries in a moment.`); return; } // H5
+      this.entryRejected(s, r); return;
+    }
+    this.entryAccepted(s, String(r.order_id));
+  }
+  /** H2: a REST-level (HTTP 4xx) or local-guard reject → classify → backup at once when a backup can pass. */
+  entryRejected(s, r) {
+    const reason = String((r && (r.reason || r.plain)) || 'unknown error'); const code = r && r.code;
+    const cls = code && code !== 'broker' ? { kind: code, switchable: SWITCHABLE_GUARD.has(code), plain: (r && r.plain) || reason } : fo.classify(reason);
+    if (s.fo.enabled && cls.switchable && this.canSwitch(s)) { this.failover(s, `rejected – ${cls.plain}`, { cls, kind: cls.kind }); return; }
+    s.state = 'failed'; this.note(s, `Entry not sent: ${(r && r.plain) || reason}`);
+  }
+  entryAccepted(s, oid) {
+    if (s.cur.accepted && s.cur.entryId === oid) return;
+    s.cur.entryId = oid; s.cur.accepted = true; this.track(s, oid, 'entry');
+    if (s.state === 'stopping') this.cancelLeg(s, 'entryId'); // Stop pressed while the order was in flight
     // an unfilled LIMIT entry is cancelled after entryTimeoutMs (0 = keep it); a fill racing the cancel still gets its exits
-    if (s.entryTimeoutMs > 0 && s.state === 'entering') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.fill) { s.cur.timedOut = true; this.note(s, `Entry not filled in ${s.entryTimeoutMs / 1000} s – cancelling it.`); this.cancelLeg(s, 'entryId'); } }, s.entryTimeoutMs); }
+    if (s.entryTimeoutMs > 0 && s.state === 'entering' && s.cur.entry.type === 'LIMIT') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.fill) { s.cur.timedOut = true; this.note(s, `Entry not filled in ${s.entryTimeoutMs / 1000} s – cancelling it.`); this.cancelLeg(s, 'entryId'); } }, s.entryTimeoutMs); }
+    // H1: a postback that came before this reply (no tag, unknown id) is replayed now
+    const early = this.takeUnmatched(oid); if (early) s.cur.pendingEntryUpdate = early;
     if (s.cur.pendingEntryUpdate) { const u = s.cur.pendingEntryUpdate; s.cur.pendingEntryUpdate = null; this.onOrderUpdate(u); }
     // WebSocket first; if no postback for the entry within wsFallbackMs (LIVE), ask the REST order book once
     if (this.d.fallback && this.d.mode() === 'live' && s.state === 'entering') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.seen) { s.cur.restFallback = true; Promise.resolve(this.d.fallback(s.cur.entryId)).catch(() => {}); } }, LIMITS.wsFallbackMs); }
     if (s.preTarget && !s.cur.targetId && s.state === 'entering' && s.cur.entry.price) this.placeTarget(s, s.cur.entry.price, { pre: true }).catch(() => {});
   }
+  /** H3: the entry's REST call timed out after sending – look the order up by its tag (0.4 s, 1.5 s, 4 s) before deciding. */
+  reconcileEntry(s, i) {
+    const cur = s.cur; if (!cur) return;
+    if (i === 0) { cur.ambiguous = true; this.note(s, 'Entry: no reply from Zerodha (timeout) – checking the order book by tag, nothing is re-sent…'); }
+    this.d.setTimer(async () => {
+      if (s.cur !== cur || cur.entryId) return; // adopted meanwhile (postback by tag)
+      let o = null; try { o = this.d.reconcile ? await this.d.reconcile(cur.tag) : null; } catch { o = null; }
+      if (s.cur !== cur || cur.entryId) return;
+      if (o && o.order_id) {
+        this.note(s, `Entry found at Zerodha by its tag (${o.order_id}).`); this.entryAccepted(s, String(o.order_id));
+        this.onOrderUpdate({ order_id: String(o.order_id), status: o.status, filled_quantity: n0(o.filled_quantity), average_price: n0(o.average_price), status_message: o.status_message, tag: cur.tag }, cur.tag); return;
+      }
+      if (i + 1 < LIMITS.reconcileMs.length) { this.reconcileEntry(s, i + 1); return; }
+      if (s.state === 'stopping') { s.state = 'stopped'; this.note(s, 'Stopped – the entry never reached Zerodha.'); return; }
+      if (s.state === 'entering') this.entryRejected(s, { ok: false, code: 'broker', reason: 'Order not found at Zerodha after a timeout', plain: 'Entry not placed (timeout, not in the order book)' });
+    }, LIMITS.reconcileMs[i]);
+  }
   async placeTarget(s, fill, { pre = false } = {}) {
     const { target } = exitOrders({ exchange: s.exchange, tradingsymbol: s.tradingsymbol, side: s.cur.side, qty: s.qty, fill, profit: s.profit, sl: s.sl, tick: s.tick, marketProtection: this.d.marketProtection(), tag: s.cur.tag });
     s.cur.target = { price: target.price, pre }; const r = await this.d.place(target, { exit: true, role: 'target', scalpId: s.id });
-    if (r && r.ok) { s.cur.targetId = String(r.order_id); this.byOrder.set(s.cur.targetId, { id: s.id, role: 'target' }); if (s.cur.pendingTargetUpdate) { const u = s.cur.pendingTargetUpdate; s.cur.pendingTargetUpdate = null; this.onOrderUpdate(u); } }
+    if (r && r.ok) { s.cur.targetId = String(r.order_id); this.track(s, s.cur.targetId, 'target'); const early = this.takeUnmatched(s.cur.targetId); if (early) s.cur.pendingTargetUpdate = early; if (s.cur.pendingTargetUpdate) { const u = s.cur.pendingTargetUpdate; s.cur.pendingTargetUpdate = null; this.onOrderUpdate(u); } }
     else this.note(s, `Target not placed: ${(r && (r.plain || r.reason)) || 'error'}`);
     return r;
   }
   _takeExitAck(s, role, r) {
     if (!s || !s.cur) return;
-    if (r && r.ok) { const oid = String(r.order_id); s.cur[role === 'target' ? 'targetId' : 'slId'] = oid; this.byOrder.set(oid, { id: s.id, role }); const pk = role === 'target' ? 'pendingTargetUpdate' : 'pendingStopUpdate'; if (s.cur[pk]) { const pu = s.cur[pk]; s.cur[pk] = null; this.onOrderUpdate(pu); } }
-    else this.note(s, `${role === 'target' ? 'Target' : 'STOP-LOSS'} NOT placed: ${(r && (r.plain || r.reason)) || 'error'}${role === 'stop' ? ' – the position has no stop. Press X to exit.' : ''}`, { critical: role === 'stop' });
+    if (r && r.ok) { const oid = String(r.order_id); s.cur[role === 'target' ? 'targetId' : 'slId'] = oid; this.track(s, oid, role); const pk = role === 'target' ? 'pendingTargetUpdate' : 'pendingStopUpdate'; const early = this.takeUnmatched(oid); if (early) s.cur[pk] = early; if (s.cur[pk]) { const pu = s.cur[pk]; s.cur[pk] = null; this.onOrderUpdate(pu); } }
+    else if (role === 'stop' && !s.cur.done) {
+      // M1: no stop-loss at Zerodha → never leave the position naked: cancel the target and exit at market (protected)
+      this.note(s, `STOP-LOSS NOT placed: ${(r && (r.plain || r.reason)) || 'error'} – exiting at market (protected) now.`, { critical: true });
+      this.flatten(s, 'stop-loss rejected').catch((e) => this.note(s, `Protective exit FAILED: ${(e && e.message) || e} – exit manually now (press X).`, { critical: true }));
+    } else if (role === 'target') this.note(s, `Target NOT placed: ${(r && (r.plain || r.reason)) || 'error'} – the stop-loss still protects the trade.`);
     if (role === 'stop' && r && r.ok && s.cur.done && s.cur.done.how === 'target') this.cancelLeg(s, 'slId');
     if (role === 'stop' && s.cur.done && s.cur.done.how !== 'target' && s.state === 'inTrade') this.finish(s);
+  }
+  /** M1: protective MARKET exit (market protection on) after a stop-loss reject. The target is cancelled first so both cannot fill. */
+  async flatten(s, why) {
+    const cur = s.cur; if (!cur || cur.flattenId || cur.flattening || cur.done) return; cur.flattening = true;
+    if (cur.targetId) { (cur.expect || (cur.expect = new Set())).add(cur.targetId); try { await this.d.cancel(cur.targetId); } catch { /* it may have filled – its update books the round */ } }
+    if (s.cur !== cur || cur.done) return;
+    const o = { exchange: s.exchange, tradingsymbol: s.tradingsymbol, transaction_type: cur.side === 'BUY' ? 'SELL' : 'BUY', quantity: cur.qty || s.qty, product: 'MIS', validity: 'DAY', order_type: 'MARKET', market_protection: this.d.marketProtection(), tag: (String(cur.tag).slice(0, 19) + 'x') };
+    const r = await this.d.place(o, { exit: true, role: 'flatten', scalpId: s.id, ltp: this.ltpOf(s) });
+    if (!(r && r.ok)) { this.note(s, `Protective exit FAILED: ${(r && (r.plain || r.reason)) || 'error'} – exit manually now (press X).`, { critical: true }); return; }
+    cur.flattenId = String(r.order_id); this.track(s, cur.flattenId, 'flatten'); this.note(s, `Protective market exit sent (${why}).`);
+    const early = this.takeUnmatched(cur.flattenId); if (early) this.onOrderUpdate(early);
   }
   /** Fill → target + SL-M in parallel (or the SL after slGraceMs). Latency is fill → legs sent (the delayed SL is excluded from fillToSentMs). */
   async onEntryFill(s, u, tHr) {
@@ -261,7 +343,7 @@ class Scalper {
       const round = s.round;
       this.d.setTimer(() => {
         if (s.state !== 'inTrade' || !s.cur || s.round !== round || s.cur.slId || (s.cur.done && s.cur.done.how === 'target')) return;
-        placeStop().then(({ r }) => this._takeExitAck(s, 'stop', r)).catch((e) => this.note(s, 'STOP-LOSS NOT placed: ' + (e && e.message || e) + ' – the position has no stop. Press X to exit.', { critical: true }));
+        placeStop().then(({ r }) => this._takeExitAck(s, 'stop', r)).catch((e) => this._takeExitAck(s, 'stop', { ok: false, reason: (e && e.message) || String(e) }));
       }, grace);
     } else jobs.push(placeStop());
     const sentMs = r2(this.d.hr() - tHr);
@@ -283,19 +365,30 @@ class Scalper {
     if (!s && tag && this.byTag.has(tag)) {
       // our own order whose id we do not know yet (paper fills inside place(); WS postback before the REST reply)
       s = this.items.get(this.byTag.get(tag)); if (!s || !s.cur) return null;
+      if (tag !== s.cur.tag) return null; // a tag of an earlier round (M2)
       const role = !s.cur.entryId ? 'entry' : null;
-      if (role === 'entry') { s.cur.entryId = String(u.order_id); this.byOrder.set(s.cur.entryId, { id: s.id, role }); ref = { id: s.id, role }; }
-      else if (s.state === 'inTrade' || s.state === 'entering') {
+      if (role === 'entry') { s.cur.entryId = String(u.order_id); this.track(s, s.cur.entryId, 'entry'); ref = this.byOrder.get(s.cur.entryId); }
+      else if (s.state === 'inTrade' || s.state === 'entering' || s.state === 'stopping') {
         // exit leg update before its place() returned: park it, replayed once the id is known
         if (u.status === 'COMPLETE') { const tp = s.cur.target && n0(u.average_price) && Math.abs(n0(u.average_price) - s.cur.target.price) < s.tick / 2; s.cur[tp || !s.cur.stop ? 'pendingTargetUpdate' : 'pendingStopUpdate'] = u; }
         return null;
       } else return null;
     }
-    if (!s || !s.cur) return null;
+    if (!s) { this.park(u); return null; } // H1: maybe ours, id not known yet → replayed once place() returns
+    // M2: an update for an order of an earlier round (late / out of order) must never be applied to the current round
+    if (ref.round != null && (!s.cur || ref.round !== s.cur.round)) {
+      if (String(u.status) === 'COMPLETE' && !(s.staleSeen || (s.staleSeen = new Set())).has(String(u.order_id))) { s.staleSeen.add(String(u.order_id)); this.note(s, `Order ${u.order_id} (${ref.role}, round ${ref.round}) filled after its round ended – check the ${s.tradingsymbol} position.`, { critical: true }); }
+      return null;
+    }
+    if (!s.cur) return null;
     if (ref.role === 'entry') s.cur.seen = true;
     const st = String(u.status || '');
     if (ref.role === 'entry') {
-      if (st === 'COMPLETE' && s.state === 'entering') return this.onEntryFill(s, u, tHr);
+      if (st === 'COMPLETE' && (s.state === 'entering' || s.state === 'stopping')) return this.onEntryFill(s, u, tHr);
+      if (['REJECTED', 'CANCELLED'].includes(st) && s.state === 'stopping') {
+        if (n0(u.filled_quantity) > 0) return this.onEntryFill(s, u, tHr); // part-filled before the cancel: protect that part
+        s.state = 'stopped'; this.note(s, 'Stopped – the entry was cancelled, nothing bought.'); return null;
+      }
       if (['REJECTED', 'CANCELLED'].includes(st) && s.state === 'entering') {
         if (n0(u.filled_quantity) > 0) return this.onEntryFill(s, u, tHr);
         if (s.cur.targetId) this.cancelLeg(s, 'targetId');
@@ -309,13 +402,15 @@ class Scalper {
       return null;
     }
     if (st === 'COMPLETE' && s.state === 'inTrade' && !s.cur.done) {
-      const how = ref.role === 'target' ? 'target' : 'stop'; s.cur.done = { how, px: n0(u.average_price) || (how === 'target' ? s.cur.target.price : s.cur.stop.trigger), at: this.d.now() };
-      this.cancelLeg(s, how === 'target' ? 'slId' : 'targetId'); // OCO (if the other id is not known yet, onEntryFill cancels it after the ack)
+      const how = ref.role === 'target' ? 'target' : ref.role === 'flatten' ? 'flatten' : 'stop'; s.cur.done = { how, px: n0(u.average_price) || (how === 'target' ? s.cur.target.price : s.cur.stop.trigger), at: this.d.now() };
+      if (how !== 'flatten') this.cancelLeg(s, how === 'target' ? 'slId' : 'targetId'); // OCO (if the other id is not known yet, onEntryFill cancels it after the ack)
       if (s.cur.latency) this.finish(s);
       return null;
     }
     if (st === 'COMPLETE' && s.state === 'entering' && ref.role === 'target') { s.cur.pendingTargetUpdate = u; return null; }
     if (['CANCELLED', 'REJECTED'].includes(st) && s.state === 'inTrade' && !s.cur.done && !(s.cur.expect && s.cur.expect.has(String(u.order_id)))) {
+      // M1: Zerodha accepted the SL-M over REST and then RMS rejected it → the position is naked: exit at market (protected)
+      if (ref.role === 'stop' && st === 'REJECTED') { this._takeExitAck(s, 'stop', { ok: false, reason: u.status_message || 'stop-loss rejected', plain: `stop-loss rejected${u.status_message ? ': ' + u.status_message : ''}` }); return null; }
       this.note(s, `${ref.role === 'target' ? 'Target' : 'Stop-loss'} ${st.toLowerCase()} outside the scalp (manual cancel / Exit?) – check the position.`, { critical: ref.role === 'stop' });
     }
     return null;
@@ -327,7 +422,7 @@ class Scalper {
     const gross = r2((s.cur.side === 'BUY' ? px - s.cur.fill : s.cur.fill - px) * qty); const net = r2(gross - c.total);
     s.rounds.push({ round: s.round, side: s.cur.side, qty, fill: s.cur.fill, exit: px, how, gross, charges: c.total, net, latency: s.cur.latency || null, at: this.d.now() });
     s.net = r2(s.net + net);
-    this.note(s, how === 'target' ? `Booked +${rupee(gross)} gross, ${net >= 0 ? '+' : ''}${rupee(net)} net (charges ${rupee(c.total)})` : `Stop-loss hit @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})`, { net, how });
+    this.note(s, how === 'target' ? `Booked +${rupee(gross)} gross, ${net >= 0 ? '+' : ''}${rupee(net)} net (charges ${rupee(c.total)})` : how === 'flatten' ? `Protective exit filled @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})` : `Stop-loss hit @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})`, { net, how });
     if (net < 0) s.lossBooked = r2(s.lossBooked + -net);
     const heldMs = s.cur.fillAt ? s.cur.done.at - s.cur.fillAt : Infinity;
     if (how === 'stop' && s.fo.enabled && s.fo.earlySlS > 0 && heldMs <= s.fo.earlySlS * 1000 && !this.d.killed() && !(s.maxLoss > 0 && s.net <= -s.maxLoss) && this.canSwitch(s)) {
@@ -354,24 +449,29 @@ class Scalper {
   /** Gap of the open (pre-open IEP in ohlc.open, or the first print) vs yesterday's close for this slot's symbol. */
   gapOf(s, side, sym = s.tradingsymbol, sl = s.sl) {
     const q = this.d.quote(s.exchange, sym) || {}; const t = q.tick || {}; const o = t.ohlc || {};
-    return fo.gapCheck({ side, prevClose: n0(o.close), open: n0(o.open) || n0(t.last_price), sl, gapMaxPct: s.fo.gapMaxPct });
+    // M11: the IEP is not final during 09:00–09:08 order entry, and an old / zero quote says nothing about today's gap
+    if (this.d.clock() === 'order-entry') return { ok: true, gapPct: null, why: 'pre-open price not final before 09:08' };
+    const at = n0(t.recv_ts || q.at); if (at > 0 && this.d.now() - at > LIMITS.staleTickMs) return { ok: true, gapPct: null, why: 'stale quote – gap not checked' };
+    const open = n0(o.open) > 0 ? n0(o.open) : n0(t.last_price) > 0 ? n0(t.last_price) : 0;
+    return fo.gapCheck({ side, prevClose: n0(o.close) > 0 ? n0(o.close) : 0, open, sl, gapMaxPct: s.fo.gapMaxPct });
   }
   /** Backup that fits: not tried, not used by another slot, passes the gap check, ≥ 1 lot inside the budget. */
-  nextBackup(s, { scale = null } = {}) {
-    const budgetLeft = r2(s.riskBudget - s.lossBooked); const skipped = []; const tried = new Set(s.tried);
+  nextBackup(s) {
+    const budgetLeft = r2(s.riskBudget - s.lossBooked); const perTrade = s.riskPerTrade > 0 ? s.riskPerTrade : budgetLeft; const skipped = []; const tried = new Set(s.tried);
     for (;;) {
       const p = fo.pickNext(s.backups, { tried, inUse: this.inUse(s), check: (b) => this.gapOf(s, s.side === 'AUTO' ? null : s.side, b.tradingsymbol, s.slAsked) }); skipped.push(...p.skipped);
       if (!p.backup) return { backup: null, skipped, budgetLeft };
       const b = p.backup; tried.add(b.tradingsymbol); const q = this.d.quote(b.exchange, b.tradingsymbol) || {};
       const tick = b.tick || n0(q.tickSize) || 0.05; const lot = b.lot > 1 ? b.lot : (n0(q.lot) || 1); const price = n0(q.ltp);
-      const sl = snapSl(s.slAsked, tick); const qty = fo.budgetQty({ budgetLeft, sl, price, notional: s.notional, lot, scale });
+      const sl = snapSl(s.slAsked, tick); const riskPerShare = r2(sl + this.padOf(s, tick));
+      // M3: never more ₹ at risk than the primary per trade, nor than the slot has left; M4: no live price at arm time → never more shares than the primary
+      const qty = fo.budgetQty({ budgetLeft: Math.min(budgetLeft, perTrade), sl: riskPerShare, price, notional: s.notional, lot, capQty: s.notional > 0 ? Infinity : (s.primaryQty || s.qty) });
       if (!(qty > 0)) { skipped.push({ symbol: b.tradingsymbol, why: price > 0 ? `not even 1 share fits the ₹${budgetLeft.toFixed(2)} risk budget left` : 'no live price' }); continue; }
       const profit = snapProfit(s.profitAsked, tick); const be = breakEvenQty({ price, profit, exchange: b.exchange || s.exchange, side: s.side === 'SELL' ? 'SELL' : 'BUY' });
       const minQ = Math.max(0, s.fo.minQty || 0);
       if (be == null) { skipped.push({ symbol: b.tradingsymbol, why: `₹${profit.toFixed(2)}/share can never beat the charges at ${rupee(price)} – not fired` }); continue; }
       if (minQ > 0 && qty < minQ) { skipped.push({ symbol: b.tradingsymbol, why: `qty ${qty} is below your minimum ${minQ} shares – not fired` }); continue; }
-      if (qty < be && (qty < 10 || qty < be * 0.25)) { skipped.push({ symbol: b.tradingsymbol, why: `qty ${qty} is below the break-even ${be} shares for a ₹${profit.toFixed(2)} target after charges – not fired` }); continue; }
-      if (qty < be) { /* close to break-even: fire, the switch log still shows the sized qty */ }
+      if (qty < be) { skipped.push({ symbol: b.tradingsymbol, why: `qty ${qty} is below the break-even ${be} shares for a ₹${profit.toFixed(2)} target after charges – not fired` }); continue; }
       return { backup: { ...b, tick, lot, price, sl, qty, token: b.instrument_token || q.token || null }, skipped, budgetLeft };
     }
   }
@@ -388,7 +488,7 @@ class Scalper {
     for (const k of nb.skipped) this.note(s, `Backup ${k.symbol} skipped: ${k.why}`);
     if (!nb.backup) { s.state = 'failed'; this.note(s, `${s.tradingsymbol}: ${reason} – no backup left inside the risk budget (₹${nb.budgetLeft.toFixed(2)} left). Nothing more sent.`, { failover: 'exhausted', reason }); return null; }
     const from = this.applyBackup(s, nb.backup, reason, kind); s.attempts++; s.state = 'idle';
-    this.note(s, `⤳ Backup ${s.attempts - 1}/${s.fo.maxAttempts - 1}: ${from} → ${s.tradingsymbol} (${reason}) · ${s.qty} shares, risk ₹${r2(s.qty * s.sl).toFixed(2)} of ₹${nb.budgetLeft.toFixed(2)} left`, { failover: 'switch', from, to: s.tradingsymbol, reason, kind });
+    this.note(s, `⤳ Backup ${s.attempts - 1}/${s.fo.maxAttempts - 1}: ${from} → ${s.tradingsymbol} (${reason}) · ${s.qty} shares, risk ₹${r2(s.qty * (s.sl + this.padOf(s, s.tick))).toFixed(2)} (≤ ₹${s.riskPerTrade.toFixed(2)} per trade) of ₹${nb.budgetLeft.toFixed(2)} left`, { failover: 'switch', from, to: s.tradingsymbol, reason, kind });
     if (!this.d.canTrade()) { this.note(s, 'Market not open – the backup waits for Start now.'); return s; }
     const d = this.sideNow(s);
     if (!d.side) { s.biasRef = n0((this.d.quote(s.exchange, s.tradingsymbol) || {}).ltp) || null; this.waitBias(s); return s; }
@@ -422,7 +522,12 @@ class Scalper {
   /** Stop: no new entries; cancels a not-yet-filled entry (and a pre-placed target). Exits of a live trade stay (OCO). */
   stop(id, why = 'Stopped') {
     const s = this.items.get(id); if (!s) return null;
-    if (s.state === 'entering' && s.cur) { if (s.cur.entryId) this.cancelLeg(s, 'entryId'); if (s.cur.targetId && !s.cur.fill) this.cancelLeg(s, 'targetId'); }
+    if (s.state === 'stopping') return this.view(s);
+    // H4: an entry in flight may already be filled – keep listening ('stopping') until it is CANCELLED or COMPLETE; a fill still gets its exits
+    if (s.state === 'entering' && s.cur) {
+      s.repeat = 0; s.state = 'stopping'; if (s.cur.entryId) this.cancelLeg(s, 'entryId'); if (s.cur.targetId && !s.cur.fill) this.cancelLeg(s, 'targetId');
+      this.note(s, `${why}: cancelling the entry – if it already filled, its target and stop-loss still go out.`); return this.view(s);
+    }
     const wasTrade = s.state === 'inTrade'; s.repeat = 0;
     if (!wasTrade) s.state = 'stopped';
     this.note(s, wasTrade ? `${why}: no more rounds; the open trade keeps its target and stop-loss (press X to exit now).` : `${why}.`);
@@ -437,6 +542,10 @@ class Scalper {
         if (px > 0 && (s.cur.side === 'BUY' ? px >= e + lim - EPS : px <= e - lim + EPS)) { s.cur.ranAway = true; this.note(s, `Price ran to ${rupee(px)} – ${s.fo.runTicks} ticks past the ${rupee(e)} entry without a fill: cancelling, switching to the backup.`); this.cancelLeg(s, 'entryId'); }
         continue;
       }
+      if (s.state === 'waitingTick') {
+        if (n0(t.last_price) > 0 && n0(t.recv_ts || this.d.now()) >= s.tickSince) { const w = s.tickWait || { side: 'BUY', why: [] }; s.state = 'idle'; this.fire(s, w.side, [...w.why, 'first live tick']).catch((e) => { s.state = 'failed'; this.note(s, e.message); }); }
+        continue;
+      }
       if (s.state !== 'waitingBias') continue;
       if (this.d.now() > s.biasUntil) continue;
       const b = bias(t, { ref: s.biasRef, tick: s.tick }); if (!b.side) continue;
@@ -445,4 +554,4 @@ class Scalper {
   }
 }
 
-module.exports = { failover: fo, LIMITS, DEFAULTS, roundTick, snapProfit, snapSl, roundTrip, netAt, breakEvenQty, minProfitFor, qtyFor, qtyForNet, math, bias, entryOrder, exitOrders, Scalper };
+module.exports = { failover: fo, OPEN_STATES, LIMITS, DEFAULTS, roundTick, snapProfit, snapSl, roundTrip, netAt, breakEvenQty, minProfitFor, qtyFor, qtyForNet, math, bias, entryOrder, exitOrders, Scalper };

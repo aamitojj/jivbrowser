@@ -75,7 +75,7 @@ function rig({ guardLimits = {}, scalp = {} } = {}) {
   const paper = new PaperBroker(); let sc = null; const logs = [];
   const exec = new Executor({ guard, paper, onUpdate: (u, t) => sc.onOrderUpdate(u, u.tag || (t && t.order && t.order.tag)) });
   const desk = createDesk({ exec, guard, paper });
-  sc = new Q.Scalper({ place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: () => ({ ltp: paper.ltp.get('NSE:SAIL') }), killed: () => guard.killed, log: (e) => logs.push(e), ...scalp });
+  sc = new Q.Scalper({ place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: () => ({ ltp: paper.ltp.get('NSE:SAIL') }), killed: () => guard.killed, log: (e) => logs.push(e), ...scalp });
   const tick = (p) => exec.onPaperTick('NSE:SAIL', { last_price: p });
   paper.setTick('NSE:SAIL', { last_price: 164 });
   return { guard, paper, exec, desk, sc, tick, logs };
@@ -83,7 +83,7 @@ function rig({ guardLimits = {}, scalp = {} } = {}) {
 
 test('paper path: entry fill → target + SL-M within 50 ms of the fill event; target fill cancels the SL (OCO); net booked', async () => {
   const { sc, paper, tick } = rig();
-  const s = sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5 });
+  const s = sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5 });
   await sc.start(s.id); await sleep(5);
   const v = sc.get(s.id); assert.equal(v.state, 'inTrade'); assert.equal(v.cur.fill, 164);
   assert.ok(v.cur.latency.fillToSentMs < 50, `sent ${v.cur.latency.fillToSentMs} ms`); assert.ok(v.cur.latency.fillToAckMs < 50, `acked ${v.cur.latency.fillToAckMs} ms`);
@@ -99,7 +99,7 @@ test('paper path: entry fill → target + SL-M within 50 ms of the fill event; t
 
 test('OCO the other way: stop-loss fill cancels the target; SELL scalp mirrored', async () => {
   const { sc, paper, tick } = rig();
-  const s = sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 500, profit: 0.5, sl: 0.3, side: 'SELL' });
+  const s = sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 500, profit: 0.5, sl: 0.3, side: 'SELL' });
   await sc.start(s.id); await sleep(5);
   const tg = paper.openOrders().find((o) => o.order_type === 'LIMIT'); assert.equal(tg.transaction_type, 'BUY'); assert.equal(tg.price, 163.5);
   tick(164.31); await sleep(5);
@@ -110,9 +110,9 @@ test('OCO the other way: stop-loss fill cancels the target; SELL scalp mirrored'
 test('auto-repeat: OFF by default, capped at 10, stops at the daily profit target, the max loss or the kill switch', { timeout: 30000 }, async () => {
   assert.equal(Q.DEFAULTS.repeat, 0); assert.equal(Q.LIMITS.maxRepeat, 10);
   const timers = []; const r = rig({ scalp: { setTimer: (f, ms) => { if (ms === Q.LIMITS.repeatGapMs) timers.push(f); } } });
-  assert.equal(r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 10, repeat: 50 }).repeat, 10, 'capped');
+  const capped = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 10, repeat: 50 }); assert.equal(capped.repeat, 10, 'capped'); r.sc.remove(capped.id); // one slot per symbol (M9)
   // repeat 3, daily target ₹700: round 1 +394.51, round 2 +394 → ≥ 700 → stop after 2 rounds
-  const s = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5, repeat: 3, dailyTarget: 700 });
+  const s = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5, repeat: 3, dailyTarget: 700 });
   for (let k = 0; k < 4; k++) {
     if (k === 0) await r.sc.start(s.id); else { const f = timers.shift(); if (!f) break; f(); }
     await waitFor(() => r.sc.get(s.id).state === 'inTrade'); // a new round inside the same second waits for the ≤3 entries/s pacing
@@ -121,15 +121,15 @@ test('auto-repeat: OFF by default, capped at 10, stops at the daily profit targe
   }
   let d = r.sc.get(s.id); assert.equal(d.state, 'done'); assert.equal(d.rounds.length, 2); assert.match(d.status, /Daily profit target ₹700\.00 reached/);
   // max loss
-  const m = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5, repeat: 5, maxLoss: 500 });
+  const m = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 0.5, repeat: 5, maxLoss: 500 });
   await r.sc.start(m.id); await waitFor(() => r.sc.get(m.id).state === 'inTrade'); const px = r.paper.ltp.get('NSE:SAIL'); r.tick(+(px - 0.6).toFixed(2)); await sleep(5);
   d = r.sc.get(m.id); assert.equal(d.state, 'done'); assert.match(d.status, /Max loss ₹500\.00 reached/);
   // repeat count cap: repeat 1 → exactly 2 rounds
-  const c = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, repeat: 1 }); timers.length = 0;
+  const c = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, repeat: 1 }); timers.length = 0;
   await r.sc.start(c.id); await waitFor(() => r.sc.get(c.id).state === 'inTrade'); r.tick(+(r.paper.ltp.get('NSE:SAIL') + 0.5).toFixed(2)); await sleep(5); timers.shift()(); await waitFor(() => r.sc.get(c.id).state === 'inTrade'); r.tick(+(r.paper.ltp.get('NSE:SAIL') + 0.5).toFixed(2)); await sleep(5);
   d = r.sc.get(c.id); assert.equal(d.rounds.length, 2); assert.equal(d.state, 'done'); assert.match(d.status, /Repeated 1 time/); assert.equal(timers.length, 0, 'no third round scheduled');
   // kill switch blocks the next round
-  const k = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, repeat: 3 }); timers.length = 0;
+  const k = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, repeat: 3 }); timers.length = 0;
   await r.sc.start(k.id); await waitFor(() => r.sc.get(k.id).state === 'inTrade'); r.guard.kill('test'); r.tick(+(r.paper.ltp.get('NSE:SAIL') + 0.5).toFixed(2)); await sleep(5);
   assert.equal(r.sc.get(k.id).state, 'done'); assert.match(r.sc.get(k.id).status, /Kill switch/); r.guard.resume();
   await assert.rejects(async () => { r.guard.kill('x'); await r.sc.start(k.id); }, /Kill switch/); r.guard.resume();
@@ -139,12 +139,12 @@ test('pre-placed target goes out with the entry; a rejected entry cancels it; an
   const r = rig({ guardLimits: {} });
   r.paper.setTick('NSE:SAIL', { last_price: 164 });
   // entry LIMIT at 164 fills at once in paper → pre-target path still yields exactly one target
-  const s = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, preTarget: true }); await r.sc.start(s.id); await sleep(5);
+  const s = r.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, preTarget: true }); await r.sc.start(s.id); await sleep(5);
   assert.equal(r.paper.openOrders().filter((o) => o.order_type === 'LIMIT').length, 1); assert.equal(r.paper.openOrders().filter((o) => o.order_type === 'SL-M').length, 1);
   // pre-target with an entry that does not fill: placed right after the entry ack
   const timers = []; const r2 = rig({ scalp: { setTimer: (f, ms) => timers.push({ f, ms }) } }); r2.paper.setTick('NSE:SAIL', { last_price: 164 });
   const placed = []; const place0 = r2.sc.d.place; r2.sc.d.place = async (o, x) => { placed.push(x.role); if (x.role === 'entry') return r2.desk.placePaced({ ...o, price: 163.5 }, { source: 'scalp' }); return place0(o, x); };
-  const p = r2.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, preTarget: true }); await r2.sc.start(p.id); await sleep(5);
+  const p = r2.sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, preTarget: true }); await r2.sc.start(p.id); await sleep(5);
   assert.deepEqual(placed, ['entry', 'target']); assert.equal(r2.sc.get(p.id).state, 'entering'); assert.equal(r2.sc.get(p.id).cur.target.pre, true);
   const to = timers.find((x) => x.ms === 5000); assert.ok(to, 'entry timeout armed (5 s default)'); to.f(); await sleep(5);
   const v = r2.sc.get(p.id); assert.equal(v.state, 'stopped'); assert.match(v.status, /Missed/);
@@ -159,7 +159,7 @@ test('09:15 queue: a scalp item is built at fire time by the engine, never fires
   assert.equal(q.toJSON()[0].scalp, 'sc1');
   const q2 = new OpenQueue({ now: () => t, fire: async () => ({ ok: true }), setTimer: () => 0, clearTimer: () => {} }); q2.restore(q.toJSON()); assert.equal(q2.pending().length, 0, 'not restored');
   // desk fire: with the engine → engine order; without → refused
-  const r = rig(); const s = r.sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5 });
+  const r = rig(); const s = r.sc.add({ entryHow: 'market', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5 });
   const desk2 = createDesk({ exec: r.exec, guard: r.guard, paper: r.paper, prepare: (x) => { prepared++; return r.sc.prepare(x.scalp, x.tag); }, setTimer: () => 0, clearTimer: () => {} });
   const qi = desk2.queue.add({ order: { exchange: 'NSE', tradingsymbol: 'SAIL', transaction_type: 'BUY', quantity: 100, order_type: 'LIMIT', price: 1 }, at: Date.now() + 60000, scalp: s.id });
   r.sc.markQueued(s.id, { at: qi.at, tag: qi.tag, queueId: qi.id }); assert.equal(r.sc.get(s.id).state, 'queued');
@@ -209,8 +209,8 @@ test('live path over the mock Kite (verified TLS, WS order postbacks, ±paisa op
   const tc = new TickerConn({ apiKey: mock.MOCK.apiKey, accessToken: mock.MOCK.accessToken, url: mock.ws, onTicks: (ts) => { for (const x of ts) ltp = x.last_price; }, onText: (m) => { if (m.type === 'order') exec.onKiteOrder(m.data); } }); tt.after(() => tc.close());
   tc.subscribe([758529], 'quote'); tc.connect(); for (let i = 0; i < 150 && (tc.state !== 'connected' || ltp == null); i++) await sleep(20);
   assert.ok(ltp > 160 && ltp < 170, 'SAIL streams around ₹164');
-  sc = new Q.Scalper({ mode: () => 'live', place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: () => ({ ltp }) });
-  const s = sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 1.5, entryTimeoutMs: 0 });
+  sc = new Q.Scalper({ mode: () => 'live', place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role } }), cancel: (id) => exec.cancel(id), quote: () => ({ ltp }) });
+  const s = sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 1000, profit: 0.5, sl: 1.5, entryTimeoutMs: 0 });
   await sc.start(s.id); for (let i = 0; i < 600 && sc.get(s.id).state !== 'done'; i++) await sleep(20);
   const d = sc.get(s.id); assert.equal(d.state, 'done', d.status); const L = d.rounds[0].latency;
   assert.ok(L.fillToSentMs < 50, `target+SL sent ${L.fillToSentMs} ms after the fill event`); assert.ok(L.fillToAckMs < 200, `acked ${L.fillToAckMs} ms`);

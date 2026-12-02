@@ -25,10 +25,10 @@ class RiskGuard {
   /** Call with the current day P&L (realised + MTM). Halts when the loss limit is breached. */
   updatePnl(pnl) { this.rollDay(); if (this.limits.maxDailyLoss > 0 && pnl <= -Math.abs(this.limits.maxDailyLoss) && !this.halted) { this.halted = { kind: 'loss', reason: `Daily loss limit ₹${this.limits.maxDailyLoss} reached (P&L ₹${pnl.toFixed(2)})`, at: this.now() }; return true; } return false; }
   sig(o) { return [o.exchange, o.tradingsymbol, o.transaction_type, o.quantity, o.order_type, o.price || 0, o.trigger_price || 0].join('|'); }
-  /** Returns {ok:true} or {ok:false, reason, code}. Does not record. `exit` orders (closing a position) skip daily-count & value limits but not the kill switch or rate limits; they are paced at exitMaxOps (≤ HARD 8/s) instead of maxOps. */
+  /** Returns {ok:true} or {ok:false, reason, code}. Does not record. `exit` orders (closing / protecting a position: target, stop, flatten) skip daily-count & value limits and pass the kill switch (it blocks new risk, never the way out) but not rate limits; they are paced at exitMaxOps (≤ HARD 8/s) instead of maxOps. */
   check(o, { ltp, exit = false, allowAfterHours = false } = {}) {
     this.rollDay(); const L = this.limits; const t = this.now();
-    if (this.killed) return { ok: false, code: 'killed', reason: 'Kill switch is ON. Resume trading first.' };
+    if (this.killed && !exit) return { ok: false, code: 'killed', reason: 'Kill switch is ON. Resume trading first.' };
     if (this.halted && !exit) return { ok: false, code: 'halted', reason: this.halted.reason };
     if (this.pre) { const r = this.pre(o, { exit }); if (r && r.ok === false) return r; } // Discipline Lock hook
     const qty = Number(o.quantity); if (!(qty > 0) || !Number.isInteger(qty)) return { ok: false, code: 'qty', reason: 'Quantity must be a positive whole number.' };

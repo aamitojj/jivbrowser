@@ -5,8 +5,10 @@
  * A slot = one armed opening trade with a ranked backup list. When the primary fails – a Kite reject (margin / circuit /
  * freeze / price band), no fill within X s, the price running Y ticks past the entry, an early stop-loss, or a pre-open gap
  * that invalidates it – the engine cancels what is left and fires the next backup at once, inside the SAME risk budget:
- *   - risk budget = primary qty × stop per share (₹ lost if the stop hits), minus losses already booked in the slot;
- *   - the backup's qty = min(budget left ÷ its stop, primary notional ÷ its price) – never more money at risk, never more capital;
+ *   - per trade: a backup never risks more than the primary's stop (qty × (stop + any cushion));
+ *   - slot budget: your 'stop at loss ₹' when set (≥ one primary stop), else one primary stop, minus losses already booked;
+ *   - the backup's qty = min(min(budget left, per-trade risk) ÷ its stop, primary notional ÷ its price) – never more money at
+ *     risk per trade, never more capital (no price at arm time → never more shares than the primary);
  *   - one active position per slot; a symbol is never used by two slots at the same time;
  *   - at most `maxAttempts` entries per slot (primary included), capped at LIMITS.maxAttempts.
  * Every switch is logged with its reason. Failover places orders by itself, so it is automation under SEBI's retail algo
@@ -18,7 +20,7 @@ const n0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const r2 = (x) => Math.round(x * 100) / 100;
 
 /**
- * Kite reject reason → { kind, switchable, plain, scale? }. Texts follow Zerodha's postback status_message wording.
+ * Kite reject reason → { kind, switchable, plain }. Texts follow Zerodha's postback status_message wording.
  * switchable=false: a backup would fail the same way (session expired, kill switch, market closed, rate limit) – stop instead.
  */
 function classify(msg) {
@@ -26,26 +28,27 @@ function classify(msg) {
   if (!m) return { kind: 'unknown', switchable: true, plain: 'Rejected (no reason given)' };
   if (/token|session expired|incorrect `api_key`|access_token|tokenexception/.test(t)) return { kind: 'session', switchable: false, plain: 'Kite session expired – log in again (no backup would work).' };
   if (/kill switch|trading halt|discipline/.test(t)) return { kind: 'halt', switchable: false, plain: 'Trading is halted (kill switch / Discipline Lock).' };
-  if (/too many requests|rate limit|429/.test(t)) return { kind: 'rate', switchable: false, plain: 'Rate limit – the order queue retries it.' };
   if (/markets? (are |is )?closed|market.*not open|not.*open yet/.test(t)) return { kind: 'closed', switchable: false, plain: 'Market not open yet.' };
   const mm = m.match(/required margin is\s*(\d[\d,]*(?:\.\d+)?)\s*but available margin is\s*(\d[\d,]*(?:\.\d+)?)/i) || m.match(/margin exceeds,?\s*required:?\s*(\d[\d,]*(?:\.\d+)?),?\s*available:?\s*(\d[\d,]*(?:\.\d+)?)/i);
   if (mm || /insufficient (funds|margin)|margin exceeds|margin shortfall/.test(t)) {
     const need = mm ? n0(mm[1].replace(/,/g, '')) : 0; const have = mm ? n0(mm[2].replace(/,/g, '')) : 0;
-    return { kind: 'margin', switchable: true, plain: need ? `Not enough margin (needs ₹${need.toFixed(2)}, ₹${have.toFixed(2)} free).` : 'Not enough margin.', scale: need > 0 ? Math.max(0, Math.min(1, (have / need) * 0.95)) : null };
+    return { kind: 'margin', switchable: true, plain: need ? `Not enough margin (needs ₹${need.toFixed(2)}, ₹${have.toFixed(2)} free).` : 'Not enough margin.' };
   }
   if (/circuit limit|circuit|daily range|price band|dpr/.test(t)) return { kind: 'circuit', switchable: true, plain: /upper/.test(t) ? 'Stock is at/near its upper circuit – order price outside the allowed range.' : /lower/.test(t) ? 'Stock is at/near its lower circuit – order price outside the allowed range.' : 'Order price outside the daily price band (circuit).' };
   if (/freeze/.test(t)) return { kind: 'freeze', switchable: true, plain: 'Quantity above the exchange freeze limit.' };
   if (/asm|gsm|t2t|trade to trade|not allowed for intraday|mis.*(blocked|not allowed)|ban period|is blocked/.test(t)) return { kind: 'blocked', switchable: true, plain: 'Intraday (MIS) not allowed for this stock right now (surveillance / ban).' };
   if (/tick size/.test(t)) return { kind: 'tick', switchable: true, plain: 'Price not on the tick size.' };
+  // M7: anchored – "429" only as an HTTP status, never inside a price such as ₹1429.50
+  if (/too many requests|rate limit|(^|\b(?:http|status|code|error)\s*:?\s*)429(?![\d.])/.test(t)) return { kind: 'rate', switchable: false, plain: 'Rate limit – the order queue retries it.' };
   if (/rms|rejected/.test(t)) return { kind: 'rms', switchable: true, plain: m.slice(0, 160) };
   return { kind: 'other', switchable: true, plain: m.slice(0, 160) };
 }
 
 /** Quantity for a backup inside the slot's budget. Returns 0 when not even one lot fits. */
-function budgetQty({ budgetLeft, sl, price, notional, lot = 1, scale = null, capQty = Infinity }) {
+function budgetQty({ budgetLeft, sl, price, notional, lot = 1, capQty = Infinity }) {
   if (!(sl > 0) || !(price > 0) || !(budgetLeft > 0)) return 0;
   let q = Math.floor(budgetLeft / sl + 1e-9); if (notional > 0) q = Math.min(q, Math.floor(notional / price + 1e-9));
-  if (scale != null && scale >= 0) q = Math.floor(q * scale); q = Math.min(q, capQty);
+  q = Math.min(q, capQty);
   const L = lot > 1 ? Math.floor(lot) : 1; return Math.max(0, Math.floor(q / L) * L);
 }
 

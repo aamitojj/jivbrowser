@@ -10,7 +10,7 @@
 const market = require('../../shared/trading/market');
 const { RateGate } = require('../../shared/trading/rateGate');
 const prep = require('../../shared/trading/orderPrep');
-const { OpenQueue } = require('../../shared/trading/openQueue');
+const { OpenQueue, RETRYABLE } = require('../../shared/trading/openQueue');
 
 const OPEN_LIVE = ['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED', 'OPEN PENDING', 'VALIDATION PENDING', 'PUT ORDER REQ RECEIVED', 'MODIFY PENDING', 'MODIFIED'];
 
@@ -105,9 +105,9 @@ function createDesk({ exec, guard, paper, kite = () => null, live = () => false,
   const exitOne = ({ exchange = 'NSE', tradingsymbol, product, ...o } = {}) => exitMany([{ exchange, tradingsymbol, product }], o);
 
   /** Place through the ops gate; a local guard 'rate' refusal sent nothing → wait one guard slot and try again (bounded). */
-  async function placePaced(order, { variety = 'regular', source = 'manual', exit = false, meta } = {}) {
+  async function placePaced(order, { variety = 'regular', source = 'manual', exit = false, meta, ltp } = {}) {
     let r = null;
-    for (let i = 0; i < 12; i++) { if (!(g.waiting === 0 && g.tryTake())) await g.take(); r = await exec.place(order, { variety, source, exit, meta, ltp: Number(order.price) || ltpOf(order.exchange, order.tradingsymbol) }); if (r.ok || r.code !== 'rate') break; await nap(Math.ceil(1000 / Math.max(1, exit ? guard.limits.exitMaxOps : guard.limits.maxOps))); }
+    for (let i = 0; i < 12; i++) { if (!(g.waiting === 0 && g.tryTake())) await g.take(); r = await exec.place(order, { variety, source, exit, meta, ltp: Number(order.price) || Number(ltp) || ltpOf(order.exchange, order.tradingsymbol) }); if (r.ok || r.code !== 'rate') break; await nap(Math.ceil(1000 / Math.max(1, exit ? guard.limits.exitMaxOps : guard.limits.maxOps))); }
     return r;
   }
   // ---------- open queue ----------
@@ -120,11 +120,16 @@ function createDesk({ exec, guard, paper, kite = () => null, live = () => false,
       const mode = live() ? 'live' : 'paper';
       if (it.mode && it.mode !== mode) return { ok: false, code: 'mode', reason: `Queued in ${it.mode.toUpperCase()} mode but Jiv is now in ${mode.toUpperCase()} – not sent.` };
       // v0.12 Quick scalp: the order is built at fire time (best price / auto direction) by the scalp engine; a scalp item never fires its placeholder
-      let order = it.order; let after = null;
-      if (it.scalp) { const p = prepare ? prepare(it) : null; if (!p) return { ok: false, code: 'scalp', reason: 'Quick scalp engine not available – not sent.' }; if (p.result) return p.result; order = p.order; after = p.after; }
+      let order = it.order; let after = null; let ltp;
+      if (it.scalp) { const p = prepare ? prepare(it) : null; if (!p) return { ok: false, code: 'scalp', reason: 'Quick scalp engine not available – not sent.' }; if (p.result) return p.result; order = p.order; after = p.after; ltp = p.ltp; }
       const v = market.varietyNow(mNow() + (Number(clockOffset()) || 0), order.exchange, { orderType: order.order_type });
-      const r = await placePaced(order, { variety: v.variety || it.variety || 'regular', source: it.scalp ? 'scalp' : 'openQueue' });
-      if (after) after(r);
+      const r = await placePaced(order, { variety: v.variety || it.variety || 'regular', source: it.scalp ? 'scalp' : 'openQueue', ltp });
+      if (after) {
+        // H5: tell the scalp engine whether the queue will retry (nothing reached Zerodha) so the slot goes back to 'queued' instead of failing
+        after(r, { willRetry: !(r && r.ok) && !(r && r.ambiguous) && RETRYABLE(r) && it.attempts < queue.maxAttempts });
+        // H3: an ambiguous timeout on a scalp entry is reconciled by the scalp engine itself (by tag) – the queue must not re-send it
+        if (r && r.ambiguous) return { ok: false, code: 'scalp', reason: 'No reply from Zerodha – the Quick scalp engine is checking the order book by tag (nothing re-sent).' };
+      }
       return r;
     },
     reconcile: async (it) => { if (!live()) return null; const k = kite(); if (!k) return null; const l = (await k.orders()) || []; return l.find((o) => o.tag === it.tag) || null; },

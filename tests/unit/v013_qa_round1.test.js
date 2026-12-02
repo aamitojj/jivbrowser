@@ -92,13 +92,13 @@ test('backup qty: skip below break-even or a configured minimum, with a logged r
     const desk = createDesk({ exec, guard, paper });
     for (const [k, v] of Object.entries({ SAIL: 164, SBIN: 812.35, TCS: 3120.4, INFY: 1525.3 })) paper.setTick('NSE:' + k, { last_price: v });
     sc = new Q.Scalper({
-      place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role } }),
+      place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role } }),
       cancel: (id) => exec.cancel(id), killed: () => false,
       quote: (ex, sym) => ({ ltp: paper.ltp.get('NSE:' + sym), tickSize: sym === 'SAIL' ? 0.01 : 0.05, lot: 1 }),
       setTimer: (f, ms) => 0,
     });
     // minQty 100: SAIL would fit 50 shares on a ₹25 budget but must be skipped
-    const a = sc.add({ tradingsymbol: 'TCS', tick: 0.1, qty: 25, profit: 0.5, sl: 1, backups: ['SAIL'], failover: { minQty: 100 } });
+    const a = sc.add({ entryHow: 'limit', tradingsymbol: 'TCS', tick: 0.1, qty: 25, profit: 0.5, sl: 1, backups: ['SAIL'], failover: { minQty: 100 } });
     await sc.start(a.id); await new Promise((r) => setTimeout(r, 15));
     const v = sc.get(a.id);
     assert.match(v.log.map((l) => l.text).join('\n'), /SAIL skipped: qty \d+ is below your minimum 100 shares/);
@@ -129,7 +129,7 @@ test('SL grace: the stop is not sent until slGraceMs after the fill; the target 
     setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, killed: () => false, mode: () => 'paper',
   });
   try {
-    const s = sc.add({ tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, failover: { slGraceMs: 400, slCushionTicks: 2 } });
+    const s = sc.add({ entryHow: 'limit', tradingsymbol: 'SAIL', tick: 0.01, qty: 100, profit: 0.5, sl: 0.5, failover: { slGraceMs: 400, slCushionTicks: 2 } });
     const st = sc.get(s.id);
     sc.beginRound(st, 'BUY', 'jivstest', { order_type: 'LIMIT', price: 164 }, ['test']);
     await sc.onEntryFill(st, { average_price: 164, filled_quantity: 100, order_id: 'E1' }, Date.now());
