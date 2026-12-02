@@ -20,14 +20,16 @@ const RETRYABLE = (r) => !!r && (r.code === 'rate' || r.code === 'hours' || r.st
 const AMBIGUOUS = (r) => !!r && r.ambiguous === true;
 
 class OpenQueue {
-  constructor({ now = () => Date.now(), offset = () => 0, fire, reconcile = async () => null, onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, spin = (fn) => setImmediate(fn), maxAttempts = 3, retryGapMs = 150, lateLimitMs = 60000 } = {}) {
-    Object.assign(this, { now, offset, fire, reconcile, onChange, setTimer, clearTimer, spin, maxAttempts, retryGapMs, lateLimitMs });
+  constructor({ now = () => Date.now(), offset = () => 0, qaOpenAt = () => null, prewarm = null, prewarmMs = 1500, fire, reconcile = async () => null, onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, spin = (fn) => setImmediate(fn), maxAttempts = 3, retryGapMs = 150, lateLimitMs = 60000 } = {}) {
+    Object.assign(this, { now, offset, qaOpenAt, prewarm, prewarmMs, fire, reconcile, onChange, setTimer, clearTimer, spin, maxAttempts, retryGapMs, lateLimitMs });
     this.items = []; this.timer = null; this.seq = 0;
   }
   trueNow() { return this.now() + (Number(this.offset()) || 0); }
+  /** The next open: 09:15:00.000 IST, or the QA simulated open (JIV_QA_OPEN_IN, unpackaged mock builds only). */
+  defaultAt() { const q = Number(this.qaOpenAt && this.qaOpenAt()); return q > this.trueNow() ? q : nextOpen(this.trueNow()); }
   add({ order, at, variety = 'regular', label = '', mode = 'paper', scalp = null }) {
     if (!order || !order.tradingsymbol) throw new Error('Nothing to queue.');
-    const when = Number(at) || nextOpen(this.trueNow());
+    const when = Number(at) || this.defaultAt();
     if (when <= this.trueNow()) throw new Error('That time has already passed.');
     const id = 'q' + (this.now() % 1e9).toString(36) + (++this.seq).toString(36);
     const tag = ('jivq' + id).replace(/[^a-z0-9]/gi, '').slice(0, 20);
@@ -42,7 +44,10 @@ class OpenQueue {
   nextAt() { let a = Infinity; for (const it of this.pending()) a = Math.min(a, it.retryAt || it.at); return a; }
   arm() {
     if (this.timer) { this.clearTimer(this.timer); this.timer = null; }
+    if (this.pwTimer) { this.clearTimer(this.pwTimer); this.pwTimer = null; }
     const at = this.nextAt(); if (at === Infinity) return;
+    // v0.13 speed: ~1.5 s before the open re-warm the broker sockets and re-sync the pacing gate, so 09:15:00.000 pays no handshake
+    if (this.prewarm && at - this.trueNow() > 300) { this.pwTimer = this.setTimer(() => { this.pwTimer = null; try { const p = this.prewarm(at); if (p && p.catch) p.catch(() => {}); } catch { /* ignore */ } }, Math.max(0, at - this.trueNow() - this.prewarmMs)); if (this.pwTimer && this.pwTimer.unref) this.pwTimer.unref(); }
     // coarse timer to ~25 ms before, then spin on the event loop so we fire within ~1 ms of the target
     const coarse = Math.max(0, at - this.trueNow() - 25);
     this.timer = this.setTimer(() => { this.timer = null; this.spinUntil(at); }, coarse);

@@ -113,6 +113,9 @@ function createDesk({ exec, guard, paper, kite = () => null, live = () => false,
   // ---------- open queue ----------
   const queue = new OpenQueue({
     now, offset: clockOffset, setTimer, clearTimer, spin,
+    // QA simulated open: the mock and Jiv share this machine's clock, so the queue's (NTP-corrected) target is openAt + offset
+    qaOpenAt: () => { const q = market.qaState().openAt; return q ? q + (Number(clockOffset()) || 0) : null; },
+    prewarm: async () => { syncGate(); const k = kite(); if (!live() || !k) return; const ms = await k.warmMany(Math.max(2, Math.min(4, guard.limits.exitMaxOps >> 1))).catch(() => null); lastWarm = { ms, at: now(), sockets: k.warmSockets(), prewarm: true }; push('trd:warm', lastWarm); },
     fire: async (it) => {
       const mode = live() ? 'live' : 'paper';
       if (it.mode && it.mode !== mode) return { ok: false, code: 'mode', reason: `Queued in ${it.mode.toUpperCase()} mode but Jiv is now in ${mode.toUpperCase()} – not sent.` };
