@@ -154,7 +154,12 @@
     B.dl = { any: B.dl.any || items.length > 0, active: act.length, pct: tot ? Math.round((got / tot) * 100) : 0 };
     dlButton();
   });
-  aib.on('downloads:started', () => { B.dl.any = true; dlButton(); openDownloads(); });
+  aib.on('downloads:started', () => {
+    B.dl.any = true;
+    dlButton();
+    const active = (state.tabs || []).find((tab) => tab.active);
+    if (active?.internal !== 'downloads') openDownloads();
+  });
 
   // ---------------- omnibox + suggestions ----------------
   const addr = $('#address');

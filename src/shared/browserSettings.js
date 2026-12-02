@@ -35,6 +35,7 @@ function defaults() {
     itr: { autoCheckRules: true },
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
+    stripTrackingParams: false,
   };
 }
 
@@ -141,6 +142,7 @@ function merge(cur, partial = {}) {
       };
     })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
+    stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
   const st = p.startup || {};
