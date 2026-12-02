@@ -63,8 +63,8 @@ function mockConfig(env = process.env, { allow = false } = {}) {
 }
 
 class Kite {
-  constructor({ apiKey, accessToken = null, transport, root = ROOT, ca, now = () => Date.now() } = {}) {
-    this.apiKey = apiKey; this.accessToken = accessToken; this.root = root; this.now = now;
+  constructor({ apiKey, accessToken = null, transport, root = ROOT, ca, now = () => Date.now(), timeoutMs = 10000 } = {}) {
+    this.apiKey = apiKey; this.accessToken = accessToken; this.root = root; this.now = now; this.timeoutMs = Math.max(50, Number(timeoutMs) || 10000);
     this.agent = new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 10, maxFreeSockets: 10, scheduling: 'lifo', ...(ca ? { ca } : {}) });
     // count new TLS connections (each one costs extra round trips) – shown as "socket warm" and used by the benchmark
     this.netStats = { connects: 0, lastConnectAt: 0 };
@@ -93,7 +93,7 @@ class Kite {
     if (bucket) await this.throttle(bucket, gap);
     let url = this.root + path; if (query) url += (url.includes('?') ? '&' : '?') + (typeof query === 'string' ? query : form(query));
     const body = json !== undefined ? JSON.stringify(json) : prebuilt || (params ? form(params) : undefined);
-    const res = await this.transport(method, url, { headers: this.headers(body ? { 'Content-Type': json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded' } : {}), body, raw });
+    const res = await this.transport(method, url, { headers: this.headers(body ? { 'Content-Type': json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded' } : {}), body, raw, timeoutMs: this.timeoutMs });
     if (raw && res.status === 200) return res;
     let j = null; try { j = JSON.parse(res.text); } catch { /* non-json */ }
     if (res.status >= 400 || !j || j.status === 'error') {

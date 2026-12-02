@@ -3,7 +3,7 @@
  * v0.13 analysis windows around the open and the close (pure functions, deterministic numbers – AI may only re-rank/explain).
  *
  * CLOSING (15:00–15:30 and after the close): for each symbol, the day's OHLC, VWAP, where it closed in the day's range,
- * the last 30 minutes' volume share and trend, delivery % (NSE bhavcopy, when available), gap risk for tomorrow
+ * the last 30 minutes' volume share and trend, delivery % (today's NSE bhavcopy, used only after ~18:00 IST once it is published), gap risk for tomorrow
  * (event within a day, wide ATR, close pinned at the high/low, news risk) → a score (−100…+100) and a side. The ranking
  * feeds Plan tomorrow and the Quick-scalp backup order (primaries + ranked backups).
  *

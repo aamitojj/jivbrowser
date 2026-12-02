@@ -148,12 +148,15 @@ function createTrading(deps) {
   // ---------- v0.12 Quick scalp (opening scalp): fixed ₹/share target + SL-M, OCO by Jiv, placed on the fill event ----------
   const scalper = new scalpMod.Scalper({
     now, mode: () => S.mode, killed: () => guard.killed || !!guard.halted, marketProtection: () => S.marketProtection,
-    place: (o, { exit, role, scalpId }) => desk.placePaced(o, { source: 'scalp', exit, meta: { scalpId, role, protective: role !== 'entry' } }),
+    place: (o, { exit, role, scalpId, ltp }) => desk.placePaced(o, { source: 'scalp', exit, ltp, meta: { scalpId, role, protective: role !== 'entry' } }),
     cancel: (id) => exec.cancel(String(id)),
     quote: (ex, sym) => scalpQuote(ex, sym),
     onChange: (l) => push('trd:scalp', l),
     canTrade: () => market.status(now(), 'NSE').session === 'open',
     fallback: () => exec.poll(), // REST order-book check when a LIVE entry's WebSocket postback is late
+    // H3: an entry whose REST reply never came (timeout) is looked up in the order book by its unique tag
+    reconcile: async (tag) => (S.mode === 'live' && kite ? ((await kite.orders()) || []).find((o) => o.tag === tag) || null : null),
+    clock: () => market.preopenClock(now()).phase, // M11: gaps from ohlc.open are not trusted before 09:08
     // a backup took over: make sure its ticks flow (quotes, run-away check, paper fills)
     onSwitch: (sc, { token }) => { if (token && !wanted().includes(Number(token))) { posSubs.add(Number(token)); resubscribe(); } },
     log: (e) => { audit({ ...e, live: S.mode === 'live' }); if (e.latency) console.warn(`[jiv-trade] scalp ${e.symbol}: target+SL sent ${e.latency.fillToSentMs} ms after the fill event, acked ${e.latency.fillToAckMs} ms`); if (e.critical) notify('Quick scalp', e.text, true); },
@@ -162,7 +165,7 @@ function createTrading(deps) {
     const i = findSym(ex, sym); const t = i ? lastTick.get(Number(i.instrument_token)) : null; const d = t && t.depth;
     const best = (side) => { const lv = d && d[side]; const e = lv && lv.find((x) => x.price > 0 && x.quantity > 0); return e ? e.price : null; };
     const ltp = (t && t.last_price) || paper.ltp.get(`${ex}:${sym}`) || (i && Number(i.last_price)) || null;
-    return { ltp, bid: best('buy'), ask: best('sell'), tick: t || null, tickSize: i ? Number(i.tick_size) || 0.05 : 0.05, lot: i ? Number(i.lot_size) || 1 : 1, token: i ? i.instrument_token : null };
+    return { ltp, at: (t && t.recv_ts) || null, bid: best('buy'), ask: best('sell'), tick: t || null, tickSize: i ? Number(i.tick_size) || 0.05 : 0.05, lot: i ? Number(i.lot_size) || 1 : 1, token: i ? i.instrument_token : null };
   }
   /** one-click applies only with the setting on AND a real click/key press in the trading window in the last 5 s */
   const fastOk = (isTrusted) => oneClick && !!isTrusted && recentInput('trading');
@@ -386,7 +389,7 @@ function createTrading(deps) {
   async function confirmLive(title, detail, parent) { if (S.mode !== 'live' || SMOKE) return true; const win = parent && !parent.isDestroyed() ? parent : twin && !twin.isDestroyed() ? twin : null; const opts = { type: 'warning', buttons: ['Cancel', 'Send LIVE'], defaultId: 0, cancelId: 0, title, message: title, detail }; const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts); return r.response === 1; }
   /** v0.11: keep ≥2 TLS sockets to Kite warm (ping every 8 s) while LIVE – v0.10 pinged every 20 s, longer than many servers keep idle sockets. */
   function startWarm() { desk.keepWarm(8000); }
-  function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); } catch { /* ignore */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state))) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
+  function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); } catch { /* ignore */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state)) || scalper.list().some((s) => scalpMod.OPEN_STATES.has(s.state) && s.state !== 'queued')) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
 
   // ---------- data helpers ----------
   async function history(token, interval = 'minute', days = 5) {
@@ -833,7 +836,15 @@ function createTrading(deps) {
   /** Place one or all (day plan) candidates of the last plan as Planner brackets. queue=true holds the entry until the next 09:15. */
   // ---------- Quick scalp IPC ----------
   const SCALP_ALGO = 'Auto-repeat makes Jiv place orders by itself – that is automated (algo) trading under SEBI\'s retail algo framework. Self-built, own-account strategies under 10 orders/second need no exchange registration (Zerodha tags them with a generic algo ID); Jiv stays at ≤ 8/s. LIVE API orders are accepted only from your whitelisted static IP (Kite Connect developer console → Profile → IP Whitelist). You are responsible for the trades.';
-  function scalpPrefs() { return { profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'limit', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0, entryTimeoutS: 5, qty: 0, capital: 0, symbols: '', backups: '', autoBackups: true, failover: { ...scalpMod.failover.DEFAULTS }, ...(S.scalpPrefs || {}) }; }
+  /** saved Quick-scalp form values, validated and bounded (a hand-edited / corrupt settings file never reaches the engine as-is) */
+  function normScalpPrefs(p = {}) {
+    const L = scalpMod.LIMITS; const num = (v, lo, hi, d) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
+    const str = (v, max) => String(v == null ? '' : v).replace(/[^A-Za-z0-9&,\s._-]/g, '').slice(0, max);
+    return { profit: num(p.profit, L.profitMin, L.profitMax, 0.5), sl: num(p.sl, L.slMin, L.slMax, 0.5), side: ['BUY', 'SELL', 'AUTO'].includes(p.side) ? p.side : 'BUY', entryHow: p.entryHow === 'limit' ? 'limit' : 'market', preTarget: !!p.preTarget,
+      repeat: Math.floor(num(p.repeat, 0, L.maxRepeat, 0)), dailyTarget: num(p.dailyTarget, 0, 1e7, 0), maxLoss: num(p.maxLoss, 0, 1e7, 0), entryTimeoutS: num(p.entryTimeoutS, 0, 60, 5), qty: Math.floor(num(p.qty, 0, 1e6, 0)), capital: num(p.capital, 0, 1e9, 0),
+      symbols: str(p.symbols, 120), backups: str(p.backups, 160), autoBackups: p.autoBackups !== false, failover: scalpMod.failover.normCfg(p.failover || {}) };
+  }
+  function scalpPrefs() { return normScalpPrefs(S.scalpPrefs || {}); }
   /** Ranked backup list for a slot: the user's list, else the pre-open board / closing ranking / watchlist order (never another slot's primary). */
   function scalpBackupList(txt, { primaries = [], auto = true } = {}) {
     const own = scalpSyms(txt, scalpMod.failover.LIMITS.maxBackups); const skip = new Set(primaries);
@@ -843,7 +854,7 @@ function createTrading(deps) {
   }
   function scalpState() {
     const wl = (S.watchlists[0] && S.watchlists[0].items) || [];
-    return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), ai: closingCache.ai || null, reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
+    return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), ai: closingCache.ai || null, reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), liveBeta: !!S.scalpLiveBeta, watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
   }
   const scalpSyms = (txt, max = scalpMod.LIMITS.maxList) => [...new Set(String(txt || '').toUpperCase().split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))].slice(0, max);
   function scalpMath(o) {
@@ -851,7 +862,7 @@ function createTrading(deps) {
     for (const sym of scalpSyms(o.symbols)) {
       const i = findSym('NSE', sym); if (!i) { out.push({ symbol: sym, ok: false, warns: [`${sym} is not in the instrument list.`] }); continue; }
       const q = scalpQuote('NSE', sym); const capEach = Number(o.capital) > 0 ? Number(o.capital) / Math.max(1, scalpSyms(o.symbols).length) : 0;
-      out.push({ symbol: sym, ...scalpMod.math({ price: q.ltp, qty: o.qty, capital: capEach, profit: o.profit, sl: o.sl, tick: q.tickSize, lot: q.lot, side: o.side === 'SELL' ? 'SELL' : 'BUY', bid: q.bid, ask: q.ask, limits: guard.limits }) });
+      out.push({ symbol: sym, ...scalpMod.math({ price: q.ltp, qty: o.qty, capital: capEach, profit: o.profit, sl: o.sl, tick: q.tickSize, lot: q.lot, side: o.side === 'SELL' ? 'SELL' : 'BUY', bid: q.bid, ask: q.ask, limits: guard.limits, cushionTicks: scalpMod.failover.normCfg(o.failover || scalpPrefs().failover).slCushionTicks || 0 }) });
     }
     const ex = scalpMod.math({ price: 164, qty: 1000, profit: 0.5, sl: 0.5, tick: 0.01 });
     return { rows: out, example: { symbol: 'SAIL', price: 164, qty: 1000, gross: ex.gross, charges: ex.charges, net: ex.net, lossAtSl: ex.lossAtSl, breakdown: ex.breakdown } };
@@ -860,17 +871,18 @@ function createTrading(deps) {
   async function scalpGo({ symbols, qty, capital, profit, sl, side, entryHow, preTarget, repeat, dailyTarget, maxLoss, entryTimeoutS = 5, when = 'open', algoAck = false, backups = '', autoBackups = true, failover = {}, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Quick scalp needs a real click.');
     if (guard.killed) throw new Error('Kill switch is ON – resume first.');
+    if (S.mode === 'live' && !S.scalpLiveBeta) throw new Error('LIVE Quick scalp is in beta and off by default: tick "Enable LIVE Quick scalp (beta)" first, or use PAPER.');
     const syms = scalpSyms(symbols); if (!syms.length) throw new Error('Enter a symbol (or up to 5, comma-separated).');
     const rep = Math.max(0, Math.min(scalpMod.LIMITS.maxRepeat, Math.floor(Number(repeat) || 0)));
     const foCfg = scalpMod.failover.normCfg(failover);
     const bl = foCfg.enabled ? scalpBackupList(backups, { primaries: syms, auto: autoBackups !== false }) : [];
     if (S.mode === 'live' && !algoAck && (rep > 0 || bl.length || scalpAiAssist())) throw new Error('Auto-repeat, backup trades and AI Assist are automated trading: tick "I understand" under Automation first.');
-    S.scalpPrefs = { profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', '), backups: String(backups || ''), autoBackups: autoBackups !== false, failover: foCfg }; save();
+    S.scalpPrefs = normScalpPrefs({ profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', '), backups: String(backups || ''), autoBackups: autoBackups !== false, failover: foCfg }); save();
     const mst = market.status(now(), 'NSE'); const open = mst.session === 'open';
     if (when === 'now' && !open) throw new Error(`${mst.label} – use "Arm for 09:15".`);
     const capEach = Number(capital) > 0 ? Number(capital) / syms.length : 0;
     const p0 = scalpMod.snapProfit(profit, 0.05);
-    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts, same ₹ risk)` : ''}${scalpAiAssist() ? ' · AI Assist may adjust direction/backups in pre-open (logged)' : ''}. Real orders at Zerodha.`))) throw new Error('Cancelled.');
+    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts; each backup risks ≤ the primary's stop ₹${(Number(sl) * (Number(qty) || 0)).toFixed(0) || '–'}${Number(maxLoss) > 0 ? `, all trades together ≤ stop-at-loss ₹${Number(maxLoss).toFixed(0)}` : ', all trades together ≤ one stop'})` : ''}${scalpAiAssist() ? ' · AI Assist may adjust direction/backups in pre-open (logged)' : ''}. LIVE Quick scalp is beta. Real orders at Zerodha.`))) throw new Error('Cancelled.');
     const made = [];
     for (const sym of syms) {
       const i = findSym('NSE', sym); if (!i) throw new Error(`${sym} is not in the instrument list.`);
@@ -899,6 +911,11 @@ function createTrading(deps) {
   const sessionsLib = require('../../shared/trading/sessions');
   function tradeAi() { const e = tradeAiLib.effective(S.tradeAi || 'suggest', { aiMode: aiOn(), provider: !!(activeProvider && activeProvider()) }); return { ...e, labels: tradeAiLib.LABELS, levels: tradeAiLib.LEVELS }; }
   const scalpAiAssist = () => tradeAi().level === 'assist';
+  /** LIVE Quick scalp is beta: off unless the user ticks it (real click only). PAPER is always available. */
+  function setScalpLiveBeta({ on, isTrusted } = {}) {
+    if (!isTrusted || !recentInput('trading')) throw new Error('Changing this needs a real click.');
+    S.scalpLiveBeta = !!on; save(); audit({ kind: 'scalp', action: on ? 'live_beta_on' : 'live_beta_off' }); return scalpState();
+  }
   function setTradeAi({ level, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Changing the AI level needs a real click.');
     S.tradeAi = tradeAiLib.normLevel(level); save(); audit({ kind: 'tradeAi', level: S.tradeAi, effective: tradeAi().level }); return tradeAi();
@@ -914,12 +931,15 @@ function createTrading(deps) {
     if (closingBusy) return closingBusy;
     closingBusy = (async () => {
       const t0 = Date.now(); const syms = closingSymbols(); const rows = []; const prof = Number(scalpPrefs().profit) || 0.5;
+      // delivery % from today's NSE bhavcopy – published after ~18:00 IST; before that (or in smoke runs) it is simply left out
+      let bhav = null; const tn = market.ist(now()); if (!SMOKE && tn.min >= 18 * 60 && tn.dow !== 0 && tn.dow !== 6 && !market.isHoliday(tn.date)) { try { bhav = await bhavFor(tn.date); } catch { bhav = null; } }
       await pool(syms, TOMORROW_CONCURRENCY, async (sym) => {
         const i = findSym('NSE', sym); let intraday = []; let daily = [];
         try { daily = await history(i.instrument_token, 'day', 60); } catch { daily = []; }
         try { intraday = await history(i.instrument_token, '5minute', 4); } catch { intraday = []; }
         const tr = tomorrowCache && tomorrowCache.rows ? tomorrowCache.rows.find((r) => r.symbol === sym) : null;
-        rows.push(sessionsLib.closingRow({ symbol: sym, intraday, daily, eventRisk: tr ? tr.eventRisk : null, profit: prof }));
+        const bh = bhav && bhav.get(sym);
+        rows.push(sessionsLib.closingRow({ symbol: sym, intraday, daily, deliveryPct: bh && bh.delivPct != null ? bh.delivPct : null, eventRisk: tr ? tr.eventRisk : null, profit: prof }));
       });
       let rank = sessionsLib.rankClosing(rows);
       const ta = tradeAi();
@@ -945,7 +965,7 @@ function createTrading(deps) {
     return w.join(' · ') || 'watchlist order';
   }
   // ---------- v0.13 pre-open board (09:00–09:08 order entry, 09:08–09:12 discovery, 09:12–09:15 buffer) ----------
-  let preopenCache = null; let preopenBusy = null; let preTimer = null;
+  let preopenCache = null; let preopenBusy = null; let preTimer = null; let preopenAiMemo = null; // M6: one AI call per pre-open phase + armed set
   async function preopenRows(syms) {
     if (kite) { try { const q = await quotes(syms.map((s) => 'NSE:' + s)); const rows = preopen.fromKite(q); if (rows.length) return rows; } catch { /* fall back to ticks */ } }
     return syms.map((sym) => { const i = findSym('NSE', sym); const t = i && lastTick.get(Number(i.instrument_token)); if (!t || !t.ohlc || !t.ohlc.close) return null; return preopen.row(sym, t.ohlc.open || t.last_price, t.ohlc.close, t.total_buy_quantity || 0, t.total_sell_quantity || 0, t.volume_traded || 0, { source: 'ticks' }); }).filter(Boolean);
@@ -961,12 +981,18 @@ function createTrading(deps) {
       const closingMap = new Map(((closingCache && closingCache.rows) || []).map((r) => [r.symbol, r]));
       const board = sessionsLib.preopenBoard({ rows, armed, closing: closingMap, gapMaxPct: scalpPrefs().failover.gapMaxPct, clock, cues: tomorrowCache ? tomorrowCache.cues : null });
       const ta = tradeAi(); board.ai = { level: ta.level, why: ta.why };
+      if (clock.phase === 'order-entry') board.provisional = 'Indicative until 09:08 – the pre-open price (IEP) is not final; gaps are not acted on yet.'; // M11
       const adjustWindow = (clock.phase === 'discovery' || clock.phase === 'buffer') && clock.msToOpen >= 2000;
       if (ta.level !== 'off' && armed.length && (adjustWindow || reason === 'manual')) {
-        try {
-          const r = await aiAsk(tradeAiLib.PREOPEN_PROMPT, tradeAiLib.preopenPayload(board, armed));
-          const v = tradeAiLib.validatePreopen(r.text, { board, armed, isSafe: aiTextIsSafe }); board.ai = { ...board.ai, provider: r.provider, ...v };
-        } catch (e) { board.ai.error = `AI unavailable (${String(e.message).slice(0, 80)}) – rules apply.`; }
+        const key = `${market.ist(now()).date}|${clock.phase}|${armed.map((a) => `${a.id}:${a.symbol}`).sort().join(',')}`;
+        if (reason !== 'manual' && preopenAiMemo && preopenAiMemo.key === key) board.ai = { ...board.ai, ...preopenAiMemo.ai, cached: true };
+        else {
+          try {
+            const r = await aiAsk(tradeAiLib.PREOPEN_PROMPT, tradeAiLib.preopenPayload(board, armed));
+            const v = tradeAiLib.validatePreopen(r.text, { board, armed, isSafe: aiTextIsSafe }); board.ai = { ...board.ai, provider: r.provider, ...v };
+            preopenAiMemo = { key, ai: { provider: r.provider, ...v } };
+          } catch (e) { board.ai.error = `AI unavailable (${String(e.message).slice(0, 80)}) – rules apply.`; preopenAiMemo = { key, ai: { error: board.ai.error } }; }
+        }
       }
       if (apply && adjustWindow) {
         const phase = clock.phase; const aiDec = board.ai && board.ai.ok && ta.level === 'assist' ? new Map(board.ai.decisions.map((d) => [d.id, d])) : null;
@@ -1286,7 +1312,7 @@ function createTrading(deps) {
     profitSent: () => { const o = {}; for (const k of Object.keys(S.ppPlaced || {})) { const v = ppSent(k); if (v) o[k] = v; } return o; },
     tradeAi: () => tradeAi(), setTradeAi: (o) => setTradeAi(o || {}), closing: ({ rebuild } = {}) => (rebuild || !closingCache ? closingScan({ reason: 'manual' }) : closingCache),
     preopen: () => preopenRun({ apply: false, reason: 'manual' }), preopenApply: (o) => preopenApplyOne(o || {}), scalpReview: () => scalpReview(),
-    scalpState: () => scalpState(), scalpMath: (o) => scalpMath(o || {}), scalpGo: (o) => scalpGo(o || {}), scalpStop: ({ id } = {}) => { if (id) scalper.stop(String(id), 'Stopped by you'); else scalper.stopAll('Stopped by you'); return scalpState(); },
+    scalpState: () => scalpState(), scalpMath: (o) => scalpMath(o || {}), scalpGo: (o) => scalpGo(o || {}), setScalpLiveBeta: (o) => setScalpLiveBeta(o || {}), scalpStop: ({ id } = {}) => { if (id) scalper.stop(String(id), 'Stopped by you'); else scalper.stopAll('Stopped by you'); return scalpState(); },
     scalpRemove: ({ id } = {}) => { const s = scalper.get(String(id)); if (s && s.queueId) desk.queue.remove(s.queueId); if (s && s.state === 'queued') s.state = 'stopped'; scalper.remove(String(id)); return scalpState(); },
     profitPrefs: () => ppPrefs(), profitPlan: (o) => profitPlanRun(o || {}), profitPlace: (o) => profitPlace(o || {}), profitCalc: (o) => profitCalc(o || {}), adjustExit: (o) => adjustExit(o || {}), addExit: (o) => addExit(o || {}), exitLegs: () => exitLegs(), aiMode: () => ({ assisted: aiOn(), provider: !!activeProvider() }),
     tomorrow: ({ rebuild, includeEod, universe: u, peek } = {}) => (peek ? { cache: tomorrowCache, building: !!tomorrowBusy, progress: tomorrowBusy ? tomorrowProgress : null } : rebuild || !tomorrowCache ? buildTomorrow({ includeEod, universe: u }) : tomorrowCache),
@@ -1304,7 +1330,7 @@ function createTrading(deps) {
     getKite: () => kite, desk, getTwin: () => twin, trackInput, recentInput, confirmLive: (t, d) => confirmLive(t, d, twin), kill, pushState, secrets, setSecrets,
     newsFor, nseSymbol, aiAsk, instruments: () => instruments, appMetrics: deps.appMetrics || (() => []),
     tickerInfo: () => ({ connected: tickerStatus.state === 'connected', instruments: wanted().length }),
-    setLowRam: () => {}, disarm: (why) => { engine.stopAll(); for (const r of engine.list()) push('trd:rule', r); audit({ kind: 'halt', reason: why }); },
+    setLowRam: () => {}, disarm: (why) => { engine.stopAll(); scalper.stopAll(why || 'Discipline Lock'); for (const r of engine.list()) push('trd:rule', r); audit({ kind: 'halt', reason: why }); },
   });
   Object.assign(H, pro.H);
   goal = createGoal({

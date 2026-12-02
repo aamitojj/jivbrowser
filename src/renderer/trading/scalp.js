@@ -138,7 +138,7 @@
     const cap = big(p.capital || '', '100', '0', null, 'Or capital in ₹ (split across the symbols)'); cap.placeholder = '₹ capital';
     let side = p.side || 'BUY';
     const seg = h('div', { class: 'qs-seg', role: 'radiogroup' }, [['BUY', 'Buy'], ['SELL', 'Sell'], ['AUTO', 'Auto']].map(([v, lab]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(side === v), class: 'qs-sb' + (side === v ? ' on ' + v.toLowerCase() : ''), title: v === 'AUTO' ? 'Direction from the pre-open (gap of the open vs yesterday, buyers vs sellers) and the first ticks; no clear direction in 3 s → no trade' : '', onclick: () => { side = v; for (const b of seg.children) { const on = b.textContent === lab; b.className = 'qs-sb' + (on ? ' on ' + v.toLowerCase() : ''); b.setAttribute('aria-checked', String(on)); } keep(); } }, lab)));
-    const how = J.sel([['limit', 'Limit at the best price'], ['market', 'Market (with market protection)']], p.entryHow);
+    const how = J.sel([['market', 'Market (with market protection) – default'], ['limit', 'Limit at the first live price (falls back to market after 1.5 s)']], p.entryHow === 'limit' ? 'limit' : 'market');
     const pre = h('input', { type: 'checkbox', checked: !!p.preTarget });
     const rep = h('input', { type: 'number', min: '0', max: String(st.max.maxRepeat), step: '1', value: p.repeat || 0, style: 'width:60px' });
     const dTarget = h('input', { type: 'number', min: '0', step: '50', value: p.dailyTarget || '', placeholder: '₹', style: 'width:84px' });
@@ -187,8 +187,10 @@
     const armB = h('button', { class: 'pri qs-go', title: 'Fires at 09:15:00.000 IST by the internet-corrected clock (v0.11 open queue)', onclick: (e) => go('open', e) }, '⏰ Arm for 09:15');
     const nowB = h('button', { class: 'buy qs-go', disabled: !open, title: open ? 'Enter right now' : 'Market is not open', onclick: (e) => go('now', e) }, '▶ Start now');
     const isLive = st.mode === 'live';
+    // LIVE Quick scalp is beta: off unless ticked here (a real click; the host refuses LIVE scalps otherwise)
+    const beta = h('input', { type: 'checkbox', checked: !!st.liveBeta, onchange: async (e) => { try { const r = await T.invoke('setScalpLiveBeta', { on: e.target.checked, isTrusted: e.isTrusted }); st.liveBeta = r.liveBeta; toast(r.liveBeta ? 'LIVE Quick scalp (beta) enabled' : 'LIVE Quick scalp disabled', 'ok'); } catch (err) { e.target.checked = !!st.liveBeta; toast(errText(err), 'err'); } } });
     const panel = h('div', { class: 'card qs-panel' },
-      h('div', { class: 'qs-head' }, h('h3', {}, '⚡ Quick scalp'), h('span', { class: 'tag ' + (isLive ? 'hi' : 'off') }, isLive ? 'LIVE' : 'PAPER'), h('span', { class: 'mut' }, ' book a small profit per share right after the open')),
+      h('div', { class: 'qs-head' }, h('h3', {}, '⚡ Quick scalp'), h('span', { class: 'tag ' + (isLive ? 'hi' : 'off') }, isLive ? 'LIVE' : 'PAPER'), h('span', { class: 'tag warn', title: 'New order-safety logic; LIVE is off until you enable it below' }, 'beta'), h('span', { class: 'mut' }, ' book a small profit per share right after the open')),
       h('div', { class: 'qs-grid' },
         h('label', {}, h('span', {}, 'Symbol'), symAc),
         h('label', {}, h('span', {}, '₹ per share'), profit),
@@ -198,7 +200,7 @@
       h('div', { class: 'qs-wlrow mut' }, h('button', { class: 'sm ghost', type: 'button', onclick: () => { sym.value = st.watchlist.slice(0, st.max.maxList).join(', '); keep(); } }, 'Use watchlist (max 5)'), ' MIS · target LIMIT at fill ± ₹ and SL-M at fill ∓ SL, one cancels the other'),
       mathBox,
       h('div', { class: 'qs-bkrow' }, h('label', { class: 'qs-lab' }, foOn, ' Backup trades'), bkAc, h('label', { class: 'mut' }, autoBk, ' auto-rank when empty'),
-        h('div', { class: 'mut qs-bkhelp' }, `If the entry is rejected (margin / circuit / freeze), not filled in ${p.entryTimeoutS ?? 5} s, the price runs ${fo0.runTicks} ticks away, an early stop-loss hits, or the pre-open gap breaks the plan → leftovers are cancelled and the next backup fires at once, inside the same ₹ risk (never more). One position per slot.`)),
+        h('div', { class: 'mut qs-bkhelp' }, `If the entry is rejected (margin / circuit / freeze), not filled in ${p.entryTimeoutS ?? 5} s, the price runs ${fo0.runTicks} ticks away, an early stop-loss hits, or the pre-open gap breaks the plan → leftovers are cancelled and the next backup fires at once; each backup risks at most the primary's stop and all trades together stay inside one stop (or your stop-at-loss). One position per slot.`)),
       h('div', { class: 'qs-actions' }, armB, nowB),
       h('details', { class: 'sm qs-more' }, h('summary', {}, 'More: entry type, pre-placed target, auto-repeat'),
         h('div', { class: 'qs-opt' }, h('label', {}, 'Entry ', how), ' · cancel it if not filled in ', eto, ' s (0 = keep it open)'),
@@ -208,6 +210,7 @@
         h('div', { class: 'qs-opt' }, h('label', {}, 'Auto-repeat ', rep, ` times (max ${st.max.maxRepeat}; 0 = off)`), ' · stop at daily profit ', dTarget, ' or loss ', mLoss),
         h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat, backup trades and AI Assist are automated trading', isLive ? ' (required in LIVE)' : ''))),
       h('div', { class: 'qs-foot mut' }, h('span', {}, h('kbd', {}, 'X'), ' exit this scalp now · ', h('kbd', {}, 'Shift+X'), ' exit everything'), h('span', {}, ` · limits: max ${st.limits.maxQty} shares, ${fmt(st.limits.maxOrderValue)} per order, ${st.limits.maxOrdersPerDay} orders/day (Settings ▸ Limits) · each round = 3 orders`),
+        h('label', { class: 'qs-beta' }, beta, ' Enable LIVE Quick scalp (beta) – real orders; PAPER works without this'),
         isLive ? h('div', { class: 'qs-ip' }, 'LIVE: Zerodha accepts API orders only from your whitelisted static IP (from 1 Apr 2026).') : null),
       lat, list);
     const clockEl = h('div', { class: 'qs-clock', 'aria-live': 'off' }); const aiEl = aiBox(st);
