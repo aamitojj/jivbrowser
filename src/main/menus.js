@@ -4,6 +4,7 @@
  * Chrome keyboard shortcuts, the "⋮" app menu, the tab context menu and the page context menu.
  */
 const { Menu, clipboard } = require('electron');
+const { appMenuTemplate, appMenuModel } = require('./appMenu');
 
 function appShortcuts(A) {
   const tabKeys = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ label: `Tab ${n}`, accelerator: `CmdOrCtrl+${n}`, click: () => A.selectTab(n - 1) }));
@@ -72,45 +73,8 @@ function appShortcuts(A) {
   ]);
 }
 
-/** Chrome's "⋮" menu. */
-function appMenu(A, st) {
-  const z = Math.round((st.zoom || 1) * 100);
-  return Menu.buildFromTemplate([
-    { label: 'New tab', accelerator: 'Ctrl+T', click: A.newTab },
-    { label: 'New Incognito window', accelerator: 'Ctrl+Shift+N', click: A.newIncognito },
-    { label: 'New Tor window', accelerator: 'Ctrl+Alt+N', click: () => A.newTor() },
-    ...(st.tor ? [{ label: 'New identity (Tor)', click: () => A.torNewIdentity() }] : []),
-    { type: 'separator' },
-    st.googleSignedIn
-      ? { label: 'Google account', submenu: [{ label: 'Signed in to Google', enabled: false }, { label: 'Google account settings', click: () => A.openPage('settings', '#google') }] }
-      : { label: 'Sign in with Google…', click: () => (A.signInGoogle ? A.signInGoogle() : A.openPage('settings', '#google')) },
-    { label: 'Passwords and autofill', submenu: [{ label: 'Password manager', click: () => A.openPage('settings', '#passwords') }, { label: 'Import passwords…', click: () => A.openPage('settings', '#pwimport') }, { label: 'Addresses and more', click: () => A.openPage('settings', '#autofill') }] },
-    { label: 'History', submenu: [{ label: 'History', accelerator: 'Ctrl+H', click: () => A.openPage('history') }, { label: 'Reopen closed tab', accelerator: 'Ctrl+Shift+T', enabled: !!st.canReopen, click: A.reopenClosed }, { type: 'separator' },
-      ...(st.recentlyClosed || []).slice(0, 8).map((c) => ({ label: (c.title || c.url).slice(0, 60), click: () => A.reopenClosed(c.index) }))] },
-    { label: 'Downloads', accelerator: 'Ctrl+J', click: () => A.openPage('downloads') },
-    { label: 'Bookmarks and lists', submenu: [{ label: 'Bookmark this tab…', accelerator: 'Ctrl+D', click: A.bookmarkPage }, { label: 'Bookmark all tabs…', click: A.bookmarkAll }, { label: st.bookmarksBar ? 'Hide bookmarks bar' : 'Show bookmarks bar', accelerator: 'Ctrl+Shift+B', click: A.toggleBookmarksBar }, { label: 'Bookmark manager', accelerator: 'Ctrl+Shift+O', click: () => A.openPage('bookmarks') }, { type: 'separator' }, { label: 'Import bookmarks and settings…', click: () => A.openPage('settings', '#import') }] },
-    { label: 'Extensions', visible: !st.incognito, submenu: [{ label: 'Manage extensions', click: () => A.openPage('settings', '#extensions') }, ...(st.extensions || []).map((e) => ({ label: e.name, enabled: false }))] },
-    { label: 'Delete browsing data…', accelerator: 'Ctrl+Shift+Del', click: () => A.openPage('settings', '#clear') },
-    { type: 'separator' },
-    { label: `Zoom  ${z} %`, submenu: [{ label: 'Zoom in', accelerator: 'Ctrl+Plus', click: A.zoomIn }, { label: 'Zoom out', accelerator: 'Ctrl+-', click: A.zoomOut }, { label: 'Reset to 100 %', accelerator: 'Ctrl+0', click: A.zoomReset }, { type: 'separator' }, { label: 'Full screen', accelerator: 'F11', click: A.fullscreen }] },
-    { type: 'separator' },
-    { label: 'Print…', accelerator: 'Ctrl+P', click: A.print },
-    { label: 'Save page as PDF…', click: A.savePdf },
-    { label: 'Find and edit', submenu: [{ label: 'Find…', accelerator: 'Ctrl+F', click: A.find }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }] },
-    { label: 'Reader mode', enabled: !!st.http, click: A.reader },
-    { label: 'Cast, save and share', submenu: [{ label: 'Save page as…', accelerator: 'Ctrl+S', click: A.savePage }, { label: 'Copy link', click: A.copyLink }] },
-    { label: 'More tools', submenu: [{ label: 'Search tabs', accelerator: 'Ctrl+Shift+A', click: A.tabSearch }, { label: 'View page source', accelerator: 'Ctrl+U', click: A.viewSource }, { label: 'Developer tools', accelerator: 'F12', click: A.devtools }, { label: 'Hard reload', accelerator: 'Ctrl+Shift+R', click: A.hardReload }] },
-    { type: 'separator' },
-    { label: 'Jiv AI', submenu: [
-      { label: 'Fill this form', click: () => A.jiv('fill') }, { label: 'Ask Jiv (chat)', click: () => A.jiv('chat') }, { label: 'Jiv Agent', click: () => A.jiv('agent') },
-      { label: 'My profile', click: () => A.jiv('profile') }, { label: 'Documents checklist', click: () => A.jiv('checklist') }, { label: 'US & Canada visas', click: () => A.jiv('usca') },
-      { label: 'Capture & analyse page', click: () => A.jiv('capture') }, { label: 'Slot finder', click: () => A.jiv('slots') }, { label: 'AI providers & Jiv settings', click: () => A.jiv('settings') },
-    ] },
-    { label: 'Help', submenu: [{ label: 'About Jiv Browser', click: A.about }, { label: 'Keyboard shortcuts', click: () => A.openPage('settings', '#shortcuts') }, { label: 'Mouse gestures', click: () => A.openPage('settings', '#gestures') }] },
-    { label: 'Settings', click: () => A.openPage('settings') },
-    { label: 'Exit', click: A.quit },
-  ]);
-}
+/** Chrome's "⋮" menu as a native menu (kept for the smoke runner and as a fallback; the toolbar button opens the themed HTML popover). */
+function appMenu(A, st) { return Menu.buildFromTemplate(appMenuTemplate(A, st)); }
 
 const GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
 function tabMenu(A, t, st) {
@@ -199,4 +163,4 @@ function pageMenu(A, wc, p, st) {
   return Menu.buildFromTemplate(items);
 }
 
-module.exports = { appShortcuts, appMenu, tabMenu, groupMenu, pageMenu, GROUP_COLORS };
+module.exports = { appShortcuts, appMenu, appMenuTemplate, appMenuModel, tabMenu, groupMenu, pageMenu, GROUP_COLORS };

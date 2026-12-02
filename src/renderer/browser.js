@@ -116,7 +116,7 @@
   $('#back').onclick = () => inv('tabs:back'); $('#fwd').onclick = () => inv('tabs:forward');
   $('#home').onclick = () => inv('tabs:home');
   $('#zoom-ind').onclick = () => inv('zoom:set', 0);
-  $('#btn-menu').onclick = () => { const r = $('#btn-menu').getBoundingClientRect(); inv('menu:app', { x: r.right - 280, y: r.bottom }); };
+  $('#btn-menu').onclick = () => { const r = $('#btn-menu').getBoundingClientRect(); inv('menu:app', { x: r.right - 310, y: r.bottom }); };
   $('#btn-tabsearch').onclick = () => openTabSearch();
   $('#blocked-ind').onclick = () => inv('page:openInternal', { name: 'settings', hash: '#adblock' });
   async function openTabSearch() {

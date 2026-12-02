@@ -230,7 +230,7 @@ test('wiring: Tor process switches before ready, forced + memory-only settings, 
 });
 
 test('UI wiring: New Tor window (Ctrl+Alt+N) in menus + shortcut list, jiv://tor page allowlist, ui-preload channels, Settings section', () => {
-  const menus = read('src/main/menus.js');
+  const menus = read('src/main/menus.js') + read('src/main/appMenu.js'); // the ⋮ template moved to appMenu.js (v0.13 QA round 2)
   assert.match(menus, /label: 'New Tor window', accelerator: 'CmdOrCtrl\+Alt\+N'/); assert.match(menus, /label: 'New Tor window', accelerator: 'Ctrl\+Alt\+N'/);
   assert.match(menus, /Open link in Tor window/);
   assert.ok(require('../../src/shared/shortcuts').CATALOG.some((r) => (r.label || r[0]) === 'New Tor window'));

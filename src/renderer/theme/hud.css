@@ -24,7 +24,7 @@ body.hud {
   --fg: var(--hud-ink); --hover: #1c2026; --sel: rgba(255, 26, 26, .16);
   /* trading tokens */
   --panel: var(--hud-panel); --panel2: var(--hud-panel2); --text: #d9dde2; --strong: var(--hud-ink); --mut: var(--hud-mut); --acc: var(--hud-acc-2);
-  --buy: #2b8cff; --buyH: #1f74db; --sell: #ff3b3b; --sellH: #e02424; --up: var(--hud-pos); --dn: var(--hud-neg); --upBg: rgba(39, 230, 196, .13); --dnBg: rgba(255, 92, 92, .14);
+  --buy: #12a56f; --buyH: #0d8a5c; --sell: #ff3b3b; --sellH: #e02424; --up: var(--hud-pos); --dn: var(--hud-neg); --upBg: rgba(39, 230, 196, .13); --dnBg: rgba(255, 92, 92, .14);
   --live: #ff1a1a; --paper: #1fb88f; --mono: var(--hud-mono);
   color-scheme: dark; font-family: var(--hud-font); font-weight: 500; letter-spacing: .15px; background: var(--hud-bg); color: var(--hud-ink);
 }
@@ -143,7 +143,6 @@ body.hud.trd #tabs button:hover { color: #fff; }
 body.hud.trd button { background: #14171d; border-color: var(--hud-line); color: var(--text); clip-path: var(--clip); }
 body.hud.trd button:hover { border-color: var(--hud-acc-2); color: #fff; }
 body.hud.trd button.pri { background: linear-gradient(180deg, #ff2a2a, #c40c0c); border-color: #ff4747; color: #fff; box-shadow: 0 0 10px rgba(255, 26, 26, .3); }
-body.hud.trd button.buy { background: linear-gradient(180deg, #2f8fff, #1a67d6); border-color: #57a5ff; color: #fff; }
 body.hud.trd button.sell { background: linear-gradient(180deg, #ff3d3d, #c81818); border-color: #ff6060; color: #fff; }
 body.hud.trd button.link, body.hud.trd button.icon { clip-path: none; background: transparent; }
 body.hud.trd .kill { background: linear-gradient(180deg, #ff1a1a, #a80000); color: #fff; letter-spacing: 1.2px; font-family: var(--hud-head); font-size: 11px; font-weight: 900; box-shadow: 0 0 12px rgba(255, 26, 26, .55); clip-path: var(--clip); }
@@ -170,7 +169,6 @@ body.hud.trd .qs-in:focus { border-color: var(--hud-acc); }
 body.hud.trd .qs-grid label > span, body.hud.trd .qs-lab { font-family: var(--hud-head); font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--hud-mut); }
 body.hud.trd .qs-sb { clip-path: none; text-transform: uppercase; letter-spacing: 1px; font-weight: 700; }
 body.hud.trd .qs-sb.on { background: var(--hud-acc-bg); color: #fff; box-shadow: inset 0 -2px 0 var(--hud-acc); }
-body.hud.trd .qs-sb.on.buy { box-shadow: inset 0 -2px 0 #2f8fff; background: rgba(47, 143, 255, .14); } body.hud.trd .qs-sb.on.sell { box-shadow: inset 0 -2px 0 #ff3d3d; }
 body.hud.trd .qs-go { font-family: var(--hud-head); font-weight: 900; letter-spacing: 2px; text-transform: uppercase; font-size: 14px; }
 body.hud.trd .qs-big b.pos, body.hud.trd .qs-net.pos { color: var(--hud-pos); text-shadow: 0 0 10px rgba(39, 230, 196, .35); }
 body.hud.trd .qs-big b.pos::before, body.hud.trd .qs-net.pos:not(:empty)::before { content: '▲ '; font-size: .8em; }
@@ -200,3 +198,44 @@ body.hud.trd .kite-card input, body.hud.trd .kc-key, body.hud.trd .kc-secret, bo
 body.hud.trd .qs-in::placeholder, body.hud.trd .ac .qs-in::placeholder { color: #a3abb5; opacity: 1; }
 body.hud.trd .ac-list { background: #121419; color: #eceef1; border-color: var(--hud-acc); }
 body.hud.trd .ac-it.on, body.hud.trd .ac-it:hover { background: var(--hud-acc); color: #fff; }
+
+/* ---------- v0.13.0 QA round 2: ⋮ menu popover, form controls, buy colour ---------- */
+body.hud.appmenu #root { border-radius: 0; border: 1px solid var(--hud-edge); background: var(--hud-panel); clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); box-shadow: none; margin: 0 6px 8px 6px; }
+body.hud.appmenu .mi { font-family: var(--hud-font); font-weight: 600; font-size: 14px; letter-spacing: .35px; color: var(--hud-ink); border-left: 2px solid transparent; }
+body.hud.appmenu .mi:hover, body.hud.appmenu .mi.sel { background: rgba(255, 26, 26, .14); border-left-color: var(--hud-acc); color: #fff; }
+body.hud.appmenu .mi.open { color: #fff; box-shadow: inset 0 -1px 0 var(--hud-line); }
+body.hud.appmenu .mi .ma { font-family: var(--hud-mono); color: var(--hud-mut); } body.hud.appmenu .mi .mc { color: var(--hud-acc-2); }
+body.hud.appmenu .msep { background: var(--hud-line); }
+body.hud.appmenu #root::-webkit-scrollbar-thumb { background: #3a1515; }
+/* checkboxes / radios: red HUD boxes, never the OS blue (switches keep their own rules) */
+body.hud { accent-color: var(--hud-acc); }
+body.hud input[type=checkbox]:not(.switch), body.hud input[type=radio] { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin: 0 6px 0 0; vertical-align: -3px; background: #050607; border: 1px solid var(--hud-edge); border-radius: 0; display: inline-grid; place-content: center; cursor: pointer; flex: none; clip-path: none; }
+body.hud input[type=radio] { border-radius: 50%; }
+body.hud input[type=checkbox]:not(.switch):hover, body.hud input[type=radio]:hover { border-color: var(--hud-acc-2); }
+body.hud input[type=checkbox]:not(.switch):checked { background: var(--hud-acc); border-color: var(--hud-acc-2); box-shadow: 0 0 8px var(--hud-glow); }
+body.hud input[type=checkbox]:not(.switch):checked::after { content: ''; width: 8px; height: 4px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: rotate(-45deg) translate(1px, -1px); }
+body.hud input[type=radio]:checked { border-color: var(--hud-acc-2); box-shadow: 0 0 8px var(--hud-glow); }
+body.hud input[type=radio]:checked::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--hud-acc); }
+body.hud input[type=checkbox]:disabled, body.hud input[type=radio]:disabled { opacity: .45; cursor: default; }
+body.hud input[type=range], body.hud progress { accent-color: var(--hud-acc); }
+/* buy keeps its own colour in the HUD: green (profit side), never the stock blue; sell stays red */
+body.hud.trd button.buy { background: linear-gradient(180deg, #14b27a, #0b7a54); border-color: #2fd9a0; color: #fff; text-shadow: 0 1px 0 rgba(0, 0, 0, .35); }
+body.hud.trd button.buy:hover { background: linear-gradient(180deg, #1ac98b, #0e8d62); color: #fff; }
+body.hud.trd .acts .b { background: #0e8f62; border-color: #2fd9a0; color: #fff; }
+body.hud.trd .ow.BUY .hd { background: linear-gradient(180deg, #11a56f, #0a7350); border-bottom: 1px solid #2fd9a0; } body.hud.trd .ow.SELL .hd { background: linear-gradient(180deg, #e32727, #a30f0f); border-bottom: 1px solid #ff6060; }
+body.hud.trd .ow .hd .t { font-family: var(--hud-head); letter-spacing: 1px; text-transform: uppercase; font-size: 14px; }
+body.hud.trd .qs-sb.on.buy { background: rgba(18, 165, 111, .18); box-shadow: inset 0 -2px 0 #2fd9a0; color: #fff; }
+body.hud.trd .qs-sb.on.sell { background: rgba(255, 61, 61, .16); box-shadow: inset 0 -2px 0 #ff3d3d; color: #fff; }
+body.hud.trd .qs-sb.on.auto { background: var(--hud-acc-bg); box-shadow: inset 0 -2px 0 var(--hud-acc); color: #fff; }
+body.hud.trd table.pp .side.BUY { color: #2fd9a0; }
+/* "Start now" is not a side – an outlined red action next to the solid-red Arm button */
+body.hud.trd button.qs-go.buy { background: transparent; border: 1px solid var(--hud-acc); color: #fff; text-shadow: none; box-shadow: inset 0 0 0 1px rgba(255, 26, 26, .25); }
+body.hud.trd button.qs-go.buy:hover:not(:disabled) { background: var(--hud-acc-bg); box-shadow: 0 0 12px rgba(255, 26, 26, .4); color: #fff; }
+body.hud.trd button.qs-go.buy:disabled { border-color: var(--hud-line); color: var(--hud-mut); box-shadow: none; }
+/* Tor windows: --hud-acc is violet (body.hud.tor above), so checkboxes, radios and the menu highlight follow it */
+body.hud.tor.appmenu .mi:hover, body.hud.tor.appmenu .mi.sel { background: rgba(176, 124, 240, .16); }
+body.hud.tor.appmenu #root { border-color: #5b3a8c; }
+/* Jiv Trade ticket Buy/Sell toggle: dark when off (was light grey), red when on (SELL) */
+body.hud.trd .switch { background: #0b0d10; border: 1px solid var(--hud-edge); border-radius: 0; box-sizing: border-box; }
+body.hud.trd .switch::after { border-radius: 0; background: #59616b; top: 1px; left: 1px; width: 14px; height: 14px; }
+body.hud.trd .switch.on { background: var(--hud-acc); border-color: var(--hud-acc-2); } body.hud.trd .switch.on::after { background: #fff; left: 19px; }

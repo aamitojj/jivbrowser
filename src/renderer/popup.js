@@ -79,8 +79,33 @@ function renderFolder(d) {
   root.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, '(empty)')]));
 }
 
+/** The ⋮ app menu (themed; entries and ids come from main – only an id is sent back). Click a row to run it, a ▸ row opens its entries inline. */
+function renderAppMenu(d) {
+  const open = new Set(); let cursor = -1; const box = h('div', { class: 'am', role: 'menu' });
+  const flat = () => [...box.querySelectorAll('.mi:not(.off)')];
+  const row = (it, depth) => {
+    if (it.sep) return h('div', { class: 'msep', role: 'separator' });
+    const has = Array.isArray(it.children) && it.children.length; const isOpen = has && open.has(it.id);
+    const r = h('div', { class: 'mi' + (it.enabled === false ? ' off' : '') + (isOpen ? ' open' : ''), role: has ? 'menuitem' : (it.checked != null ? 'menuitemcheckbox' : 'menuitem'), 'aria-disabled': it.enabled === false ? 'true' : null, 'aria-expanded': has ? String(!!isOpen) : null, 'data-id': it.id,
+      onclick: () => { if (it.enabled === false) return; if (has) { if (open.has(it.id)) open.delete(it.id); else open.add(it.id); draw(); return; } jp.action({ type: 'pick', id: it.id }); } },
+    h('span', { class: 'mt' }, (it.checked ? '✓ ' : '') + it.label), it.accel ? h('span', { class: 'ma' }, it.accel) : null, has ? h('span', { class: 'mc' }, isOpen ? '▾' : '▸') : null);
+    r.style.paddingLeft = (14 + 16 * depth) + 'px';
+    return [r, ...(isOpen ? it.children.map((c) => row(c, depth + 1)) : [])];
+  };
+  function draw() { box.replaceChildren(...(d.items || []).map((it) => row(it, 0)).flat()); if (cursor >= 0) { const f = flat(); if (f[cursor]) f[cursor].classList.add('sel'); } fit(); }
+  box.addEventListener('mousemove', (e) => { const r = e.target.closest && e.target.closest('.mi'); if (!r) return; const f = flat(); cursor = f.indexOf(r); for (const x of f) x.classList.toggle('sel', x === r); });
+  document.onkeydown = (e) => {
+    if (e.key === 'Escape') { jp.action({ type: 'close' }); return; }
+    const f = flat(); if (!f.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); cursor = e.key === 'ArrowDown' ? Math.min(f.length - 1, cursor + 1) : Math.max(0, cursor < 0 ? 0 : cursor - 1); f.forEach((x, i) => x.classList.toggle('sel', i === cursor)); f[cursor].scrollIntoView({ block: 'nearest' }); }
+    else if ((e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') && cursor >= 0) { e.preventDefault(); f[cursor].click(); }
+    else if (e.key === 'ArrowLeft' && cursor >= 0) { const id = f[cursor].getAttribute('data-id'); if (open.has(id)) { open.delete(id); draw(); } }
+  };
+  root.replaceChildren(box); draw();
+}
+
 jp.on((m) => {
-  if (!m.update) { cur = m; document.body.className = `${m.kind} ${m.theme === 'dark' || m.theme === 'hud' ? 'dark' : ''} ${m.theme === 'hud' ? 'hud' : ''}`; }
+  if (!m.update) { cur = m; document.body.className = `${m.kind} ${m.theme === 'dark' || m.theme === 'hud' ? 'dark' : ''} ${m.theme === 'hud' ? 'hud' : ''} ${m.tor ? 'tor' : ''}`; }
   else cur = { ...cur, data: m.data };
   const d = cur.data || {};
   if (cur.kind === 'suggest') renderSuggest(d);
@@ -88,6 +113,7 @@ jp.on((m) => {
   else if (cur.kind === 'tabsearch') { if (!m.update) renderTabSearch(d); }
   else if (cur.kind === 'bookmark') { if (!m.update) renderBookmark(d); }
   else if (cur.kind === 'bmfolder') renderFolder(d);
+  else if (cur.kind === 'appmenu') { if (!m.update) renderAppMenu(d); }
   fit();
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') jp.action({ type: 'close' }); });

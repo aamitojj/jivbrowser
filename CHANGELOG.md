@@ -72,6 +72,14 @@
 ### Safety
 - Unchanged: PAPER by default, LIVE needs explicit confirmation, kill switch, per-order / per-day limits, automation is labelled. Nothing is ever placed beyond the risk you set.
 
+### Desktop QA round 2 fixes
+- **Hotkeys no longer fire while you type (HIGH):** typing `TCS` used to open “Sell INFY” and `BHARTIARTL` “Buy INFY × 0”. A hotkey now needs *no* editable element focused, a non-editable keydown target, no IME composition and no typing in the last 1.5 s (`trading/guard.js`). Pointer presses reset the burst window.
+- **Re-renders never replace or refocus a focused input:** the Quick scalp tab skips its skeleton rebuild while it is open, and any other render restores the focused field, caret and selection. The suggestion list no longer re-opens or steals focus after a pick (so `SAIL` then Qty `100` no longer becomes `SAIL100`). The exact trigger of QA's mid-typing focus loss was not reproduced; these fixes close every path found by code review and fake-DOM tests.
+- **Backups follow your list:** `SAIL, SBIN, BHARTIARTL, HDFCBANK` stays in that order and is never re-ranked by the pre-open board or the AI. Backups where ₹0.50 cannot beat charges at the sized quantity (e.g. INFY at ~₹1,525) are never auto-added; auto-ranked lists drop them and the card says why. Typed non-viable names stay, flagged with a warning.
+- **Theme (HUD):** the ⋮ menu is now a themed popover (dark panel, red highlight, violet in Tor windows) instead of the OS-drawn white menu. Settings / Privacy checkboxes and radios are custom red HUD boxes (`accent-color` + `appearance: none`). OFF toggles are dark, ON are red (Settings and the ticket Buy/Sell switch). Buy is green in the HUD (ticket header, Buy button, side buttons); “Start now” is an outlined red action. No stock blue is left in the HUD layers; the light/dark themes are unchanged.
+- **Settings from ⋮ opens on the first click:** the menu entries now run from the main process after the popover is hidden, once. (The OS menu's second-click behaviour was not reproduced without a display; the native menu is no longer used for ⋮.) Clicking ⋮ again while it is open closes it instead of re-opening.
+- **Stale status fixed:** scalp cards show *Sent* / *Stopped out* / *Exited* / *Booked* from the real slot state instead of a lingering “Sending…” or reset “Queued … Booked” chips. The Open queue shows each entry's final outcome (filled, rejected, cancelled, in trade, booked, stopped out) rather than “sent”, and refreshes when the scalp or the order changes.
+
 ## 0.12.0 — unreleased (local build for QA)
 
 ### Final desktop QA fixes

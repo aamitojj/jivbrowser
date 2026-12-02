@@ -365,3 +365,5 @@ body.dark .qs-step.done { color: #4ade80; } body.dark .qs-step.done.neg { color:
 .qs-rev ul { margin: 6px 0 0; padding-left: 18px; }
 .kc-guide li, .kite-card, .kc-status { font-size: 15px; line-height: 1.45; }
 .kite-card input, .kc-key, .kc-secret, .kc-redir, .kc-ip { font-size: 16px; min-height: 34px; padding: 6px 8px; }
+
+.qs-bk-why { font-size: 12px; color: var(--mut); margin-top: 2px; }

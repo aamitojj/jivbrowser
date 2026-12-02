@@ -959,6 +959,7 @@ function makeActions() {
     bookmarkAll: () => { const f = data.bookmarkOp('addFolder', { parentId: 'other', title: `Tabs ${new Date().toLocaleDateString()}` }); for (const t of ordered()) { const u = t.view.webContents.getURL(); if (/^https?:|^file:/.test(u)) data.bookmarkOp('add', { parentId: f.id, title: t.view.webContents.getTitle(), url: u }); } bmChanged(); send('notice', { level: 'info', text: `Bookmarked all tabs in "${f.title}" (Other bookmarks).` }); },
     openPage: (name, hash) => openInternal(name, hash),
     signInGoogle: () => { if (google) google.openSignIn(); },
+    editRole: (role) => { const wc = wcA(); if (wc && ['cut', 'copy', 'paste'].includes(role) && typeof wc[role] === 'function') wc[role](); },
     about: () => send('menu:about'),
     jiv: (route, arg) => { send('menu:route', { route, arg }); win.webContents.focus(); },
     quit: () => app.quit(),
@@ -986,8 +987,15 @@ function makeActions() {
   return X;
 }
 
+let appMenuRun = null; // click handlers of the ⋮ popover currently shown (ids only cross the IPC boundary)
 function popupAction(a) {
   if (a.type === 'close') { popup.hide(true); return; }
+  if (a.kind === 'appmenu') {
+    if (a.type !== 'pick') return;
+    const run = appMenuRun; popup.hide(true); appMenuRun = null;
+    if (run) setImmediate(() => { try { run(String(a.id)); } catch (e) { send('notice', { level: 'warn', text: e.message }); } });
+    return;
+  }
   if (a.kind === 'downloads') {
     if (a.type === 'openPage') { popup.hide(true); openInternal('downloads'); return; }
     const fn = { pause: 'pause', resume: 'resume', cancel: 'cancel', keep: 'keep', discard: 'discard', open: 'open', show: 'show' }[a.type];
@@ -1529,10 +1537,15 @@ function registerIpc() {
   handle('groups:menu', ({ id, x, y } = {}) => { const g = groups.get(id); if (!g) return; menus.groupMenu(A, g).popup({ window: win, x: Math.round(x), y: Math.round(y) }); });
   handle('groups:create', ({ tabIds, title, color } = {}) => newGroupFor((tabIds || []).filter((i) => tabs.has(i)), { title, color }));
   handle('groups:update', ({ id, patch } = {}) => groupUpdate(id, patch || {}));
+  // The ⋮ menu is a themed HTML popover (the native menu is OS-drawn: solid white in the HUD theme, and on Linux it swallowed the first click
+  // on an entry). The popover only gets labels/ids; clicks come back as an id and run here (appMenuRun).
   handle('menu:app', async ({ x, y } = {}) => {
+    const lh = popup.lastHidden(); if (lh.kind === 'appmenu' && Date.now() - lh.at < 350) return; // the click that closed it (blur) must not re-open it
     let googleSignedIn = false; try { googleSignedIn = !!(google && (await google.status()).signedIn); } catch { googleSignedIn = false; }
     const t = activeTab();
-    menus.appMenu(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, tor: TOR, extensions: extList(), googleSignedIn, http: !!(t && /^https?:/.test(t.view.webContents.getURL())) }).popup({ window: win, x: Math.round(x), y: Math.round(y) });
+    const model = menus.appMenuModel(A, { zoom: t ? t.view.webContents.getZoomFactor() : 1, canReopen: data.closed.length > 0, recentlyClosed: data.closed.slice(-8).map((c, i, arr) => ({ title: c.title, url: c.url, index: data.closed.length - arr.length + i })).reverse(), bookmarksBar: bset().showBookmarksBar, incognito: INCOGNITO, tor: TOR, extensions: extList(), googleSignedIn, http: !!(t && /^https?:/.test(t.view.webContents.getURL())) });
+    appMenuRun = model.run;
+    await popup.show({ kind: 'appmenu', rect: { x: Math.round(x), y: Math.round(y) + 2, width: 310, height: 560 }, data: { items: model.items }, focus: true, theme: themeName(), tor: TOR });
   });
   const PAGE_ACTIONS = ['print', 'savePage', 'savePdf', 'find', 'reader', 'viewSource', 'fullscreen', 'bookmarkAll', 'newIncognito', 'newTor', 'torNewIdentity', 'reopenClosed', 'zoomIn', 'zoomOut', 'zoomReset', 'tabSearch', 'toggleBookmarksBar', 'copyLink'];
   handle('page:action', (name) => { if (!PAGE_ACTIONS.includes(name)) throw new Error('unknown action'); return A[name](); });
@@ -1540,7 +1553,7 @@ function registerIpc() {
   handle('find:start', (o) => { startFind(o || {}); return true; });
   handle('find:stop', () => { stopFind('clearSelection'); return true; });
   handle('zoom:set', (dir) => zoom(Number(dir) || 0));
-  handle('popup:show', (o = {}) => popup.show({ kind: String(o.kind), rect: o.rect || {}, data: o.data, focus: o.focus !== false && o.kind !== 'suggest', theme: themeName() }));
+  handle('popup:show', (o = {}) => popup.show({ kind: String(o.kind), rect: o.rect || {}, data: o.data, focus: o.focus !== false && o.kind !== 'suggest', theme: themeName(), tor: TOR }));
   handle('popup:update', (d) => popup.update(d));
   handle('popup:hide', () => popup.hide(false));
   handle('omnibox:suggest', (text) => omniboxSuggest(text));
