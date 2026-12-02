@@ -224,3 +224,17 @@ test('pacing: a free key is not used faster than its per-minute cap; the burst m
   assert.deepStrictEqual(used, ['a', 'a', 'a', 'b', 'b']);
   clock += 61e3; used.length = 0; await r.chat(null, [{ role: 'user', content: 'x' }], {}); assert.deepStrictEqual(used, ['a']);
 });
+
+// ---------- Settings → AI UI wiring (source shape; the GUI itself is not driven here) ----------
+test('Settings UI: bulk add, Free/Paid label, masked key + Show + Delete, per-feature defaults all call registered channels and are styled for the HUD theme', () => {
+  const fs = require('fs'); const path = require('path');
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
+  const app = read('src/renderer/app.js'); const ui = read('src/preload/ui-preload.js'); const hud = read('src/renderer/theme/hud.css');
+  for (const ch of ['providers:bulkAdd', 'providers:revealKey', 'providers:setTier', 'aiFeatures:get', 'aiFeatures:save']) { assert.ok(app.includes(`'${ch}'`), ch + ' used by the UI'); assert.ok(ui.includes(`'${ch}'`), ch + ' allowed in preload'); }
+  for (const id of ['ai-bulk-text', 'ai-bulk-add', 'ai-features', 'ai-limit-pm']) assert.ok(app.includes(id), id);
+  for (const cls of ['ai-keymask', 'ai-show', 'ai-del', 'ai-tier-sel', 'ai-feat-prov', 'ai-feat-policy', 'ai-feat-fb']) { assert.ok(app.includes(cls), cls); }
+  assert.match(app, /keyMask/); assert.match(app, /privateWindow/);
+  assert.match(app, /setTimeout\(\(\) => \{ timer = null; out\.textContent = ''/, 'Show hides the key again by itself');
+  for (const cls of ['.aichip-free', '.aichip-paid', '.ai-bulk', '.ai-features']) assert.ok(hud.includes(cls), cls + ' styled in hud.css');
+  assert.ok(!/localStorage|sessionStorage/.test(app.slice(app.indexOf('function keyShowButton'), app.indexOf('async function connectAiCard'))), 'revealed keys are never stored in the page');
+});

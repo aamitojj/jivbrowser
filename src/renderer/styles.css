@@ -284,3 +284,9 @@ body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 .msg.jivsearch a.cite { font-size: 11px; vertical-align: super; line-height: 0; margin-left: 1px; font-weight: 600; }
 .msg.jivsearch ul, .msg.jivsearch ol { margin: 4px 0 6px; padding-left: 20px; }
 .msg.jivsearch .dom, .msg.jivsearch .sub { opacity: .7; font-size: 12px; }
+
+/* v0.13.0 AI keys: Free / Paid labels, bulk add, per-feature defaults */
+.aichip-free { background: #e6f4ea; color: #0d652d; } .aichip-paid { background: #fce8e6; color: #a50e0e; } .aichip-tier { font-weight: 700; letter-spacing: .5px; }
+.ai-bulk-text { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 12px; margin: 6px 0; }
+.ai-bulk-out p { margin: 4px 0; } .ai-revealed { font-family: ui-monospace, monospace; user-select: all; word-break: break-all; }
+.ai-features .ai-feat-row { margin-top: 6px; } .ai-feat-name { min-width: 230px; } .ai-feat-model { width: 180px; }

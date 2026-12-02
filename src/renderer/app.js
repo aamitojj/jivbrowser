@@ -232,7 +232,8 @@ function providerForm(existing, prefill, opts = {}) {
   const name = el('input', { value: p.name || '' }); const baseUrl = el('input', { value: p.baseUrl || '', class: 'grow' });
   const model = el('input', { value: p.model || '', list: 'models-dl', placeholder: 'model id (click Load models)' });
   const dl = el('datalist', { id: 'models-dl' }, (p.models || []).map((m) => el('option', { value: m })));
-  const key = el('input', { type: 'password', placeholder: p.hasKey ? '•••••• saved (leave blank to keep)' : 'API key (stored encrypted on this PC)', autocomplete: 'off' });
+  const key = el('input', { type: 'password', placeholder: p.hasKey ? `${p.keyMask || '••••••'} saved (leave blank to keep)` : 'API key (stored encrypted on this PC)', autocomplete: 'off', disabled: !!state.settings.privateWindow });
+  const tier = el('select', { class: 'ai-tier-pick', title: 'Free or Paid key (used for "Free first" / "Paid first")' }, [['free', 'Free'], ['paid', 'Paid']].map(([v, t]) => el('option', { value: v, selected: v === (p.tier === 'local' ? 'paid' : p.tier || (state.presets.find((x) => x.id === (p.presetId || 'ollama')) || {}).tier || 'paid'), text: t })));
   const deployment = el('input', { value: p.deployment || '', placeholder: 'Azure deployment name' });
   const apiVersion = el('input', { value: p.apiVersion || '', placeholder: 'Azure api-version' });
   const jsonMode = el('input', { type: 'checkbox', checked: !!p.jsonMode });
@@ -244,13 +245,14 @@ function providerForm(existing, prefill, opts = {}) {
   const applyPreset = (force) => {
     const pr = state.presets.find((x) => x.id === presetSel.value); if (!pr) return;
     if (force || !name.value) name.value = pr.name; if (force || !baseUrl.value) baseUrl.value = pr.baseUrl;
-    if (force) { jsonMode.checked = !!pr.jsonMode; apiVersion.value = pr.apiVersion || ''; }
+    if (force) { jsonMode.checked = !!pr.jsonMode; apiVersion.value = pr.apiVersion || ''; if (pr.tier) tier.value = pr.tier; }
+    tier.hidden = !!pr.local;
     azureRow.style.display = pr.type === 'azure' ? '' : 'none';
     key.disabled = pr.type === 'mock';
     keyLink.hidden = !pr.keyUrl; keyLink.title = pr.keyUrl || '';
   };
   presetSel.onchange = () => applyPreset(true); applyPreset(!existing && !prefill);
-  const collect = () => { const pr = state.presets.find((x) => x.id === presetSel.value); return { id: p.id, presetId: pr.id, type: pr.type, name: name.value, baseUrl: baseUrl.value, model: model.value, deployment: deployment.value, apiVersion: apiVersion.value, jsonMode: jsonMode.checked }; };
+  const collect = () => { const pr = state.presets.find((x) => x.id === presetSel.value); return { id: p.id, presetId: pr.id, type: pr.type, name: name.value, baseUrl: baseUrl.value, model: model.value, deployment: deployment.value, apiVersion: apiVersion.value, jsonMode: jsonMode.checked, tier: (state.presets.find((x) => x.id === presetSel.value) || {}).local ? 'local' : tier.value }; };
   const loadBtn = el('button', { text: 'Load models', onclick: async () => {
     status.textContent = 'Loading models…';
     try { const ms = await aib.invoke('providers:listModels', { provider: collect(), apiKey: key.value || '__keep__' }); dl.textContent = ''; ms.forEach((m) => dl.append(el('option', { value: m }))); if (!model.value && ms[0]) model.value = ms[0];
@@ -276,7 +278,7 @@ function providerForm(existing, prefill, opts = {}) {
   const form = el('div', { class: 'card' },
     el('div', { class: 'row' }, 'Type', presetSel, 'Name', name),
     el('div', { class: 'row', style: 'margin-top:6px' }, 'Base URL', baseUrl),
-    el('div', { class: 'row', style: 'margin-top:6px' }, 'API key', key, keyLink),
+    el('div', { class: 'row', style: 'margin-top:6px' }, 'API key', key, tier, keyLink),
     el('div', { class: 'row', style: 'margin-top:6px' }, 'Model', model, dl, modelSel, loadBtn),
     azureRow,
     el('div', { class: 'row', style: 'margin-top:6px' }, el('label', {}, jsonMode, ' Ask for JSON output (if the API supports it)'), el('span', { class: 'grow' }), status, save),
@@ -357,9 +359,73 @@ const check = (val, onchange) => el('input', { type: 'checkbox', checked: !!val,
 function aiChips(p, active) {
   const local = isLocal(p);
   return [el('span', { class: 'aichip ' + (local ? 'aichip-local' : 'aichip-cloud'), text: local ? '🖥 on this PC' : '☁ cloud' }),
-    p.model ? el('span', { class: 'aichip', text: p.model }) : el('span', { class: 'aichip aichip-warn', text: 'no model' }),
-    !local && p.type !== 'mock' ? el('span', { class: 'aichip ' + (p.hasKey ? 'aichip-ok' : 'aichip-warn'), text: p.hasKey ? '🔒 key saved' : 'no key' }) : null,
+    el('span', { class: 'aichip aichip-tier aichip-' + (p.tier || (local ? 'local' : 'paid')), title: 'Free / Paid label (changes how "Free first" and "Paid first" order your AIs)', text: { free: 'FREE', paid: 'PAID', local: 'LOCAL' }[p.tier || (local ? 'local' : 'paid')] }),
+    p.model ? el('span', { class: 'aichip', text: p.model }) : el('span', { class: 'aichip aichip-warn', text: 'no model – press Test' }),
+    !local && p.type !== 'mock' ? el('span', { class: 'aichip ai-keymask ' + (p.hasKey ? 'aichip-ok' : 'aichip-warn'), text: p.hasKey ? '🔒 ' + (p.keyMask || 'key saved') : 'no key' }) : null,
     active ? el('span', { class: 'aichip aichip-ok', text: '✓ in use' }) : null];
+}
+/** Show: asks main for the key (only the Jiv window can; never in Private/Tor windows) and hides it again after 15 s. */
+function keyShowButton(p, out) {
+  let timer = null;
+  const b = el('button', { class: 'ai-show', text: 'Show', title: 'Show the full key for 15 seconds', onclick: async () => {
+    if (timer) { clearTimeout(timer); timer = null; out.textContent = ''; b.textContent = 'Show'; return; }
+    try {
+      const k = await aib.invoke('providers:revealKey', p.id);
+      out.textContent = k; out.className = 'note ai-test-res ai-revealed'; b.textContent = 'Hide';
+      timer = setTimeout(() => { timer = null; out.textContent = ''; out.className = 'note ai-test-res'; b.textContent = 'Show'; }, 15000);
+    } catch (e) { out.textContent = cleanErr(e); out.className = 'ai-test-res bad'; }
+  } });
+  return b;
+}
+const TIER_WORDS = { free: 'Free', paid: 'Paid' };
+/** Paste several keys (one per line): the provider is detected from each key. Lines it cannot place get a provider drop-down. */
+function bulkKeysPanel(onDone) {
+  const ta = el('textarea', { id: 'ai-bulk-text', class: 'ai-bulk-text', rows: 5, spellcheck: 'false', autocomplete: 'off', placeholder: 'One key per line. The provider is recognised from the key.\ngsk_…\nsk-ant-…\nAIza… free\ngroq: gsk_…   (name the provider if a key has no clear prefix)\nOPENAI_API_KEY=sk-proj-…' });
+  const out = el('div', { id: 'ai-bulk-out', class: 'ai-bulk-out' });
+  let choices = {};
+  const run = async () => {
+    out.textContent = ''; const text = ta.value;
+    if (!text.trim()) { out.append(el('p', { class: 'note', text: 'Paste at least one key first.' })); return; }
+    let r; try { r = await aib.invoke('providers:bulkAdd', { text, choices }); } catch (e) { out.append(el('p', { class: 'bad', text: cleanErr(e) })); return; }
+    const lines = [];
+    if (r.added.length) lines.push(el('p', { class: 'okbox' }, `Added ${r.added.length} key${r.added.length > 1 ? 's' : ''} 🔒: `, r.added.map((a, i) => el('span', { class: 'aichip aichip-' + a.tier, text: `${a.name} · ${TIER_WORDS[a.tier] || a.tier} · ${a.masked}`, style: i ? 'margin-left:4px' : '' })), ' – press ', el('b', { text: '🧪 Test all' }), ' to check them and pick models.'));
+    if (r.skipped.length) lines.push(el('p', { class: 'note', text: `Skipped ${r.skipped.length}: ${r.skipped.map((x) => `${x.masked} (${x.reason})`).join(', ')}` }));
+    if (r.ignored) lines.push(el('p', { class: 'note', text: `${r.ignored} line${r.ignored > 1 ? 's' : ''} ignored (blank, duplicate or not a key).` }));
+    if (r.needsChoice.length) {
+      const names = Object.fromEntries(state.presets.map((x) => [x.id, x.name]));
+      lines.push(el('p', { class: 'warnbox', text: 'These keys could not be matched to a provider. Pick one for each, then press Add keys again:' }));
+      for (const n of r.needsChoice) lines.push(el('div', { class: 'row' }, el('span', { class: 'aichip aichip-warn', text: `line ${n.line} · ${n.masked}` }),
+        el('select', { class: 'ai-bulk-pick', onchange: (e) => { choices[n.line] = e.target.value; } }, [el('option', { value: '', text: 'Choose provider…' }), ...n.candidates.map((id) => el('option', { value: id, text: names[id] || id }))])));
+    } else { ta.value = ''; choices = {}; }
+    out.append(...lines);
+    if (r.added.length) { await refreshProviders(); if (onDone) onDone(); }
+  };
+  return el('div', { class: 'card ai-bulk', id: 'ai-bulk' },
+    el('div', { class: 'row' }, el('b', { text: '📋 Add several keys at once' }), el('span', { class: 'note grow', text: 'Keys are encrypted on this PC. You can add many, even several for the same provider: when one reaches its limit Jiv moves to the next and carries on where it stopped.' })),
+    ta, el('div', { class: 'row' }, el('button', { class: 'primary', id: 'ai-bulk-add', text: 'Add keys', onclick: run }), el('span', { class: 'note', text: 'Free / paid: add the word free or paid after a key, or change it later in the list.' })), out);
+}
+/** Default AI, model and fallback order for Browser AI and Jiv Trade AI. */
+async function aiFeaturesPanel() {
+  const box = el('div', { class: 'card ai-features', id: 'ai-features' });
+  const draw = async () => {
+    const f = await aib.invoke('aiFeatures:get'); const provs = state.settings.providers;
+    box.textContent = '';
+    box.append(el('div', { class: 'row' }, el('b', { text: '🎯 AI for each feature' }), el('span', { class: 'note grow', text: 'Pick which AI each part of Jiv tries first, and the order it falls back in. Jiv Trade AI only writes notes and reviews: it never invents prices or raises your risk.' })));
+    for (const key of Object.keys(f.labels)) {
+      const c = f.features[key]; const save = async (patch) => { await aib.invoke('aiFeatures:save', { [key]: patch }); await draw(); };
+      const model = el('input', { class: 'ai-feat-model', value: c.model || '', placeholder: 'model (optional)', disabled: !c.providerId, onchange: (e) => save({ model: e.target.value.trim() }) });
+      box.append(el('div', { class: 'row ai-feat-row', 'data-feature': key },
+        el('b', { class: 'ai-feat-name', text: f.labels[key] }),
+        el('select', { class: 'ai-feat-prov', onchange: (e) => save({ providerId: e.target.value, model: '' }) }, [el('option', { value: '', text: 'Automatic (my backup list)' }), ...provs.map((p) => el('option', { value: p.id, selected: p.id === c.providerId, text: `${p.name}${p.model ? ' · ' + p.model : ''} (${TIER_WORDS[p.tier] || 'Local'})` }))]),
+        model,
+        el('select', { class: 'ai-feat-policy', title: 'Order used when the first AI is busy', onchange: (e) => save({ policy: e.target.value }) }, [['list', 'Fallback: backup list order'], ['freeFirst', 'Fallback: Free first, then Paid'], ['paidFirst', 'Fallback: Paid first, then Free']].map(([v, t]) => el('option', { value: v, selected: v === c.policy, text: t }))),
+        el('label', { class: 'note' }, el('input', { type: 'checkbox', class: 'ai-feat-fb', checked: c.fallback, onchange: (e) => save({ fallback: e.target.checked }) }), ' Switch when limit reached')));
+    }
+    box.append(el('div', { class: 'row' }, el('label', { class: 'note', title: '0 = automatic: 20 a minute for Free keys, 120 for Paid keys, no cap for local AIs' }, 'Max requests per minute per key ',
+      el('input', { type: 'number', min: 0, max: 600, id: 'ai-limit-pm', value: String(f.limits.perMinute || 0), style: 'width:70px', onchange: async (e) => { await aib.invoke('aiFeatures:save', { limits: { perMinute: Number(e.target.value) || 0 } }); } })),
+      el('span', { class: 'note', text: 'A key that reaches this moves to the next one instead of being rejected by its provider.' })));
+  };
+  await draw(); box.redraw = draw; return box;
 }
 async function connectAiCard() {
   const tiles = await aib.invoke('ai:tiles');
@@ -411,6 +477,9 @@ async function connectAiCard() {
         el('label', { class: 'note ai-on', title: 'Switch off to keep the key but never use this AI' }, el('input', { type: 'checkbox', class: 'ai-toggle', checked: row.enabled, onchange: async (e) => { await aib.invoke('aiBackup:toggle', { id: p.id, on: e.target.checked }); redraw(); } }), ' On'),
         el('button', { class: 'ai-up', text: '▲', title: 'Move up', disabled: row.position === 1, onclick: async () => { await aib.invoke('aiBackup:move', { id: p.id, delta: -1 }); redraw(); } }),
         el('button', { class: 'ai-down', text: '▼', title: 'Move down', disabled: row.position === rows.length, onclick: async () => { await aib.invoke('aiBackup:move', { id: p.id, delta: 1 }); redraw(); } }),
+        !isLocal(p) && p.type !== 'mock' ? el('select', { class: 'ai-tier-sel', title: 'Label this key Free or Paid', onchange: async (e) => { await aib.invoke('providers:setTier', { id: p.id, tier: e.target.value }); redraw(); } }, ['free', 'paid'].map((t) => el('option', { value: t, selected: (p.tier || 'paid') === t, text: t === 'free' ? 'Free' : 'Paid' }))) : null,
+        p.hasKey ? keyShowButton(p, res) : null,
+        el('button', { class: 'danger ai-del', text: 'Delete', title: p.hasKey ? 'Delete this key and AI from this PC' : 'Remove this AI', onclick: async () => { if (!confirm(`Delete ${p.name}${p.hasKey ? ' and its saved key' : ''} from this PC?`)) return; await aib.invoke('providers:delete', p.id); redraw(); } }),
         el('button', { text: 'Test', onclick: async () => { res.textContent = 'Testing…'; res.className = 'note ai-test-res'; const t = await aib.invoke('providers:testPlain', p.id).catch((e) => ({ ok: false, message: cleanErr(e) })); await drawSaved(); const res2 = saved.querySelector(`.ai-saved-row[data-id="${p.id}"] .ai-test-res`); if (res2) { res2.textContent = t.message; res2.className = 'ai-test-res ' + (t.ok ? 'ok' : 'bad'); } } }));
       list.append(r);
     }
@@ -420,8 +489,10 @@ async function connectAiCard() {
     wrap.querySelectorAll('.ai-tile').forEach((b) => b.classList.toggle('sel', b.dataset.id === t.id));
     formBox.textContent = '';
     if (t.id === 'ollama') { formBox.append(el('p', { class: 'note', text: 'Ollama runs AI models on this PC for free (nothing leaves your computer). Use "Recommend & install local AI" below to pick a model that fits this PC, or connect an Ollama that already has models:' })); }
-    const existing = state.settings.providers.find((p) => p.presetId === t.presetId && t.presetId !== 'custom');
-    formBox.append(providerForm(existing || null, existing ? null : { presetId: t.presetId }, { wizard: true, onSaved: () => drawSaved() }));
+    // every tile adds a NEW key (several keys for one provider are fine); local AIs reuse their single entry
+    const existing = t.local ? state.settings.providers.find((p) => p.presetId === t.presetId) : null;
+    const same = state.settings.providers.filter((p) => p.presetId === t.presetId).length;
+    formBox.append(providerForm(existing || null, existing ? null : { presetId: t.presetId, tier: t.tier, model: t.model || '', name: same && !t.local ? `${t.label} · key ${same + 1}` : t.label }, { wizard: true, onSaved: () => { drawSaved(); const fb = document.getElementById('ai-features'); if (fb && fb.redraw) fb.redraw(); } }));
     const k = formBox.querySelector('input[type=password]'); if (k && !k.disabled) k.focus();
   };
   wrap.append(el('div', { class: 'row' }, el('b', { text: '🤖 Connect an AI' }), el('span', { class: 'note grow', text: 'Pick a provider → paste your API key → choose a model → Save & test. Keys are encrypted on this PC (OS key store: Windows DPAPI / macOS Keychain / Linux libsecret) and never shown again.' })),
@@ -429,6 +500,8 @@ async function connectAiCard() {
     el('div', { class: 'ai-tiles' }, tiles.map((t) => el('button', { class: 'ai-tile' + (t.local ? ' local' : ''), 'data-id': t.id, title: t.keyUrl ? `Key page: ${t.keyUrl}` : t.blurb, onclick: () => openTile(t) },
       el('span', { class: 'ai-ico', text: t.icon }), el('span', { class: 'ai-name', text: t.label }), el('span', { class: 'ai-blurb', text: t.blurb })))),
     formBox,
+    state.settings.privateWindow ? el('p', { class: 'warnbox', text: 'This is a Private or Tor window: AI keys can\u2019t be added, shown or used here. Open Settings in a normal Jiv window. Local AIs on this PC still work.' }) : bulkKeysPanel(() => drawSaved()),
+    await aiFeaturesPanel(),
     el('div', { class: 'row', style: 'margin-top:8px' }, el('button', { id: 'ai-recommend-btn', class: 'primary', text: '💡 Recommend & install local AI', onclick: () => localAiPanel(localBox, drawSaved) }), el('span', { class: 'note', text: 'Checks this PC\'s memory and graphics card and suggests a free model for Ollama.' })),
     localBox);
   drawSaved();
