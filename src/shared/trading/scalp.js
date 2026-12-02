@@ -13,8 +13,9 @@
  */
 const charges = require('./charges');
 const { rupee } = require('./fmt');
+const fo = require('./failover');
 
-const LIMITS = Object.freeze({ profitMin: 0.05, profitMax: 5, slMin: 0.05, slMax: 50, maxRepeat: 10, maxList: 5, repeatGapMs: 1000, biasWaitMs: 3000, entryTimeoutMs: 5000, entryTimeoutMaxMs: 60000 });
+const LIMITS = Object.freeze({ wsFallbackMs: 600, profitMin: 0.05, profitMax: 5, slMin: 0.05, slMax: 50, maxRepeat: 10, maxList: 5, repeatGapMs: 1000, biasWaitMs: 3000, entryTimeoutMs: 5000, entryTimeoutMaxMs: 60000 });
 const DEFAULTS = Object.freeze({ profit: 0.5, sl: 0.5, side: 'BUY', entryHow: 'limit', preTarget: false, repeat: 0, dailyTarget: 0, maxLoss: 0 });
 const n0 = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -135,8 +136,8 @@ const OPEN_STATES = new Set(['queued', 'waitingBias', 'entering', 'inTrade', 'be
  */
 class Scalper {
   constructor(deps = {}) {
-    this.d = { now: () => Date.now(), hr: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()), place: async () => ({ ok: false, reason: 'no broker' }), cancel: async () => true, quote: () => null, onChange: () => {}, log: () => {}, setTimer: (f, ms) => setTimeout(f, ms), killed: () => false, mode: () => 'paper', marketProtection: () => -1, ...deps };
-    this.items = new Map(); this.byTag = new Map(); this.byOrder = new Map(); this.seq = 0; this.lat = [];
+    this.d = { canTrade: () => true, onSwitch: () => {}, fallback: null, now: () => Date.now(), hr: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()), place: async () => ({ ok: false, reason: 'no broker' }), cancel: async () => true, quote: () => null, onChange: () => {}, log: () => {}, setTimer: (f, ms) => setTimeout(f, ms), killed: () => false, mode: () => 'paper', marketProtection: () => -1, ...deps };
+    this.items = new Map(); this.byTag = new Map(); this.byOrder = new Map(); this.seq = 0; this.lat = []; this.swLat = [];
   }
   /** cfg: { exchange, tradingsymbol, instrument_token, tick, lot, side BUY|SELL|AUTO, qty, capital, profit, sl, entryHow, preTarget, repeat, dailyTarget, maxLoss } */
   add(cfg = {}) {
@@ -148,12 +149,17 @@ class Scalper {
     const side = ['BUY', 'SELL', 'AUTO'].includes(cfg.side) ? cfg.side : 'BUY';
     const repeat = Math.max(0, Math.min(LIMITS.maxRepeat, Math.floor(n0(cfg.repeat))));
     const id = 'sc' + (++this.seq).toString(36) + (this.d.now() % 1e6).toString(36);
-    const s = { id, exchange: cfg.exchange || 'NSE', tradingsymbol: sym, instrument_token: cfg.instrument_token || null, tick, lot, side, qty, profit: snapProfit(cfg.profit, tick), sl: snapSl(cfg.sl, tick), entryHow: cfg.entryHow === 'market' ? 'market' : 'limit', preTarget: !!cfg.preTarget, repeat, dailyTarget: Math.max(0, n0(cfg.dailyTarget)), maxLoss: Math.max(0, n0(cfg.maxLoss)), entryTimeoutMs: cfg.entryTimeoutMs == null ? LIMITS.entryTimeoutMs : Math.max(0, Math.min(LIMITS.entryTimeoutMaxMs, Math.floor(n0(cfg.entryTimeoutMs)))), mode: this.d.mode(), state: 'idle', round: 0, rounds: [], net: 0, cur: null, status: 'Ready', log: [], createdAt: this.d.now() };
+    const backups = (Array.isArray(cfg.backups) ? cfg.backups : []).map((b) => (typeof b === 'string' ? { tradingsymbol: b } : b)).filter((b) => b && b.tradingsymbol && String(b.tradingsymbol).toUpperCase() !== sym)
+      .slice(0, fo.LIMITS.maxBackups).map((b) => ({ exchange: b.exchange || cfg.exchange || 'NSE', tradingsymbol: String(b.tradingsymbol).toUpperCase(), instrument_token: b.instrument_token || null, tick: n0(b.tick) > 0 ? n0(b.tick) : null, lot: n0(b.lot) > 1 ? Math.floor(n0(b.lot)) : 1, why: b.why || null }));
+    const price0 = n0(q.ltp) || n0(cfg.price);
+    const s = { id, exchange: cfg.exchange || 'NSE', tradingsymbol: sym, primary: sym, backups, fo: fo.normCfg(cfg.failover), attempts: 1, tried: new Set([sym]), switches: [], profitAsked: n0(cfg.profit) || DEFAULTS.profit, slAsked: n0(cfg.sl) || DEFAULTS.sl, riskBudget: 0, lossBooked: 0, notional: r2(qty * price0), aiReason: cfg.aiReason || null, instrument_token: cfg.instrument_token || null, tick, lot, side, qty, profit: snapProfit(cfg.profit, tick), sl: snapSl(cfg.sl, tick), entryHow: cfg.entryHow === 'market' ? 'market' : 'limit', preTarget: !!cfg.preTarget, repeat, dailyTarget: Math.max(0, n0(cfg.dailyTarget)), maxLoss: Math.max(0, n0(cfg.maxLoss)), entryTimeoutMs: cfg.entryTimeoutMs == null ? LIMITS.entryTimeoutMs : Math.max(0, Math.min(LIMITS.entryTimeoutMaxMs, Math.floor(n0(cfg.entryTimeoutMs)))), mode: this.d.mode(), state: 'idle', round: 0, rounds: [], net: 0, cur: null, status: 'Ready', log: [], createdAt: this.d.now() };
+    // slot risk budget: your 'stop at loss ₹' when set (the daily risk you accepted for this slot), else one stop of the primary
+    s.riskBudget = s.maxLoss > 0 ? r2(s.maxLoss) : r2(s.qty * s.sl);
     this.items.set(id, s); this.changed(); return this.view(s);
   }
   get(id) { return this.items.get(id) || null; }
   list() { return [...this.items.values()].map((s) => this.view(s)); }
-  view(s) { const { cur, ...rest } = s; return { ...rest, cur: cur ? { side: cur.side, entry: cur.entry || null, fill: cur.fill || null, target: cur.target || null, stop: cur.stop || null, latency: cur.latency || null } : null, log: s.log.slice(-8), latency: this.latencyStats() }; }
+  view(s) { const { cur, tried, ...rest } = s; return { ...rest, tried: [...(tried || [])], budgetLeft: r2(s.riskBudget - s.lossBooked), cur: cur ? { side: cur.side, entry: cur.entry || null, fill: cur.fill || null, target: cur.target || null, stop: cur.stop || null, latency: cur.latency || null } : null, log: s.log.slice(-8), latency: this.latencyStats() }; }
   remove(id) { const s = this.items.get(id); if (!s) return false; if (OPEN_STATES.has(s.state) && s.state !== 'queued') throw new Error('Stop it first.'); this.items.delete(id); this.changed(); return true; }
   changed() { try { this.d.onChange(this.list()); } catch { /* ignore */ } }
   note(s, text, extra) { s.status = text; s.log.push({ at: this.d.now(), text }); if (s.log.length > 50) s.log.shift(); this.d.log({ kind: 'scalp', id: s.id, symbol: s.tradingsymbol, text, ...(extra || {}) }); this.changed(); }
@@ -163,6 +169,7 @@ class Scalper {
   /** Decide side now; null = wait for a clear first-tick bias. */
   sideNow(s) {
     if (s.side !== 'AUTO') return { side: s.side, why: ['your choice'] };
+    if (s.preSide && !s.preUsed) { s.preUsed = true; return { side: s.preSide, why: [`pre-open${s.preBy === 'ai' ? ' (AI Assist)' : ''}: ${(s.preWhy || []).join(', ')}`] }; }
     const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; const b = bias(q.tick, { ref: s.biasRef, tick: s.tick });
     return { side: b.side, why: b.why };
   }
@@ -171,11 +178,14 @@ class Scalper {
   prepare(id, tag) {
     const s = this.items.get(id); if (!s || s.state !== 'queued') return { result: { ok: false, code: 'scalp', reason: 'Quick scalp was stopped.' } };
     if (this.d.killed()) { s.state = 'stopped'; this.note(s, 'Kill switch is ON – not sent.'); return { result: { ok: false, code: 'killed', reason: 'Kill switch is ON.' } }; }
+    // gap invalidation at the open: a primary whose opening gap breaks the plan is swapped for the next backup before anything is sent
+    const g = this.gapOf(s, s.side === 'AUTO' ? null : s.side);
+    if (!g.ok && !this.swapQueued(s, `gap invalidated ${s.tradingsymbol}: ${g.why}`)) return { result: { ok: false, code: 'scalp', reason: 'Gap invalidated the trade and no backup fits.' } };
     const q = this.d.quote(s.exchange, s.tradingsymbol) || {}; s.biasRef = n0(q.ltp) || null;
     const d = this.sideNow(s);
     if (!d.side) { this.waitBias(s); return { result: { ok: true, deferred: true, reason: 'waiting for a clear direction from the first ticks' } }; }
     const o = this.buildEntry(s, d.side, tag); if (!o) { s.state = 'failed'; this.note(s, 'No price at the open – not sent.'); return { result: { ok: false, reason: 'No price yet.' } }; }
-    this.beginRound(s, d.side, tag, o, d.why); return { order: o, after: (r) => this.onEntryPlaced(s.id, r) };
+    this.beginRound(s, d.side, tag, o, d.why); return { order: o, after: (r) => this.onEntryPlaced(s.id, r, tag) };
   }
   beginRound(s, side, tag, order, why) {
     s.round++; s.state = 'entering'; s.cur = { side, tag, entry: { price: order.price || null, type: order.order_type }, sentAt: this.d.now(), why };
@@ -194,21 +204,26 @@ class Scalper {
     const d = this.sideNow(s); if (!d.side) { this.waitBias(s); return this.view(s); }
     return this.fire(s, d.side, d.why);
   }
-  async fire(s, side, why) {
+  async fire(s, side, why, { t0 } = {}) {
     const tag = this.newTag(s); const o = this.buildEntry(s, side, tag);
     if (!o) { s.state = 'failed'; this.note(s, 'No live price yet – nothing sent.'); return this.view(s); }
     this.beginRound(s, side, tag, o, why || []);
+    if (t0 != null) { const sw = s.switches[s.switches.length - 1]; if (sw && sw.switchMs == null) { sw.switchMs = r2(this.d.hr() - t0); this.swLat.push(sw.switchMs); if (this.swLat.length > 200) this.swLat.shift(); } }
     const r = await this.d.place(o, { exit: false, role: 'entry', scalpId: s.id });
-    this.onEntryPlaced(s.id, r); return this.view(s);
+    this.onEntryPlaced(s.id, r, tag); return this.view(s);
   }
-  onEntryPlaced(id, r) {
+  onEntryPlaced(id, r, tag) {
     const s = this.items.get(id); if (!s || !s.cur) return;
+    // a synchronous reject may already have failed over to a backup round – never apply this (old) result to it
+    if (tag && s.cur.tag !== tag) return;
     if (!r || !r.ok) { if (s.state === 'entering') { s.state = 'failed'; this.note(s, `Entry not sent: ${(r && (r.plain || r.reason)) || 'unknown error'}`); } return; }
     if (r.deferred) return;
     s.cur.entryId = String(r.order_id); this.byOrder.set(s.cur.entryId, { id: s.id, role: 'entry' });
     // an unfilled LIMIT entry is cancelled after entryTimeoutMs (0 = keep it); a fill racing the cancel still gets its exits
     if (s.entryTimeoutMs > 0 && s.state === 'entering') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.fill) { s.cur.timedOut = true; this.note(s, `Entry not filled in ${s.entryTimeoutMs / 1000} s – cancelling it.`); this.cancelLeg(s, 'entryId'); } }, s.entryTimeoutMs); }
     if (s.cur.pendingEntryUpdate) { const u = s.cur.pendingEntryUpdate; s.cur.pendingEntryUpdate = null; this.onOrderUpdate(u); }
+    // WebSocket first; if no postback for the entry within wsFallbackMs (LIVE), ask the REST order book once
+    if (this.d.fallback && this.d.mode() === 'live' && s.state === 'entering') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.seen) { s.cur.restFallback = true; Promise.resolve(this.d.fallback(s.cur.entryId)).catch(() => {}); } }, LIMITS.wsFallbackMs); }
     if (s.preTarget && !s.cur.targetId && s.state === 'entering' && s.cur.entry.price) this.placeTarget(s, s.cur.entry.price, { pre: true }).catch(() => {});
   }
   async placeTarget(s, fill, { pre = false } = {}) {
@@ -258,12 +273,18 @@ class Scalper {
       } else return null;
     }
     if (!s || !s.cur) return null;
+    if (ref.role === 'entry') s.cur.seen = true;
     const st = String(u.status || '');
     if (ref.role === 'entry') {
       if (st === 'COMPLETE' && s.state === 'entering') return this.onEntryFill(s, u, tHr);
       if (['REJECTED', 'CANCELLED'].includes(st) && s.state === 'entering') {
         if (n0(u.filled_quantity) > 0) return this.onEntryFill(s, u, tHr);
-        s.state = s.cur.timedOut ? 'stopped' : 'failed'; if (s.cur.targetId) this.cancelLeg(s, 'targetId');
+        if (s.cur.targetId) this.cancelLeg(s, 'targetId');
+        // v0.13 failover: a reject, an unfilled entry or a run-away price moves straight to the next backup
+        const cls = st === 'REJECTED' ? fo.classify(u.status_message) : null;
+        const why = s.cur.ranAway ? `price ran ${s.fo.runTicks} ticks past the entry` : s.cur.timedOut ? `no fill in ${s.entryTimeoutMs / 1000} s` : cls ? `rejected – ${cls.plain}` : null;
+        if (why && s.fo.enabled && (!cls || cls.switchable) && this.canSwitch(s)) { this.failover(s, why, { cls, t0: tHr, kind: s.cur.ranAway ? 'ran' : s.cur.timedOut ? 'nofill' : cls.kind }); return null; }
+        s.state = s.cur.timedOut || s.cur.ranAway ? 'stopped' : 'failed';
         this.note(s, s.cur.timedOut ? `Missed: the price moved away and the entry was not filled in ${s.entryTimeoutMs / 1000} s – nothing bought.${s.rounds.length ? ` Total ${s.net >= 0 ? '+' : ''}${rupee(s.net)} net.` : ''}` : `Entry ${st.toLowerCase()}${u.status_message ? ': ' + u.status_message : ''}`); return null;
       }
       return null;
@@ -288,6 +309,11 @@ class Scalper {
     s.rounds.push({ round: s.round, side: s.cur.side, qty, fill: s.cur.fill, exit: px, how, gross, charges: c.total, net, latency: s.cur.latency || null, at: this.d.now() });
     s.net = r2(s.net + net);
     this.note(s, how === 'target' ? `Booked +${rupee(gross)} gross, ${net >= 0 ? '+' : ''}${rupee(net)} net (charges ${rupee(c.total)})` : `Stop-loss hit @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})`, { net, how });
+    if (net < 0) s.lossBooked = r2(s.lossBooked + -net);
+    const heldMs = s.cur.fillAt ? s.cur.done.at - s.cur.fillAt : Infinity;
+    if (how === 'stop' && s.fo.enabled && s.fo.earlySlS > 0 && heldMs <= s.fo.earlySlS * 1000 && !this.d.killed() && !(s.maxLoss > 0 && s.net <= -s.maxLoss) && this.canSwitch(s)) {
+      s.state = 'between'; this.failover(s, `early stop-loss (${Math.round(heldMs / 1000)} s after the fill)`, { kind: 'earlySl' }); return;
+    }
     s.state = 'between'; const why = this.repeatBlock(s);
     if (why === 'Done') { s.state = 'done'; this.changed(); return; } // single round: the "Booked …" line stays
     if (why) { s.state = 'done'; this.note(s, `${why} – total ${s.net >= 0 ? '+' : ''}${rupee(s.net)} net over ${s.rounds.length} round${s.rounds.length > 1 ? 's' : ''}.`); return; }
@@ -303,6 +329,71 @@ class Scalper {
     if (this.d.killed()) return 'Kill switch / trading halt';
     return null;
   }
+  // ---------- v0.13 backup trades (failover) ----------
+  inUse(except) { const u = new Set(); for (const x of this.items.values()) if (x !== except && OPEN_STATES.has(x.state)) u.add(x.tradingsymbol); return u; }
+  canSwitch(s) { return s.fo.enabled && s.backups.length > 0 && s.attempts < s.fo.maxAttempts && !this.d.killed(); }
+  /** Gap of the open (pre-open IEP in ohlc.open, or the first print) vs yesterday's close for this slot's symbol. */
+  gapOf(s, side, sym = s.tradingsymbol, sl = s.sl) {
+    const q = this.d.quote(s.exchange, sym) || {}; const t = q.tick || {}; const o = t.ohlc || {};
+    return fo.gapCheck({ side, prevClose: n0(o.close), open: n0(o.open) || n0(t.last_price), sl, gapMaxPct: s.fo.gapMaxPct });
+  }
+  /** Backup that fits: not tried, not used by another slot, passes the gap check, ≥ 1 lot inside the budget. */
+  nextBackup(s, { scale = null } = {}) {
+    const budgetLeft = r2(s.riskBudget - s.lossBooked); const skipped = []; const tried = new Set(s.tried);
+    for (;;) {
+      const p = fo.pickNext(s.backups, { tried, inUse: this.inUse(s), check: (b) => this.gapOf(s, s.side === 'AUTO' ? null : s.side, b.tradingsymbol, s.slAsked) }); skipped.push(...p.skipped);
+      if (!p.backup) return { backup: null, skipped, budgetLeft };
+      const b = p.backup; tried.add(b.tradingsymbol); const q = this.d.quote(b.exchange, b.tradingsymbol) || {};
+      const tick = b.tick || n0(q.tickSize) || 0.05; const lot = b.lot > 1 ? b.lot : (n0(q.lot) || 1); const price = n0(q.ltp);
+      const sl = snapSl(s.slAsked, tick); const qty = fo.budgetQty({ budgetLeft, sl, price, notional: s.notional, lot, scale });
+      if (qty > 0) return { backup: { ...b, tick, lot, price, sl, qty, token: b.instrument_token || q.token || null }, skipped, budgetLeft };
+      skipped.push({ symbol: b.tradingsymbol, why: price > 0 ? `not even 1 share fits the ₹${budgetLeft.toFixed(2)} risk budget left` : 'no live price' });
+    }
+  }
+  applyBackup(s, b, reason, kind) {
+    const from = s.tradingsymbol; s.switches.push({ at: this.d.now(), from, to: b.tradingsymbol, reason, kind, attempt: s.attempts + 1, qty: b.qty, why: b.why || null, switchMs: null });
+    Object.assign(s, { tradingsymbol: b.tradingsymbol, exchange: b.exchange || s.exchange, instrument_token: b.token, tick: b.tick, lot: b.lot, qty: b.qty, profit: snapProfit(s.profitAsked, b.tick), sl: b.sl, cur: null });
+    s.tried.add(b.tradingsymbol); try { this.d.onSwitch(s, { from, to: b.tradingsymbol, token: b.token }); } catch { /* ignore */ }
+    return from;
+  }
+  /** Primary failed after the open: cancel leftovers (done by the caller), switch to the next backup and fire it at once. */
+  failover(s, reason, { cls = null, t0 = null, kind = 'other' } = {}) {
+    const start = t0 != null ? t0 : this.d.hr();
+    const nb = this.nextBackup(s, { scale: cls && cls.scale != null ? cls.scale : null });
+    for (const k of nb.skipped) this.note(s, `Backup ${k.symbol} skipped: ${k.why}`);
+    if (!nb.backup) { s.state = 'failed'; this.note(s, `${s.tradingsymbol}: ${reason} – no backup left inside the risk budget (₹${nb.budgetLeft.toFixed(2)} left). Nothing more sent.`, { failover: 'exhausted', reason }); return null; }
+    const from = this.applyBackup(s, nb.backup, reason, kind); s.attempts++; s.state = 'idle';
+    this.note(s, `⤳ Backup ${s.attempts - 1}/${s.fo.maxAttempts - 1}: ${from} → ${s.tradingsymbol} (${reason}) · ${s.qty} shares, risk ₹${r2(s.qty * s.sl).toFixed(2)} of ₹${nb.budgetLeft.toFixed(2)} left`, { failover: 'switch', from, to: s.tradingsymbol, reason, kind });
+    if (!this.d.canTrade()) { this.note(s, 'Market not open – the backup waits for Start now.'); return s; }
+    const d = this.sideNow(s);
+    if (!d.side) { s.biasRef = n0((this.d.quote(s.exchange, s.tradingsymbol) || {}).ltp) || null; this.waitBias(s); return s; }
+    this.fire(s, d.side, [...(d.why || []), `backup after ${from}`], { t0: start }).catch((e) => { s.state = 'failed'; this.note(s, e.message); });
+    return s;
+  }
+  /** Before the open (queued): swap an invalidated primary for the next backup – no order has been sent, no attempt used. */
+  swapQueued(s, reason) {
+    const nb = this.nextBackup(s); for (const k of nb.skipped) this.note(s, `Backup ${k.symbol} skipped: ${k.why}`);
+    if (!nb.backup) { s.state = 'stopped'; this.note(s, `${reason} – no backup fits. Not traded (safe).`, { failover: 'exhausted', reason }); return false; }
+    const from = this.applyBackup(s, nb.backup, reason, 'gap');
+    this.note(s, `⤳ Pre-open swap: ${from} → ${s.tradingsymbol} (${reason}) · ${s.qty} shares`, { failover: 'swap', from, to: s.tradingsymbol, reason });
+    return true;
+  }
+  /**
+   * Pre-open decision for a queued slot (rules or validated AI Assist): action 'keep' | 'side' (Auto direction) | 'swap' |
+   * 'skip'; backups = new ranked order (only symbols already in the list). Applied once per pre-open phase.
+   */
+  preopenApply(id, { action = 'keep', side = null, why = [], backups = null, by = 'rules', phase = 'pre', reason = null } = {}) {
+    const s = this.items.get(id); if (!s || s.state !== 'queued') return null; s.preApplied = s.preApplied || {}; if (s.preApplied[phase]) return this.view(s); s.preApplied[phase] = by;
+    const w = [].concat(why || []).filter(Boolean); const tag = by === 'ai' ? 'AI Assist' : 'Pre-open';
+    if (Array.isArray(backups) && backups.length) { const order = backups.map((x) => String(x).toUpperCase()); const rank = (b) => { const i = order.indexOf(b.tradingsymbol); return i < 0 ? 999 : i; }; const before = s.backups.map((b) => b.tradingsymbol).join(','); s.backups.sort((a, b) => rank(a) - rank(b)); const after = s.backups.map((b) => b.tradingsymbol).join(','); if (before !== after) this.note(s, `${tag}: backups re-ranked → ${after.replace(/,/g, ', ')}`, { preopen: 'rerank', by }); }
+    if (reason) s.aiReason = reason;
+    if (action === 'side' && s.side === 'AUTO' && (side === 'BUY' || side === 'SELL')) { s.preSide = side; s.preWhy = w; s.preBy = by; s.preUsed = false; this.note(s, `${tag}: Auto direction → ${side} (${w.join(', ') || 'pre-open'})${reason ? ' · AI: ' + reason : ''}`, { preopen: 'side', side, by }); }
+    else if (action === 'swap') this.swapQueued(s, `${tag}: ${w.join(', ') || 'invalidated'}`);
+    else if (action === 'skip') { s.state = 'stopped'; this.note(s, `${tag}: skipped – ${w.join(', ') || reason || 'pre-open'} (nothing sent)`, { preopen: 'skip', by }); }
+    else if (w.length) this.note(s, `${tag}: keep – ${w.join(', ')}${reason ? ' · AI: ' + reason : ''}`, { preopen: 'keep', by });
+    return this.view(s);
+  }
+  switchStats() { const xs = this.swLat.slice().sort((a, b) => a - b); return { count: xs.length, p50: xs.length ? xs[Math.floor(xs.length / 2)] : null, max: xs.length ? xs[xs.length - 1] : null }; }
   /** Stop: no new entries; cancels a not-yet-filled entry (and a pre-placed target). Exits of a live trade stay (OCO). */
   stop(id, why = 'Stopped') {
     const s = this.items.get(id); if (!s) return null;
@@ -315,7 +406,13 @@ class Scalper {
   stopAll(why) { for (const s of this.items.values()) if (OPEN_STATES.has(s.state)) this.stop(s.id, why); }
   onTick(t) {
     for (const s of this.items.values()) {
-      if (s.state !== 'waitingBias' || (s.instrument_token && Number(s.instrument_token) !== Number(t.instrument_token))) continue;
+      if (s.instrument_token && Number(s.instrument_token) !== Number(t.instrument_token)) continue;
+      if (s.state === 'entering' && s.fo.enabled && s.cur && s.cur.entryId && !s.cur.fill && !s.cur.ranAway && !s.cur.timedOut && s.cur.entry.price && this.canSwitch(s)) {
+        const px = n0(t.last_price); const lim = s.fo.runTicks * s.tick; const e = s.cur.entry.price;
+        if (px > 0 && (s.cur.side === 'BUY' ? px >= e + lim - EPS : px <= e - lim + EPS)) { s.cur.ranAway = true; this.note(s, `Price ran to ${rupee(px)} – ${s.fo.runTicks} ticks past the ${rupee(e)} entry without a fill: cancelling, switching to the backup.`); this.cancelLeg(s, 'entryId'); }
+        continue;
+      }
+      if (s.state !== 'waitingBias') continue;
       if (this.d.now() > s.biasUntil) continue;
       const b = bias(t, { ref: s.biasRef, tick: s.tick }); if (!b.side) continue;
       s.state = 'idle'; this.fire(s, b.side, b.why).catch((e) => { s.state = 'failed'; this.note(s, e.message); });
@@ -323,4 +420,4 @@ class Scalper {
   }
 }
 
-module.exports = { LIMITS, DEFAULTS, roundTick, snapProfit, snapSl, roundTrip, netAt, breakEvenQty, minProfitFor, qtyFor, qtyForNet, math, bias, entryOrder, exitOrders, Scalper };
+module.exports = { failover: fo, LIMITS, DEFAULTS, roundTick, snapProfit, snapSl, roundTrip, netAt, breakEvenQty, minProfitFor, qtyFor, qtyForNet, math, bias, entryOrder, exitOrders, Scalper };
