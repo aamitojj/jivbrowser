@@ -14,9 +14,9 @@ function icoSizes(buf) { // ICONDIR: reserved(2) type(2) count(2), then 16-byte 
   for (let i = 0; i < n; i++) out.push(buf[6 + i * 16] || 256);
   return out.sort((a, b) => a - b);
 }
-function tealCount(img) { // pixels in the logo's teal range
+function tealCount(img) { // pixels in the logo's brand range (v0.13: HUD red visor + steel J; name kept for history)
   const { width, height } = img.getSize(); const bm = img.toBitmap(); let n = 0; // BGRA
-  for (let i = 0; i < width * height * 4; i += 4) { const b = bm[i], g = bm[i + 1], r = bm[i + 2]; if (g > 110 && b > 110 && r < 90 && Math.abs(g - b) < 70) n++; }
+  for (let i = 0; i < width * height * 4; i += 4) { const b = bm[i], g = bm[i + 1], r = bm[i + 2]; if ((r > 180 && g < 90 && b < 90) || (r > 150 && Math.abs(r - g) < 18 && Math.abs(g - b) < 18 && r < 240)) n++; }
   return n;
 }
 
@@ -38,7 +38,7 @@ async function runBrand(ctx, { step, shot, outDir }) {
   const sp = global.__splashPng;
   if (sp) fs.writeFileSync(path.join(outDir, 'ui-splash.png'), sp);
   const spTeal = sp ? tealCount(nativeImage.createFromBuffer(sp)) : 0;
-  step('splash: shown at startup with the animated logo', !!sp && spTeal > 2000, { tealPx: spTeal });
+  step('splash: shown at startup with the animated logo', !!sp && spTeal > 1500, { tealPx: spTeal });
 
   // 3) new-tab page + toolbar logo, animating
   const ui = ctx.win().webContents;
