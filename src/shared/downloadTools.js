@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 
 function batchUrls(input) {
   const pattern = typeof input === 'string' && input.length <= 4096 ? input.trim() : '';
-  const match = /^(https?:\/\/[^/?#\[\]@]+\/[^#\[\]]*)\[(\d{1,9})-(\d{1,9})\]([^#\[\]]*)$/i.exec(pattern);
+  const match = /^(https?:\/\/[^/?#[\]@]+\/[^#[\]]*)\[(\d{1,9})-(\d{1,9})\]([^#[\]]*)$/i.exec(pattern);
   if (!match || /[\\\r\n\t]/.test(pattern)) throw new Error('Enter an HTTP or HTTPS URL with one range, such as file[001-020].zip.');
   const [, before, first, last, after] = match;
   const from = Number(first);
