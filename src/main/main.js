@@ -615,7 +615,6 @@ function torStart() {
 }
 function torStatus() { return { ...(torMgr ? torMgr.status() : torLast), tor: TOR, firstRunSeen: torLib.sanitizeTorSettings(store.getSettings().tor).firstRunSeen }; }
 function torHardenSession(ses) {
-  ses.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {});
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(torLib.permissionAllowed(perm)));
   ses.setPermissionCheckHandler((_wc, perm) => torLib.permissionAllowed(perm));
   try { ses.setDevicePermissionHandler(() => false); } catch { /* older Electron */ }
@@ -1908,7 +1907,7 @@ function setupSession() {
   const ses = session.fromPartition(PARTITION);
   internal.registerProtocol(ses);
   policy = netPolicy.applyPolicy(ses, { getSettings: bset, data, incognito: INCOGNITO, smoke: SMOKE, onPermissionPrompt: permissionPrompt });
-  if (TOR) { torHardenSession(ses); session.defaultSession.setProxy(torLib.proxyConfig(TOR_PORTS.socks)).catch(() => {}); }
+  if (TOR) torHardenSession(ses);
   downloads = createDownloads({
     data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard,
     getDir: () => (SMOKE ? path.join(app.getPath('userData'), 'Downloads') : (bset().downloads.dir || app.getPath('downloads'))),
@@ -1967,6 +1966,15 @@ app.whenReady().then(async () => {
   updater = new Updater({ getSettings: () => store.getSettings(), send, win: () => win });
   kb = KnowledgeBase.load(KB_FILE);
   Menu.setApplicationMenu(menus.appShortcuts(A)); // Chrome keyboard shortcuts (menu bar hidden)
+  if (TOR) {
+    try {
+      await torLib.configureTorProxy([session.fromPartition(PARTITION), session.defaultSession], TOR_PORTS.socks);
+    } catch {
+      dialog.showErrorBox('Jiv Browser Tor window', 'The Tor proxy could not be configured. This Tor window will close.');
+      app.quit();
+      return;
+    }
+  }
   setupSession();
   files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
   lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });

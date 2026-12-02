@@ -237,6 +237,7 @@ async function privacySection() {
     card(toggleRow('Safe Browsing (look-alike & phishing warnings)', 'Warns before opening sites that imitate official or well-known sites. Runs on this PC; no URLs are sent anywhere.', () => B.safeBrowsing, (v) => save({ safeBrowsing: v }, 'Saved')),
       toggleRow('Always use secure connections (HTTPS-First)', 'Upgrades navigations to HTTPS and warns before loading a site that doesn\'t support it.', () => B.httpsFirst, (v) => save({ httpsFirst: v }, 'Saved')),
       toggleRow('Remove tracking parameters from links', 'Removes common tracking parameters from page links. Keeps recognizable sign-in, verification and signed links intact.', () => B.stripTrackingParams, (v) => save({ stripTrackingParams: v }, 'Saved')),
+      toggleRow('Trim cross-site referrers', 'Shares the source website’s origin when you follow links to another site. The path and query stay private.', () => B.trimCrossSiteReferrer, (v) => save({ trimCrossSiteReferrer: v }, 'Saved')),
       toggleRow('Send a "Do Not Track" request', null, () => B.doNotTrack, (v) => save({ doNotTrack: v }, 'Saved'))),
     h('h2', { text: 'Site settings' }), sitesBox);
 }

@@ -37,6 +37,7 @@ function defaults() {
     downloadPower: { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false },
     doNotTrack: false,
     stripTrackingParams: false,
+    trimCrossSiteReferrer: false,
   };
 }
 
@@ -146,6 +147,7 @@ function merge(cur, partial = {}) {
     })(),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
     stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
+    trimCrossSiteReferrer: bool(p.trimCrossSiteReferrer, bool(c.trimCrossSiteReferrer, false)),
   };
   if (!out.spellLangs.length) out.spellLangs = ['en-US'];
   const st = p.startup || {};

@@ -33,6 +33,14 @@ function chromiumSwitches(socksPort) {
 }
 /** session.setProxy() config for every session in the Tor process. */
 function proxyConfig(socksPort) { return { mode: 'fixed_servers', proxyRules: `socks5://127.0.0.1:${Number(socksPort)}`, proxyBypassRules: '<-loopback>' }; }
+
+async function configureTorProxy(sessions, socksPort) {
+  const config = proxyConfig(socksPort);
+  await Promise.all(sessions.map(async (ses) => {
+    await ses.setProxy(config);
+    await ses.closeAllConnections();
+  }));
+}
 /** In-memory (non-persistent) partition: no "persist:" prefix → nothing written to disk by Chromium. */
 const TOR_PARTITION = 'jiv-tor';
 const isPersistentPartition = (p) => /^persist:/.test(String(p));
@@ -203,7 +211,7 @@ function parseCircuitStatus(text) {
 function relayIpFromNs(text) { const m = /^r \S+ \S+ \S+ \S+ \S+ (\d{1,3}(?:\.\d{1,3}){3}) /m.exec(String(text || '')); return m ? m[1] : null; }
 
 module.exports = {
-  TOR_VERSION, BUNDLES, bundleUrl, ARCHIVE_URL, chromiumSwitches, proxyConfig, TOR_PARTITION, isPersistentPartition, permissionAllowed, WEBRTC_POLICY,
+  TOR_VERSION, BUNDLES, bundleUrl, ARCHIVE_URL, chromiumSwitches, proxyConfig, configureTorProxy, TOR_PARTITION, isPersistentPartition, permissionAllowed, WEBRTC_POLICY,
   forcedSettings, letterbox, isOnionHost, isOnionUrl, isValidOnionHost, shouldRetryOnion, BRIDGE_MODES, sanitizeBridgeLines, sanitizeTorSettings, parsePtConfig, buildTorrc,
   parseBootstrapLine, parseBootstrapPhase, createReplyParser, quoteArg, parseCircuitStatus, relayIpFromNs, transportOf,
 };
