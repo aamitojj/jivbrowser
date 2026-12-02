@@ -14,7 +14,7 @@ const { OpenQueue } = require('../../shared/trading/openQueue');
 
 const OPEN_LIVE = ['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED', 'OPEN PENDING', 'VALIDATION PENDING', 'PUT ORDER REQ RECEIVED', 'MODIFY PENDING', 'MODIFIED'];
 
-function createDesk({ exec, guard, paper, kite = () => null, live = () => false, now = () => Date.now(), marketNow, audit = () => {}, push = () => {}, marketProtection = () => -1, meta = () => null, ltpOf = () => undefined, clockOffset = () => 0, sleep, gate, setTimer, clearTimer, spin } = {}) {
+function createDesk({ exec, guard, paper, kite = () => null, live = () => false, now = () => Date.now(), marketNow, audit = () => {}, push = () => {}, marketProtection = () => -1, meta = () => null, ltpOf = () => undefined, clockOffset = () => 0, sleep, gate, setTimer, clearTimer, spin, prepare = null } = {}) {
   const g = gate || new RateGate({ perSec: guard.limits.exitMaxOps, now, sleep });
   const syncGate = () => g.set({ perSec: guard.limits.exitMaxOps });
   const mNow = marketNow || now;
@@ -104,16 +104,24 @@ function createDesk({ exec, guard, paper, kite = () => null, live = () => false,
   }
   const exitOne = ({ exchange = 'NSE', tradingsymbol, product, ...o } = {}) => exitMany([{ exchange, tradingsymbol, product }], o);
 
+  /** Place through the ops gate; a local guard 'rate' refusal sent nothing → wait one guard slot and try again (bounded). */
+  async function placePaced(order, { variety = 'regular', source = 'manual', exit = false, meta } = {}) {
+    let r = null;
+    for (let i = 0; i < 12; i++) { if (!(g.waiting === 0 && g.tryTake())) await g.take(); r = await exec.place(order, { variety, source, exit, meta, ltp: Number(order.price) || ltpOf(order.exchange, order.tradingsymbol) }); if (r.ok || r.code !== 'rate') break; await nap(Math.ceil(1000 / Math.max(1, exit ? guard.limits.exitMaxOps : guard.limits.maxOps))); }
+    return r;
+  }
   // ---------- open queue ----------
   const queue = new OpenQueue({
     now, offset: clockOffset, setTimer, clearTimer, spin,
     fire: async (it) => {
       const mode = live() ? 'live' : 'paper';
       if (it.mode && it.mode !== mode) return { ok: false, code: 'mode', reason: `Queued in ${it.mode.toUpperCase()} mode but Jiv is now in ${mode.toUpperCase()} – not sent.` };
-      const v = market.varietyNow(mNow() + (Number(clockOffset()) || 0), it.order.exchange, { orderType: it.order.order_type });
-      let r = null;
-      // a local guard 'rate' refusal sent nothing: wait one guard slot and try again (bounded)
-      for (let i = 0; i < 12; i++) { await g.take(); r = await exec.place(it.order, { variety: v.variety || it.variety || 'regular', source: 'openQueue', ltp: Number(it.order.price) || ltpOf(it.order.exchange, it.order.tradingsymbol) }); if (r.ok || r.code !== 'rate') break; await nap(Math.ceil(1000 / Math.max(1, guard.limits.maxOps))); }
+      // v0.12 Quick scalp: the order is built at fire time (best price / auto direction) by the scalp engine; a scalp item never fires its placeholder
+      let order = it.order; let after = null;
+      if (it.scalp) { const p = prepare ? prepare(it) : null; if (!p) return { ok: false, code: 'scalp', reason: 'Quick scalp engine not available – not sent.' }; if (p.result) return p.result; order = p.order; after = p.after; }
+      const v = market.varietyNow(mNow() + (Number(clockOffset()) || 0), order.exchange, { orderType: order.order_type });
+      const r = await placePaced(order, { variety: v.variety || it.variety || 'regular', source: it.scalp ? 'scalp' : 'openQueue' });
+      if (after) after(r);
       return r;
     },
     reconcile: async (it) => { if (!live()) return null; const k = kite(); if (!k) return null; const l = (await k.orders()) || []; return l.find((o) => o.tag === it.tag) || null; },
@@ -130,6 +138,6 @@ function createDesk({ exec, guard, paper, kite = () => null, live = () => false,
   function stopWarm() { if (warmTimer) clearInterval(warmTimer); warmTimer = null; }
 
   function status() { const k = kite(); return { gate: g.status(), warm: lastWarm, warmSockets: k ? k.warmSockets() : 0, connects: k && k.netStats ? k.netStats.connects : 0, queue: queue.list() }; }
-  return { gate: g, openOrders, positions, cancelMany, cancelAll, exitAll, exitOne, exitMany, exitPositions, queue, keepWarm, stopWarm, status };
+  return { gate: g, placePaced, openOrders, positions, cancelMany, cancelAll, exitAll, exitOne, exitMany, exitPositions, queue, keepWarm, stopWarm, status };
 }
 module.exports = { createDesk, OPEN_LIVE };

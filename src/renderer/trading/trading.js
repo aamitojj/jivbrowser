@@ -5,7 +5,7 @@
   const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText } = J;
 
   // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
-  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
+  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
   const MORE = [['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));
@@ -466,6 +466,7 @@
       card(null, table(['Instrument', 'Qty', 'Avg. cost', 'LTP', 'Cur. value', 'P&L', 'Net chg', ''], hold.map((x) => { const cv = x.quantity * (x.last_price || x.average_price); const pl = cv - x.quantity * x.average_price; return h('tr', {}, h('td', {}, x.tradingsymbol), h('td', { class: 'n' }, x.quantity), h('td', { class: 'n' }, inr(x.average_price)), h('td', { class: 'n' }, inr(x.last_price)), h('td', { class: 'n' }, inr(cv)), h('td', { class: 'n ' + cls(pl) }, inr(pl)), h('td', { class: 'n ' + cls(pl) }, x.average_price ? pct((pl / (x.quantity * x.average_price)) * 100) : '–'), h('td', {}, h('button', { class: 'link', onclick: () => openDetailBySymbol(x.tradingsymbol) }, 'Details'))); }), 'No holdings.'), note ? h('div', { class: 'mut', style: 'font-size:11px;margin-top:6px' }, note) : null));
   };
 
+  V.scalp = async (root) => J.scalpView(root);
   V.tomorrow = async (root) => {
     // v0.12 QA round 2 (#1): never wait for the analysis here – show what is cached; the build runs in the background and
     // reports progress in the Plan tomorrow card
@@ -573,6 +574,7 @@
     const k = e.key.toLowerCase();
     if (k === 'b' || k === 's') { const it = S.selected || wlItems()[Math.max(0, wlSel)]; if (it) { e.preventDefault(); openOrder(it, k === 'b' ? 'BUY' : 'SELL'); } }
     else if (e.key === 'x' && !e.shiftKey && S.tab === 'positions') { e.preventDefault(); J.exitSelected(e.isTrusted); }
+    else if (e.key === 'x' && !e.shiftKey && S.tab === 'scalp') { e.preventDefault(); J.scalpExit(e.isTrusted); }
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selectRow((wlSel < 0 ? -1 : wlSel) + (e.key === 'ArrowDown' ? 1 : -1), true); }
     else if (e.key === 'Enter' && S.selected) openDetail(S.selected);
     else if (e.key === '/') { e.preventDefault(); sInp.focus(); }

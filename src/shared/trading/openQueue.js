@@ -25,13 +25,13 @@ class OpenQueue {
     this.items = []; this.timer = null; this.seq = 0;
   }
   trueNow() { return this.now() + (Number(this.offset()) || 0); }
-  add({ order, at, variety = 'regular', label = '', mode = 'paper' }) {
+  add({ order, at, variety = 'regular', label = '', mode = 'paper', scalp = null }) {
     if (!order || !order.tradingsymbol) throw new Error('Nothing to queue.');
     const when = Number(at) || nextOpen(this.trueNow());
     if (when <= this.trueNow()) throw new Error('That time has already passed.');
     const id = 'q' + (this.now() % 1e9).toString(36) + (++this.seq).toString(36);
     const tag = ('jivq' + id).replace(/[^a-z0-9]/gi, '').slice(0, 20);
-    const it = { id, tag, mode, order: { ...order, tag }, variety, at: when, state: 'queued', attempts: 0, label: String(label || '').slice(0, 60), log: [] };
+    const it = { id, tag, mode, order: { ...order, tag }, variety, at: when, state: 'queued', attempts: 0, label: String(label || '').slice(0, 60), log: [], ...(scalp ? { scalp: String(scalp) } : {}) };
     this.items.push(it); this.arm(); this.onChange(this.list()); return it;
   }
   remove(id) { const it = this.items.find((x) => x.id === id); if (!it || !['queued', 'retrying'].includes(it.state)) return false; it.state = 'removed'; this.arm(); this.onChange(this.list()); return true; }
@@ -71,7 +71,7 @@ class OpenQueue {
     it.state = 'failed'; it.result = r || { ok: false, reason: 'failed' }; it.log.push(`failed: ${(r && r.reason) || 'unknown'}`); this.onChange(this.list());
   }
   stop() { if (this.timer) this.clearTimer(this.timer); this.timer = null; }
-  toJSON() { return this.pending().map((x) => ({ id: x.id, tag: x.tag, mode: x.mode, order: x.order, variety: x.variety, at: x.at, label: x.label })); }
-  restore(list) { for (const x of list || []) if (x && x.order && x.at > this.trueNow()) this.items.push({ ...x, state: 'queued', attempts: 0, log: [] }); this.arm(); }
+  toJSON() { return this.pending().map((x) => ({ id: x.id, tag: x.tag, mode: x.mode, order: x.order, variety: x.variety, at: x.at, label: x.label, ...(x.scalp ? { scalp: x.scalp } : {}) })); }
+  restore(list) { for (const x of list || []) if (x && x.order && !x.scalp && x.at > this.trueNow()) this.items.push({ ...x, state: 'queued', attempts: 0, log: [] }); this.arm(); }
 }
 module.exports = { OpenQueue, nextOpen, RETRYABLE };

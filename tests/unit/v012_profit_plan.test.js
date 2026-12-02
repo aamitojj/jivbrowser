@@ -207,7 +207,7 @@ test('host: −/+ tick and SL → cost move the PAPER stop-loss order of a posit
 
 test('renderer: plan card, profit calculator, SL/target nudges, skeleton, focus rings, cleaner header', () => {
   const js = read('src/renderer/trading/trading.js'); const css = read('src/renderer/trading/trading.css'); const html = read('src/renderer/trading/index.html'); const plan = read('src/renderer/trading/plan.js');
-  assert.match(html, /<script src="plan\.js"><\/script>\s*<script src="trading\.js">/);
+  assert.match(html, /<script src="plan\.js"><\/script>\s*(<script src="scalp\.js"><\/script>\s*)?<script src="trading\.js">/);
   assert.match(js, /if \(J\.profitPlanCard\) root\.append\(await J\.profitPlanCard\(\)\)/);
   assert.match(plan, /T\.invoke\('profitPlace', \{ symbols, all, queue, replace, isTrusted: e\.isTrusted \}\)/); assert.match(plan, /Not guaranteed · not investment advice/);
   assert.match(js, /T\.invoke\('profitCalc', \{ exchange: inst\.exchange, tradingsymbol: inst\.tradingsymbol, side: sd, entry: px/);

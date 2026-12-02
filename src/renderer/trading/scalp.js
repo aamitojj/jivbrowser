@@ -1,0 +1,118 @@
+'use strict';
+/* Jiv Trade v0.12 – ⚡ Quick scalp (opening scalp) panel. One big, minimal panel (Kite-mobile style):
+   symbol · ₹ per share · stop-loss · qty → Arm for 09:15 / Start now → live status line.
+   All numbers (charges, break-even, net) come from main (src/shared/trading/scalp.js); every order goes through
+   main's RiskGuard (kill switch, limits, Discipline Lock, ≤8 orders/s). PAPER by default; LIVE confirms in main. */
+(function () {
+  const J = window.J; const { T, h, toast, safe, errText, S, V } = J;
+  let form = null; let last = null; let mathTimer = null; let live = null; // live = { status, math, list } nodes of the shown panel
+  const fmt = (x) => J.rupee(x);
+  const signed = (x) => (x >= 0 ? '+' : '−') + fmt(Math.abs(x)).replace('−', '');
+  const STEPS = [['queued', 'Queued'], ['entered', 'Entered'], ['exits', 'Target + SL placed'], ['booked', 'Booked']];
+  const stepOf = (s) => {
+    if (['booked', 'done'].includes(s.state) || (s.state === 'between' && s.rounds.length)) return 3;
+    if (s.state === 'inTrade') return s.cur && s.cur.latency ? 2 : 1;
+    if (s.state === 'entering' || s.state === 'waitingBias') return 0;
+    return s.state === 'queued' ? 0 : -1;
+  };
+  function statusLine(s) {
+    const k = stepOf(s); const r = s.rounds[s.rounds.length - 1]; const c = s.cur || {};
+    const txt = (i) => i === 0 ? (s.state === 'queued' ? `Queued ${new Date(s.queueAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}` : s.state === 'waitingBias' ? 'Reading direction…' : 'Sending…')
+      : i === 1 ? (c.fill ? `Entered @ ${fmt(c.fill)}` : 'Entered') : i === 2 ? (c.target ? `Target ${fmt(c.target.price)} · SL ${c.stop ? fmt(c.stop.trigger) : '–'}${c.latency ? ` · ${c.latency.fillToSentMs} ms` : ''}` : 'Target + SL placed')
+        : r ? (r.how === 'target' ? `Booked ${signed(r.net)} net` : `Stopped ${signed(r.net)} net`) : 'Booked';
+    const steps = STEPS.map(([, lab], i) => h('span', { class: 'qs-step' + (i < k || (i === k && i === 3) ? ' done' : i === k ? ' now' : '') + (i === 3 && r && r.net < 0 ? ' neg' : '') }, i <= k ? txt(i) : lab));
+    const bad = ['failed', 'stopped'].includes(s.state);
+    return h('div', { class: 'qs-run' + (bad ? ' bad' : ''), 'data-scalp': s.id },
+      h('div', { class: 'qs-run-h' }, h('b', {}, s.tradingsymbol), h('span', { class: 'tag ' + (s.mode === 'live' ? 'hi' : 'off') }, s.mode.toUpperCase()), h('span', { class: 'mut' }, ` ${s.side === 'AUTO' ? 'Auto' : s.side} ${s.qty} · +${fmt(s.profit)} / −${fmt(s.sl)}${s.repeat ? ` · repeat ${s.rounds.length ? Math.max(0, s.rounds.length - 1) : 0}/${s.repeat}` : ''}`),
+        h('span', { class: 'qs-net ' + (s.net >= 0 ? 'pos' : 'neg') }, s.rounds.length ? `${signed(s.net)} net` : ''),
+        ['queued', 'waitingBias', 'entering', 'inTrade', 'between'].includes(s.state) ? h('button', { class: 'sm', title: 'No new entries; cancels an unfilled entry. An open trade keeps its target and SL (press X to exit it now).', onclick: () => act('scalpStop', { id: s.id }) }, 'Stop')
+          : h('button', { class: 'sm ghost', onclick: () => act('scalpRemove', { id: s.id }) }, 'Clear')),
+      h('div', { class: 'qs-steps' }, steps), h('div', { class: 'mut qs-msg' }, s.status));
+  }
+  async function act(name, args) { try { paintList(await T.invoke(name, args)); } catch (e) { toast(errText(e), 'err'); } }
+  function paintList(st) {
+    if (st) last = st; if (!live || !live.list.isConnected || !last) return;
+    const xs = last.list.slice().reverse();
+    live.list.replaceChildren(...(xs.length ? xs.map(statusLine) : [h('div', { class: 'mut qs-empty' }, 'Nothing running. Arm for 09:15 before the open, or Start now while the market is open.')]));
+    const L = last.latency; live.lat.textContent = L && L.count ? `Fill → target + SL sent: median ${L.sentP50} ms (max ${L.sentMax} ms), acknowledged median ${L.ackP50} ms · ${L.count} fill${L.count > 1 ? 's' : ''}` : '';
+  }
+  T.on('trd:scalp', (list) => { if (last) { last.list = list; paintList(); } });
+
+  J.scalpView = async function scalpView(root) {
+    const st = await safe(T.invoke('scalpState')); if (!st) { root.append(h('div', { class: 'dn' }, 'Quick scalp is not available.')); return; } last = st;
+    const p = { ...st.prefs, ...(form || {}) };
+    if (!p.symbols) p.symbols = (S.selected && S.selected.tradingsymbol) || st.watchlist[0] || '';
+    const big = (v, step, min, max, tip) => h('input', { class: 'qs-in', type: 'number', inputmode: 'decimal', step, min, max, value: v, title: tip });
+    const sym = h('input', { class: 'qs-in qs-sym', type: 'text', value: p.symbols, list: 'qs-wl', placeholder: 'SAIL', spellcheck: 'false', title: 'One symbol, or up to 5 separated by commas' });
+    const dl = h('datalist', { id: 'qs-wl' }, st.watchlist.map((s) => h('option', { value: s })));
+    const profit = big(p.profit, '0.05', '0.05', '5', 'Profit per share in ₹ (0.05 – 5, whole ticks)');
+    const sl = big(p.sl, '0.05', '0.05', '50', 'Stop-loss per share in ₹');
+    const qty = big(p.qty || '', '1', '1', null, 'Shares per symbol'); qty.placeholder = 'Qty';
+    const cap = big(p.capital || '', '100', '0', null, 'Or capital in ₹ (split across the symbols)'); cap.placeholder = 'or ₹ capital';
+    let side = p.side || 'BUY';
+    const seg = h('div', { class: 'qs-seg', role: 'radiogroup' }, [['BUY', 'Buy'], ['SELL', 'Sell'], ['AUTO', 'Auto']].map(([v, lab]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(side === v), class: 'qs-sb' + (side === v ? ' on ' + v.toLowerCase() : ''), title: v === 'AUTO' ? 'Direction from the pre-open (gap of the open vs yesterday, buyers vs sellers) and the first ticks; no clear direction in 3 s → no trade' : '', onclick: () => { side = v; for (const b of seg.children) { const on = b.textContent === lab; b.className = 'qs-sb' + (on ? ' on ' + v.toLowerCase() : ''); b.setAttribute('aria-checked', String(on)); } keep(); } }, lab)));
+    const how = J.sel([['limit', 'Limit at the best price'], ['market', 'Market (with market protection)']], p.entryHow);
+    const pre = h('input', { type: 'checkbox', checked: !!p.preTarget });
+    const rep = h('input', { type: 'number', min: '0', max: String(st.max.maxRepeat), step: '1', value: p.repeat || 0, style: 'width:60px' });
+    const dTarget = h('input', { type: 'number', min: '0', step: '50', value: p.dailyTarget || '', placeholder: '₹', style: 'width:84px' });
+    const mLoss = h('input', { type: 'number', min: '0', step: '50', value: p.maxLoss || '', placeholder: '₹', style: 'width:84px' });
+    const ack = h('input', { type: 'checkbox' });
+    const eto = h('input', { type: 'number', min: '0', max: '60', step: '1', value: p.entryTimeoutS ?? 5, style: 'width:56px' });
+    const mathBox = h('div', { class: 'qs-math', 'aria-live': 'polite' }); const lat = h('div', { class: 'mut qs-lat' }); const list = h('div', { class: 'qs-list' });
+    const vals = () => ({ symbols: sym.value, profit: Number(profit.value), sl: Number(sl.value), qty: Number(qty.value) || 0, capital: Number(cap.value) || 0, side, entryHow: how.value, preTarget: pre.checked, repeat: Math.min(st.max.maxRepeat, Math.max(0, Math.floor(Number(rep.value) || 0))), dailyTarget: Number(dTarget.value) || 0, maxLoss: Number(mLoss.value) || 0, entryTimeoutS: Math.max(0, Math.min(60, Number(eto.value) || 0)), algoAck: ack.checked });
+    function keep() { form = vals(); delete form.algoAck; clearTimeout(mathTimer); mathTimer = setTimeout(paintMath, 150); }
+    for (const el of [sym, profit, sl, qty, cap, how, pre, rep, dTarget, mLoss, eto]) { el.addEventListener('input', keep); el.addEventListener('change', keep); }
+    for (const el of [profit, sl]) el.addEventListener('blur', () => { const v = Number(el.value); if (v > 0) el.value = v.toFixed(2); });
+    async function paintMath() {
+      const m = await safe(T.invoke('scalpMath', vals())); if (!m || !mathBox.isConnected) return;
+      const rows = m.rows.map((r) => {
+        if (!r.ok && !r.price) return h('div', { class: 'qs-row' }, h('b', {}, r.symbol), ' ', h('span', { class: 'neg' }, (r.warns || []).join(' ')));
+        const b = r.breakdown || {};
+        return h('div', { class: 'qs-row' },
+          h('div', { class: 'qs-line' }, h('b', {}, r.symbol), h('span', { class: 'qs-ltp' }, fmt(r.price)), r.spread != null ? h('span', { class: 'mut' }, ` spread ${fmt(r.spread)}`) : null, h('span', { class: 'mut' }, ` · tick ₹${r.tick}`)),
+          r.qty > 0 ? h('div', { class: 'qs-big' }, h('span', {}, `Target ${r.qty} × +${fmt(r.profit)} = ${fmt(r.gross)} → `), h('b', { class: r.net > 0 ? 'pos' : 'neg' }, `${signed(r.net)} net`), h('span', { class: 'mut' }, ` after ${fmt(r.charges)} charges`)) : h('div', { class: 'mut' }, 'Enter a quantity (or capital).'),
+          r.qty > 0 ? h('div', { class: 'qs-sub' }, `Stop-loss −${fmt(r.sl)} → `, h('b', { class: 'neg' }, `−${fmt(r.lossAtSl)} net`), r.winRateNeeded != null ? h('span', { class: 'mut' }, ` · to break even over many rounds you must win ${r.winRateNeeded}% of them`) : null) : null,
+          h('div', { class: 'qs-sub mut' }, r.breakEvenQty == null ? `₹${r.profit.toFixed(2)}/share can never beat the charges at this price.` : `Break-even: ${r.breakEvenQty} share${r.breakEvenQty > 1 ? 's' : ''} for ₹${r.profit.toFixed(2)} to be profitable${r.qtyFor100 ? ` · ₹100 net needs ${r.qtyFor100} shares` : ''}${r.minProfit && r.qty > 0 ? ` · at ${r.qty} shares the smallest profitable target is ₹${r.minProfit.toFixed(2)}` : ''}`),
+          (r.warns || []).length ? h('ul', { class: 'qs-warn' }, r.warns.map((w) => h('li', {}, w))) : null,
+          r.qty > 0 ? h('details', { class: 'sm' }, h('summary', {}, 'Charges'), h('div', { class: 'mut' }, `Brokerage ${fmt(b.brokerage)} · STT ${fmt(b.stt)} · exchange ${fmt(b.txn)} · SEBI ${fmt(b.sebi)} · stamp ${fmt(b.stamp)} · GST ${fmt(b.gst)} = ${fmt(b.total)} (Zerodha intraday: ₹20 or 0.03% per order, STT 0.025% on the sell, GST 18%)`)) : null);
+      });
+      const e = m.example; mathBox.replaceChildren(...rows, h('div', { class: 'mut qs-ex' }, `Example: ${e.symbol} ${e.qty} shares @ ${fmt(e.price)}, +₹0.50 → ${fmt(e.gross)} gross − ${fmt(e.charges)} charges = ${fmt(e.net)} net; −₹0.50 stop → −${fmt(e.lossAtSl)} net.`));
+    }
+    async function go(when, ev) {
+      const btns = [armB, nowB]; btns.forEach((b) => { b.disabled = true; });
+      try { const r = await T.invoke('scalpGo', { ...vals(), when, isTrusted: ev.isTrusted }); paintList(r); toast(when === 'now' ? 'Quick scalp started' : 'Armed for 09:15:00 IST – keep Jiv running', 'ok'); } catch (e) { toast(errText(e), 'err'); } finally { btns.forEach((b) => { b.disabled = false; }); }
+    }
+    const open = st.market && st.market.session === 'open';
+    const armB = h('button', { class: 'pri qs-go', title: 'Fires at 09:15:00.000 IST by the internet-corrected clock (v0.11 open queue)', onclick: (e) => go('open', e) }, '⏰ Arm for 09:15');
+    const nowB = h('button', { class: 'buy qs-go', disabled: !open, title: open ? 'Enter right now' : 'Market is not open', onclick: (e) => go('now', e) }, '▶ Start now');
+    const isLive = st.mode === 'live';
+    const panel = h('div', { class: 'card qs-panel' },
+      h('div', { class: 'qs-head' }, h('h3', {}, '⚡ Quick scalp'), h('span', { class: 'tag ' + (isLive ? 'hi' : 'off') }, isLive ? 'LIVE' : 'PAPER'), h('span', { class: 'mut' }, ' book a small profit per share right after the open')),
+      h('div', { class: 'qs-grid' },
+        h('label', {}, h('span', {}, 'Symbol'), sym, dl),
+        h('label', {}, h('span', {}, '₹ per share'), profit),
+        h('label', {}, h('span', {}, 'Stop-loss ₹'), sl),
+        h('label', {}, h('span', {}, 'Quantity'), h('div', { class: 'qs-qty' }, qty, cap)),
+        h('label', { class: 'qs-dir' }, h('span', {}, 'Direction'), seg)),
+      h('div', { class: 'qs-wlrow mut' }, h('button', { class: 'sm ghost', type: 'button', onclick: () => { sym.value = st.watchlist.slice(0, st.max.maxList).join(', '); keep(); } }, 'Use watchlist (max 5)'), ' MIS · target LIMIT at fill ± ₹ and SL-M at fill ∓ SL, one cancels the other'),
+      mathBox,
+      h('div', { class: 'qs-actions' }, armB, nowB),
+      h('details', { class: 'sm qs-more' }, h('summary', {}, 'More: entry type, pre-placed target, auto-repeat'),
+        h('div', { class: 'qs-opt' }, h('label', {}, 'Entry ', how), ' · cancel it if not filled in ', eto, ' s (0 = keep it open)'),
+        h('div', { class: 'qs-opt' }, h('label', {}, pre, ' Also pre-place the target with the entry'), h('div', { class: 'mut' }, 'Saves one round trip after the fill. If the entry is rejected or cancelled the target is cancelled at once. Until the entry fills, a pre-placed SELL target is an open order Zerodha can fill on its own.')),
+        h('div', { class: 'qs-opt' }, h('label', {}, 'Auto-repeat ', rep, ` times (max ${st.max.maxRepeat}; 0 = off)`), ' · stop at daily profit ', dTarget, ' or loss ', mLoss),
+        h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat is automated trading', isLive ? ' (required in LIVE)' : ''))),
+      h('div', { class: 'qs-foot mut' }, h('span', {}, h('kbd', {}, 'X'), ' exit this scalp now · ', h('kbd', {}, 'Shift+X'), ' exit everything'), h('span', {}, ` · limits: max ${st.limits.maxQty} shares, ${fmt(st.limits.maxOrderValue)} per order, ${st.limits.maxOrdersPerDay} orders/day (Settings ▸ Limits) · each round = 3 orders`),
+        isLive ? h('div', { class: 'qs-ip' }, 'LIVE: Zerodha accepts API orders only from your whitelisted static IP (from 1 Apr 2026).') : null),
+      lat, list);
+    root.append(panel); live = { list, lat, math: mathBox };
+    paintList(); paintMath();
+    V.scalp.onTicks = () => { if (!mathTimer) mathTimer = setTimeout(() => { mathTimer = null; paintMath(); }, 1000); };
+  };
+  /** X on the Quick scalp tab: exit the positions of the scalps shown (cancels their target/SL first). */
+  J.scalpExit = (isTrusted) => {
+    const syms = [...new Set(((last && last.list) || []).filter((s) => !['idle'].includes(s.state)).map((s) => s.tradingsymbol))];
+    if (!syms.length) { toast('No quick-scalp position to exit.', 'info'); return; }
+    if (J.exitPositions) J.exitPositions(syms.map((x) => ({ exchange: 'NSE', tradingsymbol: x, product: 'MIS' })), isTrusted);
+  };
+})();

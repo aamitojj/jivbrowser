@@ -29,6 +29,8 @@ const INSTRUMENTS = [
   { instrument_token: 779521, exchange_token: 3045, tradingsymbol: 'SBIN', name: 'STATE BANK OF INDIA', last_price: 812.35, tick_size: 0.05, lot_size: 1, instrument_type: 'EQ', segment: 'NSE', exchange: 'NSE' },
   { instrument_token: 341249, exchange_token: 1333, tradingsymbol: 'HDFCBANK', name: 'HDFC BANK', last_price: 1688.2, tick_size: 0.1, lot_size: 1, instrument_type: 'EQ', segment: 'NSE', exchange: 'NSE' },
   { instrument_token: 2714625, exchange_token: 10604, tradingsymbol: 'BHARTIARTL', name: 'BHARTI AIRTEL', last_price: 1890.6, tick_size: 0.1, lot_size: 1, instrument_type: 'EQ', segment: 'NSE', exchange: 'NSE' },
+  // v0.12 Quick scalp: a ~₹164 stock with the NSE ₹0.01 tick (price < ₹250) for the opening ±paisa stream
+  { instrument_token: 758529, exchange_token: 2963, tradingsymbol: 'SAIL', name: 'STEEL AUTHORITY OF INDIA', last_price: 164.2, tick_size: 0.01, lot_size: 1, instrument_type: 'EQ', segment: 'NSE', exchange: 'NSE' },
   { instrument_token: 13368834, exchange_token: 52222, tradingsymbol: 'NIFTY26NOVFUT', name: 'NIFTY', last_price: 25810, tick_size: 0.1, lot_size: 75, instrument_type: 'FUT', segment: 'NFO-FUT', exchange: 'NFO', expiry: '2026-11-24' },
 ];
 const OPEN = ['OPEN', 'TRIGGER PENDING', 'AMO REQ RECEIVED'];
@@ -112,9 +114,9 @@ function wsAccept(req, socket) {
   return c;
 }
 
-function quotePacket(i, ltp) {
+function quotePacket(i, ltp, { buyQty = 5000, sellQty = 4800 } = {}) {
   const b = Buffer.alloc(44); const p = (x) => Math.round(x * 100);
-  b.writeUInt32BE(i.instrument_token, 0); b.writeInt32BE(p(ltp), 4); b.writeInt32BE(1, 8); b.writeInt32BE(p(ltp), 12); b.writeInt32BE(100000, 16); b.writeInt32BE(5000, 20); b.writeInt32BE(4800, 24);
+  b.writeUInt32BE(i.instrument_token, 0); b.writeInt32BE(p(ltp), 4); b.writeInt32BE(1, 8); b.writeInt32BE(p(ltp), 12); b.writeInt32BE(100000, 16); b.writeInt32BE(buyQty, 20); b.writeInt32BE(sellQty, 24);
   b.writeInt32BE(p(i.last_price), 28); b.writeInt32BE(p(Math.max(ltp, i.last_price) * 1.002), 32); b.writeInt32BE(p(Math.min(ltp, i.last_price) * 0.998), 36); b.writeInt32BE(p(i.last_price), 40);
   return b;
 }
@@ -124,7 +126,7 @@ function frame(packets) { const parts = [Buffer.alloc(2)]; parts[0].writeInt16BE
  * Start the mock. opts: { port, wsPort, rtt:[lo,hi], keepAliveMs, dir, fillMs:[lo,hi], openAt (epoch ms; regular orders before it are rejected "markets closed"), seed: true, ticks: true, rateLimit: 10 }
  */
 async function startMockKite(opts = {}) {
-  const o = { port: 0, wsPort: 0, rtt: [20, 60], keepAliveMs: 15000, dir: path.join(os.tmpdir(), 'jiv-mock-kite'), fillMs: [10, 40], openAt: 0, seed: true, ticks: true, rateLimit: 10, ...opts };
+  const o = { port: 0, wsPort: 0, rtt: [20, 60], keepAliveMs: 15000, dir: path.join(os.tmpdir(), 'jiv-mock-kite'), fillMs: [10, 40], openAt: 0, seed: true, ticks: true, rateLimit: 10, openStream: false, ...opts };
   const certs = ensureCerts(o.dir);
   const st = { orders: new Map(), pos: new Map(), ltp: new Map(INSTRUMENTS.map((i) => [i.instrument_token, i.last_price])), seq: 0, reqLog: [], conns: new Set(), stats: { requests: 0, tlsHandshakes: 0, orders: 0, rejected429: 0 } };
   const bySym = (ex, s) => INSTRUMENTS.find((i) => i.exchange === ex && i.tradingsymbol === s);
@@ -231,8 +233,27 @@ async function startMockKite(opts = {}) {
   const timers = [];
   timers.push(setInterval(() => { for (const c of st.conns) c.send(Buffer.from([0]), true); }, 1000));
   if (o.ticks) timers.push(setInterval(() => tickAll(), 1000));
+  // v0.12 Quick scalp: opening tick stream – every everyMs the stream symbols move by ±paisa around a slow swing
+  // (amplitude ₹amp, period periodMs) plus ±2-tick noise, so a ₹0.50 target fills within seconds and a stop sometimes hits.
+  // The buy/sell quantities lean with the swing so "Auto" direction has a first-tick bias to read.
+  const os2 = o.openStream === true ? {} : o.openStream; const stream = os2 ? { symbols: ['SAIL'], everyMs: 250, amp: 0.6, periodMs: 16000, noiseTicks: 2, rand: Math.random, ...os2 } : null;
+  const streamToks = new Set(stream ? INSTRUMENTS.filter((i) => stream.symbols.includes(i.tradingsymbol)).map((i) => i.instrument_token) : []);
+  const anchor = new Map(); const t0s = Date.now();
+  function streamTick(at = Date.now()) {
+    const pk = []; const lean = new Map();
+    for (const i of INSTRUMENTS) {
+      if (!streamToks.has(i.instrument_token)) continue; if (!anchor.has(i.instrument_token)) anchor.set(i.instrument_token, st.ltp.get(i.instrument_token));
+      const ph = (2 * Math.PI * (at - t0s)) / stream.periodMs; const noise = Math.round((stream.rand() * 2 - 1) * stream.noiseTicks) * i.tick_size;
+      const px = Math.max(i.tick_size, Math.round((anchor.get(i.instrument_token) + stream.amp * Math.sin(ph) + noise) / i.tick_size) * i.tick_size);
+      st.ltp.set(i.instrument_token, +px.toFixed(2)); lean.set(i.instrument_token, Math.cos(ph));
+    }
+    for (const x of st.orders.values()) if (streamToks.has(x.instrument_token)) evaluate(x);
+    for (const c of st.conns) { const ps = INSTRUMENTS.filter((i) => streamToks.has(i.instrument_token) && c.subs.has(i.instrument_token)).map((i) => { const l = lean.get(i.instrument_token) || 0; return quotePacket(i, st.ltp.get(i.instrument_token), { buyQty: Math.round(5000 * (1 + 0.6 * l)), sellQty: Math.round(5000 * (1 - 0.6 * l)) }); }); if (ps.length) c.send(frame(ps), true); }
+    return pk;
+  }
+  if (stream) timers.push(setInterval(() => streamTick(), stream.everyMs));
   function tickAll(move = true) {
-    for (const i of INSTRUMENTS) { if (move) { const l = st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, Math.max(i.tick_size, Math.round((l * (1 + (Math.random() - 0.5) * 0.002)) / i.tick_size) * i.tick_size)); } }
+    for (const i of INSTRUMENTS) { if (streamToks.has(i.instrument_token)) continue; if (move) { const l = st.ltp.get(i.instrument_token); st.ltp.set(i.instrument_token, Math.max(i.tick_size, Math.round((l * (1 + (Math.random() - 0.5) * 0.002)) / i.tick_size) * i.tick_size)); } }
     for (const x of st.orders.values()) evaluate(x);
     for (const c of st.conns) { const pk = INSTRUMENTS.filter((i) => c.subs.has(i.instrument_token)).map((i) => quotePacket(i, st.ltp.get(i.instrument_token))); if (pk.length) c.send(frame(pk), true); }
   }
@@ -253,6 +274,8 @@ async function startMockKite(opts = {}) {
     addOrder(b) { const save = o.openAt; o.openAt = 0; const r = placeOrder('regular', { market_protection: -1, ...b }); o.openAt = save; return r[2] && r[2].order_id; },
     reset() { st.orders.clear(); st.pos.clear(); recent.length = 0; },
     tick: (move) => tickAll(move),
+    streamTick: (at) => (stream ? streamTick(at) : null),
+    setLtp(sym, px) { const i = INSTRUMENTS.find((x) => x.tradingsymbol === sym); st.ltp.set(i.instrument_token, px); anchor.delete(i.instrument_token); for (const x of st.orders.values()) if (x.instrument_token === i.instrument_token) evaluate(x); for (const c of st.conns) if (c.subs.has(i.instrument_token)) c.send(frame([quotePacket(i, px)]), true); },
     closeIdle() { apiProxy.closeAll(); },
     async close() { for (const t of timers) clearInterval(t); for (const c of st.conns) { try { c.socket.destroy(); } catch { /* ignore */ } } apiProxy.closeAll(); sideProxy.closeAll(); await Promise.all([api, apiProxy, side, sideProxy].map((s) => new Promise((r) => { try { if (s.closeAllConnections) s.closeAllConnections(); s.close(() => r()); } catch { r(); } }))); },
   };
@@ -264,8 +287,9 @@ module.exports = { historicalCandles, startMockKite, MOCK, INSTRUMENTS, latencyP
 if (require.main === module) {
   const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : d; };
   const rtt = String(arg('rtt', '20-60')).split('-').map(Number);
-  startMockKite({ port: Number(arg('port', 8443)), wsPort: Number(arg('ws-port', 8444)), rtt, keepAliveMs: Number(arg('keepalive', 15000)), dir: arg('dir', path.join(os.tmpdir(), 'jiv-mock-kite')) }).then((m) => {
-    const info = { pid: process.pid, root: m.root, ws: m.ws, login: m.login, caFile: m.caFile, rtt, keepAliveMs: m.opts.keepAliveMs, apiKey: MOCK.apiKey, note: 'MOCK only – fake orders, fake money. Mock API secret is a public test value.' };
+  const openStream = process.argv.includes('--open-stream') || process.env.JIV_KITE_MOCK_OPEN_STREAM === '1';
+  startMockKite({ port: Number(arg('port', 8443)), wsPort: Number(arg('ws-port', 8444)), rtt, keepAliveMs: Number(arg('keepalive', 15000)), dir: arg('dir', path.join(os.tmpdir(), 'jiv-mock-kite')), openStream }).then((m) => {
+    const info = { pid: process.pid, root: m.root, ws: m.ws, login: m.login, caFile: m.caFile, rtt, openStream, keepAliveMs: m.opts.keepAliveMs, apiKey: MOCK.apiKey, note: 'MOCK only – fake orders, fake money. Mock API secret is a public test value.' };
     console.log(JSON.stringify(info, null, 2));
     const out = arg('info'); if (out) fs.writeFileSync(out, JSON.stringify(info, null, 2));
   }).catch((e) => { console.error(e); process.exit(1); });

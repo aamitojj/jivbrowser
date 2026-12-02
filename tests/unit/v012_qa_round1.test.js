@@ -177,7 +177,7 @@ test('9 watchlist redraws whenever its contents change; seed pushes a refresh; d
   assert.match(s, /if \(wlSig\(s\) !== before\) \{ renderWlTabs\(\); drawWl\(\);/); assert.doesNotMatch(s, /if \(!prevWl\) \{ renderWlTabs\(\); drawWl\(\); \}/);
   assert.match(s, /loadingPos \? 'loading positions…'/);
   const h = read('src/main/trading/host.js'); assert.match(h, /push\('trd:order', \{ seed: true \}\)/); assert.match(h, /ready: \{ instruments:/);
-  assert.match(h, /\['RELIANCE', 'HDFCBANK', 'BHARTIARTL'\]/);
+  assert.match(h, /\['RELIANCE', 'HDFCBANK', 'BHARTIARTL'(, 'SAIL')?\]/);
 });
 
 // ---------- 10: window placement ----------
