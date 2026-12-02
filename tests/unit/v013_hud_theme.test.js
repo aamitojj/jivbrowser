@@ -64,3 +64,18 @@ test('icons: original HUD mark (no third-party logos), SVG line-icon set, instal
   const nsi = read('build/installer.nsi'); assert.match(nsi, /MUI_WELCOMEFINISHPAGE_BITMAP/); assert.match(nsi, /MUI_HEADERIMAGE_BITMAP/);
   assert.match(read('src/renderer/logo/logo3d.js'), /JivMark/);
 });
+
+test('HUD covers new-tab shortcuts, schedule time fields, checksum and download chips (no leftover light look)', () => {
+  const chrome = read('src/renderer/theme/hud.css');
+  assert.match(chrome, /body\.hud #ntp-shortcuts/);
+  assert.match(chrome, /body\.hud \.ntp-shortcut \{[^}]*border-radius: 0/);
+  assert.match(chrome, /body\.hud #modal-body input/);
+  const ic = read('src/renderer/theme/hud-internal.css');
+  assert.match(ic, /input\[type=time\]/);
+  assert.match(ic, /\.checksum-card/);
+  assert.match(ic, /#checksum-value[^}]*Jiv HUD Mono/);
+  assert.match(ic, /\.queue-pill \{[^}]*color: #f3dfb6/);
+  assert.match(ic, /\.chip \{[^}]*border-radius: 0/);
+  assert.equal(BS.defaults().theme, 'hud');
+  assert.equal(BS.defaults().newTabShortcuts.mode, 'custom');
+});

@@ -97,6 +97,14 @@ body.hud #tiles button span { border-radius: 0; background: #12151a; border: 1px
 body.hud #tiles button:hover { background: rgba(255, 26, 26, .07); }
 body.hud #tiles button:hover span { border-color: var(--hud-acc); box-shadow: 0 0 12px rgba(255, 26, 26, .35); }
 body.hud #tiles button.feature span { border-color: rgba(255, 26, 26, .6); }
+body.hud #ntp-shortcuts { color: var(--hud-ink); }
+body.hud .ntp-shortcut { border: 1px solid var(--hud-line); border-radius: 0; background: #12151a; clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); }
+body.hud .ntp-shortcut button { background: transparent; clip-path: none; border: 0; color: #cdd3d9; font-family: var(--hud-font); font-weight: 600; letter-spacing: .3px; }
+body.hud .ntp-shortcut button:hover { background: rgba(255, 26, 26, .1); color: #fff; }
+body.hud .ntp-shortcut-actions button { font-family: var(--hud-font); }
+body.hud #ntp-shortcut-feedback { color: var(--hud-mut); font-family: var(--hud-font); }
+body.hud #modal-body input, body.hud #modal-body select, body.hud #modal-body textarea { background: #050607; color: var(--hud-ink); border: 1px solid var(--hud-line); font-family: var(--hud-font); }
+body.hud #modal-body label { font-family: var(--hud-font); color: var(--hud-ink); }
 /* side panel (dock) */
 body.hud #dock { background: var(--hud-panel); border-left: 1px solid var(--hud-line); }
 body.hud #ai-off { background: #1d1708; border-bottom-color: #3a2e10; color: #f1e2c0; }
