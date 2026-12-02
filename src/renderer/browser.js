@@ -288,7 +288,7 @@
     applyTheme(s.themeName || s.theme);
     renderBar();
   }
-  function applyTheme(name) { document.body.classList.toggle('dark', name === 'dark'); }
+  function applyTheme(name) { document.body.classList.toggle('dark', name === 'dark' || name === 'hud'); document.body.classList.toggle('hud', name === 'hud'); }
   aib.on('theme', applyTheme);
   aib.on('browser:settings', applySettings);
   // v0.10 Tor windows: badge with bootstrap progress, New identity

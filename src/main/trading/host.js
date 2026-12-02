@@ -1145,7 +1145,7 @@ function createTrading(deps) {
     return rows.concat(held.map((a) => ({ ...a.order, order_id: a.order_id, status: a.status, variety: 'amo', paper: true })));
   }
   function state() {
-    return { ready: { instruments: instruments.length > 0 || !kite, seedPending: !!(kite && QA.seed && !qaSeeded && S.mode === 'paper') }, qa: QA.marketOpen || QA.marketClosed || QA.seed || qaOpenAt || qaFaultsOn ? { ...QA, ...(qaOpenAt || qaFaultsOn ? { openAt: market.qaState().openAt, faults: qaFaultsOn } : {}) } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.theme || 'light', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
+    return { ready: { instruments: instruments.length > 0 || !kite, seedPending: !!(kite && QA.seed && !qaSeeded && S.mode === 'paper') }, qa: QA.marketOpen || QA.marketClosed || QA.seed || qaOpenAt || qaFaultsOn ? { ...QA, ...(qaOpenAt || qaFaultsOn ? { openAt: market.qaState().openAt, faults: qaFaultsOn } : {}) } : null, secretStore: secretStoreInfo(), demoData: sim.enabled(), theme: S.themeV >= 2 ? (S.theme || 'hud') : 'hud', tomorrowAt: tomorrowCache ? tomorrowCache.at : null, mode: S.mode, livePhrase: LIVE_PHRASE, session: session_(), guard: guard.status(), hard: HARD, ticker: tickerStatus, latency: exec.latencyStats(), market: { nse: market.status(now(), 'NSE'), nfo: market.status(now(), 'NFO'), mcx: market.status(now(), 'MCX'), msToOpen: market.msToOpen(now(), 'NSE'), msToPreOpen: market.msToOpen(now(), 'NSE', 9 * 60), amo: market.amoWindow(now(), 'NSE') }, timeSync, watchlists: S.watchlists, alerts: S.alerts, rules: engine.list(), plans: planner.list(), proposals: S.proposals, marketProtection: S.marketProtection, filters: S.filters, thin: S.thin, capital: S.capital || 100000, redirectUrl: S.redirectUrl, newsSources: S.newsSources, newsAlerts: S.newsAlerts, riskPct: S.riskPct, disclaimer: DISCLAIMER, disclaimerAccepted: S.disclaimerAccepted, pro: pro ? pro.brief() : null, fast: { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, mock: !!MOCK_KITE, queued: desk.queue.pending().length }, instruments: instruments.length, demo: sim.DEMO, holidays: market.HOLIDAYS_2026, now: now() };
   }
   function pushState() { push('trd:state', state()); }
   let lastAiSwitch = null; // v0.7.3: "Gemini hit its limit, now using Groq" (shown in the AI pill)
@@ -1292,7 +1292,7 @@ function createTrading(deps) {
     tomorrow: ({ rebuild, includeEod, universe: u, peek } = {}) => (peek ? { cache: tomorrowCache, building: !!tomorrowBusy, progress: tomorrowBusy ? tomorrowProgress : null } : rebuild || !tomorrowCache ? buildTomorrow({ includeEod, universe: u }) : tomorrowCache),
     tomorrowBuild: ({ includeEod, universe: u } = {}) => kickTomorrow('manual', { includeEod, universe: u }),
     qaMark: ({ name, ms } = {}) => { if (QA.marketOpen || QA.seed || QA.marketClosed) console.log(`[jiv-trade] QA ${String(name).replace(/[^\w -]/g, '').slice(0, 40)}: ${Math.round(Number(ms) || 0)} ms`); return true; },
-    setTheme: ({ theme }) => { S.theme = theme === 'dark' ? 'dark' : 'light'; save(); return S.theme; },
+    setTheme: ({ theme }) => { S.theme = ['hud', 'dark', 'light'].includes(theme) ? theme : 'hud'; S.themeV = 2; save(); return S.theme; },
     chat: ({ text }) => chatMessage({ text, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
     chatConfirm: ({ id, nonce, isTrusted }) => chatConfirm({ id, nonce, isTrusted, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
     chatCancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
@@ -1318,16 +1318,16 @@ function createTrading(deps) {
     if (ipcReady) return; ipcReady = true;
     for (const [name, fn] of Object.entries(H)) ipcMain.handle('trd:' + name, async (e, arg) => { const okSender = (twin && !twin.isDestroyed() && e.sender === twin.webContents) || (pro && pro.isPopSender(e.sender)); if (!okSender) throw new Error('forbidden'); return fn(arg || {}); });
   }
-  function open() {
+  function open({ tab } = {}) {
     if (twin && !twin.isDestroyed()) { if (twin.isMinimized()) twin.restore(); twin.focus(); return twin; }
     registerIpc();
     let place = { bounds: { width: 1440, height: 920 }, maximize: true };
     try { const scr = electron.screen; place = winBounds.placement(S.winBounds, scr && scr.getAllDisplays ? scr.getAllDisplays() : []); } catch { /* defaults */ }
-    twin = new BrowserWindow({ ...place.bounds, show: false, minWidth: winBounds.MIN_W, minHeight: winBounds.MIN_H, title: 'Jiv Trading – Zerodha', icon, autoHideMenuBar: true, backgroundColor: S.theme === 'dark' ? '#16181d' : '#ffffff', webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    twin = new BrowserWindow({ ...place.bounds, show: false, minWidth: winBounds.MIN_W, minHeight: winBounds.MIN_H, title: 'Jiv Trading – Zerodha', icon, autoHideMenuBar: true, backgroundColor: S.themeV >= 2 && S.theme === 'light' ? '#ffffff' : S.themeV >= 2 && S.theme === 'dark' ? '#16181d' : '#0b0c0e', webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });
     twin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     trackInput(twin.webContents, 'trading');
     twin.webContents.on('will-navigate', (e) => e.preventDefault());
-    twin.loadFile(html);
+    twin.loadFile(html, /^(dash|scalp|positions|orders)$/.test(String(tab || '')) ? { hash: 'tab=' + tab } : undefined);
     twin.once('ready-to-show', () => { if (!twin || twin.isDestroyed()) return; if (place.maximize) twin.maximize(); twin.show(); });
     setTimeout(() => { if (twin && !twin.isDestroyed() && !twin.isVisible()) { if (place.maximize) twin.maximize(); twin.show(); } }, 3000).unref?.();
     twin.on('close', () => { try { S.winBounds = winBounds.snapshot(twin); saveNow(); } catch { /* ignore */ } });
@@ -1352,6 +1352,6 @@ function createTrading(deps) {
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, _internals: { desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, win: () => twin, _internals: { desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { parseCandles, createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

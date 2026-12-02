@@ -8,7 +8,9 @@
 const search = require('./search');
 
 const PERM_KINDS = ['camera', 'microphone', 'geolocation', 'notifications', 'popups', 'clipboard', 'midi'];
-const THEMES = ['light', 'dark', 'system'];
+// v0.13: 'hud' = the red Terminator/Transformers-inspired HUD look (default; every older profile moves to it once via themeV)
+const THEMES = ['hud', 'light', 'dark', 'system'];
+const THEME_V = 2;
 const COOKIE_MODES = ['allow', 'block3p', 'block3pIncognito', 'blockAll'];
 const STARTUP = ['newtab', 'continue', 'pages'];
 
@@ -18,7 +20,8 @@ function defaults() {
     startup: { mode: 'newtab', pages: [] },
     showHome: true, homeUrl: '',             // '' = new-tab page
     showBookmarksBar: true,
-    theme: 'light',
+    theme: 'hud',
+    themeV: THEME_V,
     httpsFirst: true,
     safeBrowsing: true,
     cookies: 'block3pIncognito',              // Chrome default: block third-party cookies in Incognito
@@ -55,7 +58,8 @@ function merge(cur, partial = {}) {
     showHome: bool(p.showHome, bool(c.showHome, base.showHome)),
     homeUrl: 'homeUrl' in p ? cleanUrl(p.homeUrl) : cleanUrl(c.homeUrl),
     showBookmarksBar: bool(p.showBookmarksBar, bool(c.showBookmarksBar, true)),
-    theme: THEMES.includes(p.theme) ? p.theme : (THEMES.includes(c.theme) ? c.theme : 'light'),
+    theme: THEMES.includes(p.theme) ? p.theme : (Number(cur && cur.themeV) >= THEME_V && THEMES.includes(c.theme) ? c.theme : 'hud'),
+    themeV: THEME_V,
     httpsFirst: bool(p.httpsFirst, bool(c.httpsFirst, true)),
     safeBrowsing: bool(p.safeBrowsing, bool(c.safeBrowsing, true)),
     cookies: COOKIE_MODES.includes(p.cookies) ? p.cookies : (COOKIE_MODES.includes(c.cookies) ? c.cookies : base.cookies),

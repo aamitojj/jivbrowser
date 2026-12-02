@@ -4,10 +4,10 @@ const assert = require('node:assert');
 const BS = require('../../src/shared/browserSettings');
 const N = require('../../src/shared/netutil');
 
-test('browser settings: safe defaults (DDG, light theme, HTTPS-first, ad blocker/extensions/address autofill off)', () => {
+test('browser settings: safe defaults (DDG, HUD theme, HTTPS-first, ad blocker/extensions/address autofill off)', () => {
   const d = BS.defaults();
   assert.strictEqual(d.search.defaultId, 'duckduckgo');
-  assert.strictEqual(d.theme, 'light');
+  assert.strictEqual(d.theme, 'hud', 'v0.13: the red HUD look is the default');
   assert.strictEqual(d.httpsFirst, true);
   assert.strictEqual(d.safeBrowsing, true);
   assert.strictEqual(d.adblock, false);

@@ -19,7 +19,7 @@ function prefersReducedMotion() {
 // Frameless splash shown while the main UI loads; closes itself after the UI is ready (minimum visible time).
 function createSplash({ version, minMs = 1100, maxMs = 6000 } = {}) {
   const splash = new BrowserWindow({ width: 360, height: 320, frame: false, resizable: false, movable: true, skipTaskbar: true, alwaysOnTop: true, center: true,
-    show: false, backgroundColor: '#ffffff', icon: iconPath(), title: 'Jiv Browser',
+    show: false, backgroundColor: '#07080a', icon: iconPath(), title: 'Jiv Browser',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   splash.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   splash.webContents.on('will-navigate', (e) => e.preventDefault());

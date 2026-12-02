@@ -11,9 +11,13 @@ const path = require('path');
 const { ipcMain } = require('electron');
 
 const DIR = path.join(__dirname, '..', 'renderer', 'internal');
+const THEME_DIR = path.join(__dirname, '..', 'renderer', 'theme'); // v0.13 HUD theme: hud-internal.css + local OFL fonts
+let themeOf = () => 'light';
+/** main.js tells us the live theme; jiv://<page>/hud.css is the HUD stylesheet in the HUD theme and empty otherwise. */
+function setThemeGetter(fn) { if (typeof fn === 'function') themeOf = fn; }
 const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr', 'search', 'tor'];
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 
 const ALLOW = {
   settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tor:(config|setConfig|open)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
@@ -47,6 +51,8 @@ function registerProtocol(ses) {
       if (!PAGES.includes(host)) return new Response('Not found', { status: 404 });
       const name = path.basename(decodeURIComponent(u.pathname || '/'));
       let file;
+      if (name === 'hud.css') { let css = ''; try { const t = themeOf(); if (t === 'hud' || t === 'hud-tor') css = fs.readFileSync(path.join(THEME_DIR, 'hud-internal.css'), 'utf8') + (t === 'hud-tor' ? '\n:root { --hud-acc: #b07cf0; --hud-acc-2: #d2b0ff; --hud-glow: rgba(176, 124, 240, .45); --hud-acc-bg: rgba(176, 124, 240, .14); }\n' : ''); } catch { css = ''; } return new Response(css, { status: 200, headers: { 'content-type': TYPES['.css'], 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } }); }
+      if (/^[\w.-]+\.woff2$/.test(name)) { const f = path.join(THEME_DIR, 'fonts', name); if (!f.startsWith(path.join(THEME_DIR, 'fonts') + path.sep) || !fs.existsSync(f)) return new Response('Not found', { status: 404 }); return respond(f); }
       if (!name || !path.extname(name)) file = path.join(DIR, host + '.html');
       else if (/^[\w.-]+\.(js|css|svg|png)$/.test(name)) file = path.join(DIR, name);
       else return new Response('Not found', { status: 404 });
@@ -75,4 +81,4 @@ function registerRouter({ isTab, handlers }) {
   });
 }
 
-module.exports = { registerProtocol, registerRouter, pageOf, isJiv, PAGES, CSP, ALLOW };
+module.exports = { registerProtocol, registerRouter, pageOf, isJiv, PAGES, CSP, ALLOW, setThemeGetter };

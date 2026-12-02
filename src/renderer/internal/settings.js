@@ -242,8 +242,8 @@ async function privacySection() {
 
 // ---------------- Appearance ----------------
 function appearanceSection() {
-  const theme = h('select', { 'aria-label': 'Theme' }, [['light', 'Light (default)'], ['dark', 'Dark'], ['system', 'Use system setting']].map(([v, l]) => h('option', { value: v, text: l })));
-  theme.value = B.theme; theme.addEventListener('change', async () => { const r = await safe(api('theme:set', theme.value), 'Theme changed'); if (r) B = r; });
+  const theme = h('select', { 'aria-label': 'Theme' }, [['hud', 'Jiv HUD – red, techy (default)'], ['light', 'Light'], ['dark', 'Dark'], ['system', 'Use system setting']].map(([v, l]) => h('option', { value: v, text: l })));
+  theme.value = B.theme; theme.addEventListener('change', async () => { const r = await safe(api('theme:set', theme.value), 'Theme changed'); if (r) { B = r; setTimeout(() => location.reload(), 250); } });
   const home = h('input', { type: 'url', placeholder: 'New tab page', value: B.homeUrl || '', 'aria-label': 'Home page URL' });
   home.addEventListener('change', () => save({ homeUrl: home.value }, home.value ? 'Home page saved' : 'Home button opens the new-tab page'));
   return section('appearance', 'Appearance',

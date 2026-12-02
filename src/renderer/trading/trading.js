@@ -101,8 +101,9 @@
     if (S.ST && S.ST.guard.killed) { if (confirm('Resume trading? Rules and plans stay disarmed until you arm them again.')) { await call('resume', {}, 'Resumed. Re-arm rules/plans manually.'); refresh(); } return; }
     const r = await call('kill', {}); toast(`KILL SWITCH ON – cancelled ${r && r.cancelled != null ? r.cancelled : ''} entry order(s); rules & plans disarmed. Protective exits kept.`, 'urgent'); refresh();
   });
-  function applyTheme(t) { document.body.classList.toggle('dark', t === 'dark'); }
-  $('#themeBtn').addEventListener('click', async () => { const t = document.body.classList.contains('dark') ? 'light' : 'dark'; applyTheme(t); if (S.ST) S.ST.theme = t; await safe(T.invoke('setTheme', { theme: t })); render(); });
+  function applyTheme(t) { document.body.classList.toggle('dark', t === 'dark' || t === 'hud'); document.body.classList.toggle('hud', t === 'hud'); }
+  const THEME_NEXT = { hud: 'light', light: 'dark', dark: 'hud' }; // ◐ cycles HUD → light → dark
+  $('#themeBtn').addEventListener('click', async () => { const t = THEME_NEXT[document.body.classList.contains('hud') ? 'hud' : document.body.classList.contains('dark') ? 'dark' : 'light']; applyTheme(t); if (S.ST) S.ST.theme = t; await safe(T.invoke('setTheme', { theme: t })); render(); });
 
   // ---------- small text prompt (window.prompt is not available in Electron) ----------
   function askText(title, value = '') {

@@ -169,7 +169,9 @@ function bset() {
   if (!bsCache) { bsCache = BS.merge(BS.defaults(), torBrowserOverlay || (store && store.getSettings().browser) || {}); if (TOR) bsCache = torLib.forcedSettings(bsCache); }
   return bsCache;
 }
-function themeName() { return INCOGNITO ? 'dark' : (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
+internal.setThemeGetter(() => (TOR ? 'hud-tor' : themeName()));
+// v0.13: Tor windows use the HUD look with their own violet accent (body.tor); Incognito stays plain dark
+function themeName() { return TOR ? 'hud' : INCOGNITO ? 'dark' : (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
 function tabInfo(t) {
   const wc = t.view.webContents; const url = wc.getURL();
   let bookmarked = false; try { bookmarked = !!(data && url && url !== 'about:blank' && data.bookmarkOp('find', { url })); } catch { bookmarked = false; }
@@ -526,7 +528,7 @@ function saveBset(partial) {
 function publicBset() { const b = bset(); return { ...b, engine: searchLib.engineById(b.search), theme: b.theme, themeName: themeName(), incognito: INCOGNITO, tor: TOR }; }
 function applyLiveSettings() {
   const b = bset();
-  try { nativeTheme.themeSource = INCOGNITO ? 'dark' : (b.theme === 'system' ? 'system' : b.theme); } catch { /* ignore */ }
+  try { nativeTheme.themeSource = INCOGNITO ? 'dark' : (b.theme === 'system' ? 'system' : b.theme === 'hud' ? 'dark' : b.theme); } catch { /* ignore */ }
   const ses = session.fromPartition(PARTITION);
   try {
     ses.setSpellCheckerEnabled(!!b.spellcheck && !SMOKE);
@@ -1834,7 +1836,7 @@ function runGestureAction(action, wc) {
 // ---------------- window ----------------
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: TOR ? 'Jiv Browser (Tor)' : INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: TOR ? '#2b1740' : INCOGNITO ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
+    width: 1360, height: 900, minWidth: 900, minHeight: 600, title: TOR ? 'Jiv Browser (Tor)' : INCOGNITO ? 'Jiv Browser (Incognito)' : 'Jiv Browser', backgroundColor: TOR ? '#0b0712' : INCOGNITO ? '#202124' : themeName() === 'hud' ? '#07080a' : themeName() === 'dark' ? '#202124' : '#f8fafd', show: true, autoHideMenuBar: true,
     icon: branding.iconPath(),
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -1979,6 +1981,7 @@ app.whenReady().then(async () => {
   taskbarAnim = branding.createTaskbarAnimator(() => win);
   global.__taskbarAnim = taskbarAnim;
   if (store.getSettings().animatedTaskbarIcon) taskbarAnim.apply(true);
+  if (process.env.JIV_CAPTURE_DIR && !app.isPackaged && !SMOKE) require('./captureUi').run({ win: () => win, openInternal, trading, app }).catch((e) => console.error('capture failed', e));
   if (SMOKE) require('./smoke').run({ win: () => win, createTab, scan, plan, fill, click, store, kb, activeTab, getLastPage: () => lastPage, app, files, updater, proposeImport, mergeProfile, interviewNext, checklistGet, chatSend, slotMon: () => slotMon, cap: () => cap, agentHost: () => agentHost, lock: () => lock, mascot: () => mascot, mascotState: () => mascotState, setMascot, activate, bridge, uploader: () => uploader,
     browser: { data: () => data, H: browserHandlers(), A: () => A, tabs, groups, ordered, tabInfo, closeTab, reopenClosed, moveTab, startFind, stopFind, findState, zoom, saveSessionNow, startupTabs, policy: () => policy, downloads: () => downloads, popup: () => popup, sbAllow: (h) => sbAllowed.add(h), bset, saveBset, omniboxSuggest, openInternal, pendingPerm, permissionPrompt, normalizeUrl, newGroupFor, INCOGNITO, PARTITION, google: () => google } });
 });

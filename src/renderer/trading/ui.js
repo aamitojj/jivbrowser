@@ -49,7 +49,7 @@
   const safe = (p) => p.catch(() => null);
 
   // shared app state
-  const S = { ST: null, ticks: new Map(), selected: null, tab: 'dash' };
+  const S = { ST: null, ticks: new Map(), selected: null, tab: ((/[#&]tab=(dash|scalp|positions|orders)\b/.exec(location.hash) || [])[1]) || 'dash' }; // v0.13: jiv trading deep link (#tab=scalp)
   const isLive = () => !!(S.ST && S.ST.mode === 'live');
   const modeBadge = () => h('span', { class: 'badge ' + (isLive() ? 'live' : 'paper') }, isLive() ? 'LIVE' : 'PAPER');
 

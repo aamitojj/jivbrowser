@@ -6,8 +6,9 @@
 <title>Jiv Trade</title>
 <link rel="stylesheet" href="trading.css">
 <link rel="stylesheet" href="chatcards.css">
+<link rel="stylesheet" href="../theme/hud.css">
 </head>
-<body>
+<body class="trd">
 <header id="top">
   <div class="brand" title="Jiv Trade – trading workspace for Zerodha Kite Connect (not affiliated with Zerodha)"><span class="logo">◆</span> Jiv Trade</div>
   <nav id="tabs"></nav>
@@ -16,7 +17,7 @@
     <button id="aiBtn" class="pill" title="Connect an AI for the Jiv Trade assistant (opens Connect AI in the main window)">🤖 Connect AI</button>
     <span id="modePill" class="badge paper" title="Paper = simulated orders. Live needs a typed confirmation in Settings.">PAPER</span><span id="mockPill" class="badge mock" hidden title="Orders go to the local MOCK Kite test server (QA build only) – no real account">MOCK KITE</span>
     <span id="mkt" class="pill">–</span>
-    <button id="themeBtn" class="icon" title="Light / dark theme">◐</button>
+    <button id="themeBtn" class="icon" title="Theme: HUD (red) → light → dark">◐</button>
     <button id="killBtn" class="kill" title="Cancel Jiv entry orders, disarm all rules and plans, block new orders. Protective exits are kept.">KILL SWITCH</button>
   </div>
 </header>

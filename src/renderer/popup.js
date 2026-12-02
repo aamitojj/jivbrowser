@@ -80,7 +80,7 @@ function renderFolder(d) {
 }
 
 jp.on((m) => {
-  if (!m.update) { cur = m; document.body.className = `${m.kind} ${m.theme === 'dark' ? 'dark' : ''}`; }
+  if (!m.update) { cur = m; document.body.className = `${m.kind} ${m.theme === 'dark' || m.theme === 'hud' ? 'dark' : ''} ${m.theme === 'hud' ? 'hud' : ''}`; }
   else cur = { ...cur, data: m.data };
   const d = cur.data || {};
   if (cur.kind === 'suggest') renderSuggest(d);
