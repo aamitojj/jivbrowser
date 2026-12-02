@@ -7,8 +7,11 @@
  * - Cooldowns live in a plain JSON file (no secrets): { providers: { id: { status, until, fails, reason, msg, at, lastOk } } }.
  * - Each attempt calls the provider's own adapter (gemini / anthropic / openai-compatible / ollama), so tools and JSON
  *   options are translated per provider. A provider only ever receives its own key.
- * - We never switch after the first streamed token.
+ * - v0.13.0: a failure AFTER some text was streamed hands the partial answer to the next AI, which continues it (see chat()).
  */
+
+const { tierOf } = require('./aiKeys');
+const { normalizeFeatures, featureIsCustom, orderForFeature, ctxTokensFor, fitMessages, resumeMessages } = require('./aiRouting');
 
 const RANK_BY_PRESET = { gemini: 0, groq: 1, mistral: 2, openrouter: 3 };
 const HOST_PRESET = [[/generativelanguage\.googleapis\.com/i, 'gemini'], [/api\.groq\.com/i, 'groq'], [/api\.mistral\.ai/i, 'mistral'], [/openrouter\.ai/i, 'openrouter']];
@@ -216,7 +219,7 @@ function createFailover(d) {
   }
   function enabledProviders() { const c = config(); return c.providers.filter((p) => p && !c.off.includes(p.id)); }
   /** The AI that answers next (first enabled one that is not cooling down). */
-  function current() { const list = enabledProviders(); return list.find((p) => !blocked(p)) || list[0] || null; }
+  function current(feature) { const list = feature ? orderFor(feature).list : enabledProviders(); return list.find((p) => !blocked(p)) || list[0] || null; }
 
   function rowText(p, b, e, t) {
     if (!b) return e && e.status === 'ok' ? 'OK' : e && (e.status === 'limit' || e.status === 'error') ? 'OK – ready again' : 'Not tested yet';
@@ -249,14 +252,6 @@ function createFailover(d) {
     persist(); return c;
   }
 
-  function reasonText(c) {
-    if (!c) return 'is not available';
-    if (c.kind === 'limit') return c.credits ? 'is out of credits' : 'hit its limit';
-    if (c.kind === 'key') return 'has a key problem';
-    if (c.kind === 'error') return c.timeout ? 'did not answer in time' : c.status === 0 ? 'could not be reached' : c.status === 404 ? 'cannot find that model' : 'had an error';
-    return 'could not handle that request';
-  }
-
   function allBusyError(lines, last) {
     const err = new Error(`None of your AIs can answer right now.\n${lines.map((l) => '• ' + l).join('\n')}\nAdd another AI or turn one on in Settings → Connect AI → AI backup list.`);
     err.code = 'AI_ALL_BUSY'; err.status = last && last.status; err.plain = true; return err;
@@ -275,6 +270,40 @@ function createFailover(d) {
    * @param {Array} messages
    * @param {object} opts       providers.chat options, plus onToken (streaming), public, localOnly.
    */
+  // v0.13.0 per-key request pacing (in memory): a free key may not be hammered faster than its provider allows, so a burst
+  // moves on to the next key instead of earning a 429 (which would put the key on a long cooldown).
+  const sent = new Map();
+  function paceCap(p) { const s = d.getSettings(); const o = s.aiLimits && Number(s.aiLimits.perMinute); if (o > 0) return o; const t = tierOf(p, d.presets || [], isLocal); return t === 'local' ? 0 : t === 'free' ? 20 : 120; }
+  function paced(p, t) {
+    const cap = paceCap(p); if (!cap) return null;
+    const q = (sent.get(p.id) || []).filter((x) => x > t - 60e3); sent.set(p.id, q);
+    return q.length >= cap ? { why: 'limit', e: { until: q[0] + 60e3, credits: false }, local: true } : null;
+  }
+  const notePaced = (p, t) => { const q = sent.get(p.id) || []; q.push(t); sent.set(p.id, q); };
+
+  const REASON = { limit: 'limit reached', credits: 'out of credits', key: 'key problem', error: 'not answering', timeoutErr: 'did not answer in time' };
+  function reasonShort(c) { if (!c) return 'unavailable'; if (c.kind === 'limit') return c.credits ? REASON.credits : REASON.limit; if (c.kind === 'key') return REASON.key; if (c.kind === 'error') return c.timeout ? REASON.timeoutErr : c.status === 404 ? 'model not found' : REASON.error; return 'could not handle the request'; }
+
+  /** The enabled AIs in the order a request for `feature` would try them (per-feature default / Free-first / Paid-first applied). */
+  function orderFor(feature, base) {
+    const list = base || enabledProviders();
+    const cfg = feature ? normalizeFeatures(d.getSettings().aiFeatures, d.getSettings().providers || [])[feature] : null;
+    return { list: orderForFeature(list, cfg, { presets: d.presets || [], isLocal }), custom: featureIsCustom(cfg), cfg };
+  }
+  let lastTask = null;
+
+  /**
+   * Send one request through the backup list.
+   * @param {object|null} prov  the AI the caller prepared the request for (decides privacy: a request for a local AI
+   *                            stays on local AIs unless the user allowed sharing with cloud AIs or opts.public is set).
+   * @param {Array} messages
+   * @param {object} opts       providers.chat options, plus onToken (streaming), public, localOnly, feature ('browser'|'trade').
+   *
+   * v0.13.0 resume: the router keeps a provider-neutral task state (system + messages + the partial answer already streamed).
+   * If an AI fails part-way (limit, 429, credits, key, network), the next AI gets the same messages + the partial answer as its
+   * own turn + a "continue from here" instruction, with the context trimmed to ITS window; its tokens continue the stream and
+   * the final text is partial + continuation. A switch notice says who took over and why.
+   */
   async function chat(prov, messages, opts = {}) {
     const c = config();
     let list = c.providers.filter((p) => p && !c.off.includes(p.id));
@@ -283,37 +312,52 @@ function createFailover(d) {
     const s = d.getSettings();
     const localOnly = opts.localOnly !== undefined ? !!opts.localOnly : !!(prov && isLocal(prov) && !s.shareProfileWithCloud && !opts.public);
     if (localOnly) list = list.filter((p) => isLocal(p));
-    if (c.spread) {
+    const feat = opts.feature && !opts.direct ? orderFor(opts.feature, list) : { list, custom: false };
+    if (feat.custom) list = feat.list;
+    else if (c.spread) {
       // round-robin across cloud AIs; local AIs stay last as the final fallback
       const cloud = list.filter((p) => !isLocal(p)); const local = list.filter((p) => isLocal(p));
       const st0 = state(); const k = cloud.length ? st0.rr % cloud.length : 0; st0.rr = (st0.rr + 1) % 1e6;
       list = [...cloud.slice(k), ...cloud.slice(0, k), ...local];
     } else if (prov) list = [list.find((p) => p.id === prov.id), ...list.filter((p) => p.id !== prov.id)].filter(Boolean);
-    const base = { ...opts }; delete base.onToken; delete base.public; delete base.localOnly; const { onToken } = opts;
+    const base = { ...opts }; delete base.onToken; delete base.public; delete base.localOnly; delete base.feature; delete base.direct; delete base.resume; const { onToken } = opts;
+    if (!base.timeoutMs) base.timeoutMs = 60000;
     const t = now(); const skipped = []; const failed = []; let contentRetries = 0; let last = null;
+    const task = { feature: opts.feature || 'browser', system: messages.filter((m) => m.role === 'system').length, turns: messages.filter((m) => m.role !== 'system').length, partial: '', hops: [] };
+    lastTask = task; // provider-neutral progress (never contains keys); read by status()
+    const canResume = opts.resume !== false && typeof onToken === 'function';
     for (const p of list) {
-      const b = blocked(p, t);
+      const b = blocked(p, t) || paced(p, t);
       if (b) { skipped.push({ p, b }); continue; }
-      let emitted = false;
+      const before = task.partial; let emitted = false;
       const o = { ...base };
-      if (typeof onToken === 'function') o.onToken = (tok) => { emitted = true; onToken(tok); };
+      let sendMsgs = before ? resumeMessages(messages, before) : messages;
+      const win = ctxTokensFor(p, isLocal); const fit = fitMessages(sendMsgs, win - (o.maxTokens || 1024));
+      sendMsgs = fit.messages;
+      if (typeof onToken === 'function') o.onToken = (tok) => { emitted = true; task.partial += tok; onToken(tok); };
       try {
-        const res = await d.chatImpl(p, d.getKey(p.id), messages, o);
+        notePaced(p, t);
+        const res = await d.chatImpl(p, d.getKey(p.id), sendMsgs, o);
         markOk(p.id);
         const from = failed.length ? failed[failed.length - 1] : null;
         const st1 = state();
         let notice = null;
-        if (from) notice = { from: { id: from.p.id, name: shortName(from.p) }, to: { id: p.id, name: shortName(p), model: p.model || '' }, reason: from.c.kind, text: `${shortName(from.p)} ${reasonText(from.c)}, now using ${shortName(p)}.` };
-        else if (!c.spread && st1.lastUsed && st1.lastUsed !== p.id && list[0] && list[0].id === p.id) notice = { from: { id: st1.lastUsed }, to: { id: p.id, name: shortName(p) }, reason: 'back', text: `${shortName(p)} is available again, so Jiv switched back to it.` };
+        const resumed = !!before;
+        if (from) notice = { from: { id: from.p.id, name: shortName(from.p) }, to: { id: p.id, name: shortName(p), model: p.model || '' }, reason: from.c.kind, resumed, trimmed: fit.trimmed, text: `Switched from ${shortName(from.p)} to ${shortName(p)}: ${reasonShort(from.c)}${resumed ? ' – continuing where it stopped' : ''}${fit.trimmed ? ' (older messages shortened to fit)' : ''}.` };
+        else if (!c.spread && !feat.custom && st1.lastUsed && st1.lastUsed !== p.id && list[0] && list[0].id === p.id) notice = { from: { id: st1.lastUsed }, to: { id: p.id, name: shortName(p) }, reason: 'back', text: `${shortName(p)} is available again, so Jiv switched back to it.` };
         if (st1.lastUsed !== p.id) { st1.lastUsed = p.id; persist(); }
         if (notice && d.onSwitch) { try { d.onSwitch(notice); } catch { /* UI only */ } }
-        return { ...res, via: { id: p.id, name: p.name, short: shortName(p), model: p.model || '', local: isLocal(p) }, switched: notice };
+        task.hops.push({ id: p.id, ok: true });
+        const text = before ? before + String((res && res.text) || '') : res && res.text;
+        return { ...res, text, via: { id: p.id, name: p.name, short: shortName(p), model: p.model || '', local: isLocal(p) }, switched: notice, resumed };
       } catch (e) {
         last = e;
         const cls = markFailure(p, e, opts.signal);
+        task.hops.push({ id: p.id, ok: false, kind: cls.kind });
         if (cls.kind === 'abort') throw e;
-        if (emitted) { e.noSwitch = true; throw e; } // never switch after the first token
-        if (cls.kind === 'content') { contentRetries += 1; if (contentRetries > 1) throw e; }
+        // part of the answer already reached the caller: carry it to the next AI (unless the caller opted out)
+        if (emitted && !canResume) { e.noSwitch = true; throw e; }
+        if (cls.kind === 'content') { if (emitted) { e.noSwitch = true; throw e; } contentRetries += 1; if (contentRetries > 1) throw e; }
         failed.push({ p, c: cls, e });
       }
     }
@@ -321,10 +365,12 @@ function createFailover(d) {
     const tt = now();
     const lines = [...failed.map(({ p }) => { const b = blocked(p, tt); return b ? busyLine(p, b, tt) : `${shortName(p)}: could not answer (${redact(last && last.message).slice(0, 80)})`; }), ...skipped.map(({ p, b }) => busyLine(p, b, tt))];
     if (localOnly && c.providers.some((p) => !isLocal(p) && !c.off.includes(p.id))) lines.push('Cloud AIs were not tried because this request includes your personal details (Settings → privacy).');
-    throw allBusyError(lines, last);
+    const err = allBusyError(lines, last);
+    if (task.partial) { err.partial = task.partial; err.message += '\nThe part of the answer written so far was kept.'; }
+    throw err;
   }
 
-  return { chat, config, saveConfig, moveToTop, setEnabled, move, status, current, markOk, markFailure, reset, classify: (e, p) => classify(e, p, { now: now() }), _state: state };
+  return { chat, orderFor, lastTask: () => (lastTask ? { ...lastTask, hops: lastTask.hops.slice() } : null), config, saveConfig, moveToTop, setEnabled, move, status, current, markOk, markFailure, reset, classify: (e, p) => classify(e, p, { now: now() }), _state: state };
 }
 
 module.exports = { createFailover, classify, resetTimeFrom, parseDuration, rankOf, presetOf, nextLocalMidnight, nextPacificMidnight, redact, hhmm, shortName };

@@ -68,7 +68,7 @@ test('failover: 429 on Gemini switches to Groq, honours Retry-After and announce
   const res = await r.chat(r.current(), MSG, {});
   assert.strictEqual(res.text, 'hello from groq'); assert.strictEqual(res.via.id, 'q1');
   assert.deepStrictEqual(log.map((x) => x.id), ['g1', 'q1']);
-  assert.strictEqual(switches.length, 1); assert.strictEqual(switches[0].text, 'Gemini hit its limit, now using Groq.');
+  assert.strictEqual(switches.length, 1); assert.strictEqual(switches[0].text, 'Switched from Gemini to Groq: limit reached.');
   const row = r.status().rows.find((x) => x.id === 'g1');
   assert.strictEqual(row.state, 'limit'); assert.strictEqual(row.until, now() + 120000); assert.match(row.text, /^Limit reached – retry at \d\d:\d\d$/);
   assert.strictEqual(r.current().id, 'q1');
@@ -128,9 +128,8 @@ test('400 content errors: the next AI is tried at most once', async () => {
   assert.strictEqual(r.status().rows.find((x) => x.id === 'g1').state, 'untested', 'content errors do not cool an AI down');
 });
 
-test('streaming: switching happens only before the first token, never after', async () => {
+test('streaming: a failure before the first token just switches; with resume:false a failure after a token is never replayed', async () => {
   const toks = [];
-  // first AI fails before any token -> switch is fine
   let calls = [];
   const mk = (failAfterToken) => F.createFailover({
     getSettings: () => ({ providers: [P.gemini, P.groq], shareProfileWithCloud: false }), saveSettings: () => {}, getKey: (id) => KEYS[id], isLocal: providers.isLocalProvider,
@@ -139,7 +138,7 @@ test('streaming: switching happens only before the first token, never after', as
   const a = await mk(false).chat(null, MSG, { onToken: (t) => toks.push(t) });
   assert.strictEqual(a.via.id, 'q1'); assert.deepStrictEqual(calls, ['g1', 'q1']);
   calls = []; toks.length = 0;
-  await assert.rejects(mk(true).chat(null, MSG, { onToken: (t) => toks.push(t) }), (e) => e.noSwitch === true && /503/.test(e.message));
+  await assert.rejects(mk(true).chat(null, MSG, { onToken: (t) => toks.push(t), resume: false }), (e) => e.noSwitch === true && /503/.test(e.message));
   assert.deepStrictEqual(calls, ['g1']); assert.deepStrictEqual(toks, ['Hel']);
 });
 
