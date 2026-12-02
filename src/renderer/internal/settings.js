@@ -385,10 +385,27 @@ async function downloadsSection() {
   const drawPar = async () => { const st = await safe(api('downloads:parallelStatus')); if (st) parStat.textContent = st.text; };
   parConn.addEventListener('change', async () => { await save({ downloads: { ...B.downloads, parallelConnections: Number(parConn.value) || 3 } }, 'Saved — restart Jiv Browser to apply'); drawPar(); });
   drawPar();
+  const schedule = B.downloads.schedule;
+  const scheduleStart = h('input', { type: 'time', value: schedule.start, required: true, 'aria-label': 'Download window start' });
+  const scheduleEnd = h('input', { type: 'time', value: schedule.end, required: true, 'aria-label': 'Download window end' });
+  const scheduleEnabled = h('input', { type: 'checkbox', checked: schedule.enabled });
+  const scheduleStatus = h('span', { role: 'status', class: 'sub' });
+  const scheduleForm = h('form', { class: 'row', onsubmit: async (event) => {
+    event.preventDefault();
+    if (scheduleEnabled.checked && scheduleStart.value === scheduleEnd.value) {
+      scheduleStatus.textContent = 'Choose different start and end times.';
+      return;
+    }
+    await save({ downloads: { schedule: { enabled: scheduleEnabled.checked, start: scheduleStart.value, end: scheduleEnd.value } } }, 'Saved');
+    scheduleStatus.textContent = '';
+  } }, h('label', {}, scheduleEnabled, ' Enable'), h('label', {}, 'From ', scheduleStart), h('label', {}, 'To ', scheduleEnd),
+  h('button', { type: 'submit', text: 'Save schedule' }), scheduleStatus);
   return section('downloads', 'Downloads', card(
     row('Location', null, loc, h('button', { text: 'Change', onclick: async () => { const r = await safe(api('downloads:pickDir')); if (r) { loc.textContent = r; B.downloads.dir = r; toast('Saved'); } } })),
     toggleRow('Ask where to save each file before downloading', null, () => B.downloads.ask, (v) => save({ downloads: { ...B.downloads, ask: v } }, 'Saved')),
     row('Maximum simultaneous downloads', 'Extra downloads wait in a queue. Pausing one frees a slot for the next.', conc),
+    B.incognito || B.tor ? null : toggleRow('Organize downloads into folders', 'Puts common file types in Documents, Images, Video, Audio and Archives inside your download location.', () => B.downloads.categoryFolders, (v) => save({ downloads: { categoryFolders: v } }, 'Saved')),
+    B.incognito || B.tor ? null : row('Daily download window', 'Starts queued downloads during these local hours while Jiv is running. Files already transferring can finish.', scheduleForm),
     toggleRow('Parallel downloads (faster when the server allows it)', 'Off by default — Chromium’s own ParallelDownloading (same as chrome://flags/#enable-parallel-downloading). Splits large files into a few HTTP Range requests. Needs a restart to apply. Helps only when the server supports ranges; single-stream, DRM and many protected files stay one connection. Not a custom downloader: Jiv does not spoof the browser or bypass server limits.', () => !!(B.downloads && B.downloads.parallelAccelerated), async (v) => {
       await save({ downloads: { ...B.downloads, parallelAccelerated: v } }, 'Saved — restart Jiv Browser to apply');
       await safe(api('downloads:parallelRestartHint'));

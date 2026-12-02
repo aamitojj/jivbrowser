@@ -12,6 +12,7 @@
  *  - nothing a page says is acted on: page text only becomes quoted sentences, rendered as text.
  */
 const J = require('../shared/jivSearch');
+const { searchQuickAnswer } = require('../shared/searchQuickAnswer');
 
 const DDG_HTML = 'https://html.duckduckgo.com/html/?q=%s';
 const DDG_LITE = 'https://lite.duckduckgo.com/lite/?q=%s';
@@ -111,6 +112,12 @@ function createJivSearchService(d) {
   async function run(query, { onUpdate = () => {}, signal, noCache = false } = {}) {
     const q = String(query || '').trim().slice(0, 400);
     if (!q) throw Object.assign(new Error('Type something to search for.'), { code: 'EMPTY' });
+    if (signal?.aborted) throw Object.assign(new Error('Cancelled'), { code: 'CANCELLED' });
+    const local = searchQuickAnswer(q);
+    if (local) return {
+      query: q, ok: true, local: true, instant: local, tried: [], summary: [],
+      keyPoints: [], sources: [], results: [], followUps: [], pagesRead: 0, ms: 0,
+    };
     const hit = !noCache && cache.get(q); if (hit) return { ...hit, cached: true };
     const t0 = now();
     onUpdate({ stage: 'searching', status: 'Searching…' });
@@ -168,7 +175,7 @@ function createJivSearchService(d) {
     jobs.set(id, job);
     for (const [k, j] of jobs) if (now() - j.t > 10 * 60 * 1000) jobs.delete(k);
     run(job.query, { signal: ctrl.signal, noCache: !!opts.noCache, onUpdate: (u) => { if (!job.done) { job.stage = u.stage; job.status = u.status; if (u.results) job.results = u.results; } } })
-      .then((r) => { job.result = r; job.stage = 'done'; job.status = r.ok ? (r.cached ? 'From this session’s cache' : `Read ${r.pagesRead} of ${r.sources.length} pages via ${r.source}`) : r.message; })
+      .then((r) => { job.result = r; job.stage = 'done'; job.status = r.ok ? (r.local ? 'Calculated on this device' : r.cached ? 'From this session’s cache' : `Read ${r.pagesRead} of ${r.sources.length} pages via ${r.source}`) : r.message; })
       .catch((e) => { job.error = { code: e.code || 'ERROR', message: e.code ? e.message : 'Jiv Search failed. Try again.' }; job.stage = 'error'; job.status = job.error.message; })
       .finally(() => { job.done = true; });
     return { id };

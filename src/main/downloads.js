@@ -16,7 +16,8 @@ const path = require('path');
 const { shell, clipboard: electronClipboard } = require('electron');
 const net = require('../shared/netutil');
 const stats = require('../shared/downloadStats');
-const { batchUrls, fileSha256 } = require('../shared/downloadTools');
+const { canStartDownload } = require('../shared/downloadSchedule');
+const { batchUrls, fileSha256, downloadCategory } = require('../shared/downloadTools');
 
 function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard }) {
   const live = new Map(); // id -> { item, samples, queued, userPaused }
@@ -35,10 +36,15 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
   const rec = (id) => data.listDownloads().find((d) => d.id === id);
   const maxConcurrent = () => stats.clampConcurrent(getSettings().downloads && getSettings().downloads.maxConcurrent, 3);
 
+  const schedule = () => incognito ? null : getSettings().downloads?.schedule;
+  const withinSchedule = () => canStartDownload(schedule());
+
   const enrich = (r) => {
     if (!r) return r;
     const L = live.get(r.id);
-    return stats.withStats(r, L && L.samples, Date.now());
+    const record = stats.withStats(r, L && L.samples, Date.now());
+    if (record.state === 'queued' && !withinSchedule()) record.scheduledStart = schedule().start;
+    return record;
   };
   const save = (r) => { data.upsertDownload(r); onChange(enrich(r)); };
 
@@ -53,6 +59,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
   }
 
   function pump() {
+    if (!withinSchedule()) return;
     const max = maxConcurrent();
     for (const [id, L] of live) {
       if (activeRunningCount() >= max) break;
@@ -64,19 +71,25 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       L.userPaused = false;
       const r = rec(id);
       if (r) { r.state = 'progressing'; r.queued = false; r.paused = false; save(r); }
-      try { if (L.item.isPaused()) L.item.resume(); } catch { /* ignore */ }
+      try { if (L.item.isPaused() || L.item.canResume()) L.item.resume(); } catch { /* ignore */ }
     }
   }
 
   function attach(ses) {
+    if (!incognito) setInterval(() => { if (live.size) pump(); }, 15_000).unref();
     ses.on('will-download', (_e, item, wc) => {
       const id = 'd' + (seq++).toString(36);
       const name = net.safeFileName(item.getFilename());
       const src = item.getURL();
       const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : '';
       const danger = net.downloadDanger(name, { sourceVerdict: (verdict(src) || verdict(pageUrl) || {}).level });
-      let dir = getDir();
-      try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
+      const root = getDir();
+      let dir = root;
+      if (!incognito && !danger && getSettings().downloads.categoryFolders) {
+        const category = downloadCategory(name);
+        if (category) dir = path.join(root, category);
+      }
+      try { fs.mkdirSync(dir, { recursive: true }); } catch { dir = root; }
       let finalPath = uniquePath(dir, name);
       if (getSettings().downloads.ask && dialog && !incognito) {
         const picked = dialog.showSaveDialogSync(win(), { defaultPath: finalPath });
@@ -86,7 +99,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       item.setSavePath(danger ? finalPath + '.unconfirmed' : finalPath);
       reserved.add(pathKey(finalPath));
 
-      const overLimit = activeRunningCount() >= maxConcurrent();
+      const overLimit = !withinSchedule() || activeRunningCount() >= maxConcurrent();
       const L = { item, samples: [], queued: overLimit, userPaused: false };
       live.set(id, L);
       const r = {
@@ -164,7 +177,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     resume(id) {
       const L = live.get(id); if (!L || !L.item) return false;
       L.userPaused = false;
-      if (activeRunningCount() >= maxConcurrent()) {
+      if (!withinSchedule() || activeRunningCount() >= maxConcurrent()) {
         L.queued = true;
         const r = rec(id); if (r) { r.state = 'queued'; r.paused = true; r.queued = true; save(r); }
         return true;
@@ -287,7 +300,7 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
         if (state === 'interrupted' || r.state === 'interrupted') {
           let ok = false;
           try { ok = !!(L.item.canResume && L.item.canResume()); } catch { ok = false; }
-          if (ok && !L.userPaused && activeRunningCount() >= maxConcurrent()) {
+          if (ok && !L.userPaused && (!withinSchedule() || activeRunningCount() >= maxConcurrent())) {
             L.queued = true; r.state = 'queued'; r.paused = true; r.queued = true; delete r.suspendedAt; save(r); continue;
           }
           if (ok && !L.userPaused) {

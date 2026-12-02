@@ -533,6 +533,7 @@ function applyLiveSettings() {
     if (process.platform !== 'darwin') { const avail = ses.availableSpellCheckerLanguages || []; const langs = b.spellLangs.filter((l) => !avail.length || avail.includes(l)); if (langs.length) ses.setSpellCheckerLanguages(langs); }
   } catch { /* spell check is best-effort */ }
   send('theme', themeName());
+  try { if (downloads) downloads.pump(); } catch { /* ignore */ }
   try { if (downloadPower) downloadPower.sync(); } catch { /* ignore */ }
   try { syncDownloadTray(); } catch { /* ignore */ }
   // Push gesture config to open tabs (preload listens on jiv:gestures)
