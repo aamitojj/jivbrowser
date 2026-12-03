@@ -737,6 +737,8 @@ function createTrading(deps) {
       const t0 = Date.now(); const stopLag = lagMonitor();
       const prog = (patch) => { tomorrowProgress = { ...(tomorrowProgress || {}), ...patch, at: now() }; push('trd:tomorrowProgress', tomorrowProgress); };
       prog({ phase: 'collect', done: 0, total: 0, reason, startedAt: now() });
+      // Yield so kickTomorrow / the UI return at once; the first await used to be after sync watchlist work.
+      await new Promise((r) => setImmediate(r));
       try {
         const seen = new Map(); const addInst = (i, from) => { if (i && !seen.has(i.instrument_token)) seen.set(i.instrument_token, { inst: i, from }); };
         for (const w of S.watchlists) for (const it of w.items) addInst(findSym(it.exchange, it.tradingsymbol), 'watchlist');

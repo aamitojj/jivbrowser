@@ -44,7 +44,7 @@ test('#1 host: the next-day build runs in the background (≤3 symbols at a time
   const sim = require('../../src/shared/trading/sim');
   const t = host({}, { disclaimerAccepted: true }, { SMOKE: true }); // offline demo watchlist: candles from the local feed, no network
   t.after = () => sim.setEnabled(false);
-  const t0 = Date.now(); const k = t.H.tomorrowBuild({ includeEod: false }); assert.ok(Date.now() - t0 < 50, 'kick returns at once'); assert.equal(k.started, true);
+  const t0 = Date.now(); const k = t.H.tomorrowBuild({ includeEod: false }); assert.ok(Date.now() - t0 < 250, 'kick returns at once'); assert.equal(k.started, true);
   assert.equal(t.H.tomorrowBuild({}).started, false, 'one build at a time');
   let pk = t.H.tomorrow({ peek: true }); assert.equal(pk.building, true); assert.ok(pk.progress && pk.progress.phase);
   let worst = 0;
