@@ -13,7 +13,7 @@ const src = path.join(DIST, 'win-unpacked');
 if (!fs.existsSync(path.join(src, 'Jiv Browser.exe'))) { console.error('Run "npm run dist:win" first (dist/win-unpacked missing).'); process.exit(1); }
 const name = `Jiv-Browser-Setup-${version}.exe`; const out = path.join(DIST, name);
 const makensis = process.env.MAKENSIS || 'makensis';
-execFileSync(makensis, ['-V2', '-INPUTCHARSET', 'UTF8', `-DVERSION=${version}`, `-DSRCDIR=${src}`, `-DOUTFILE=${out}`, `-DICON=${path.join(ROOT, 'build', 'icon.ico')}`, path.join(ROOT, 'build', 'installer.nsi')], { stdio: 'inherit' });
+execFileSync(makensis, ['-V2', '-INPUTCHARSET', 'UTF8', `-DVERSION=${version}`, `-DSRCDIR=${src}`, `-DOUTFILE=${out}`, `-DICON=${path.join(ROOT, 'build', 'icon.ico')}`, `-DBUILDDIR=${path.join(ROOT, 'build')}`, path.join(ROOT, 'build', 'installer.nsi')], { stdio: 'inherit' });
 const buf = fs.readFileSync(out);
 const yml = `version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${V.sha512Base64(buf)}\n    size: ${buf.length}\npath: ${name}\nsha512: ${V.sha512Base64(buf)}\nreleaseDate: '${new Date().toISOString()}'\nreleaseName: Jiv Browser ${version}\nreleaseNotes: |\n  See CHANGELOG / README for what changed in ${version}.\n`;
 fs.writeFileSync(path.join(DIST, 'latest.yml'), yml);
