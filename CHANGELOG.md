@@ -1,4 +1,4 @@
-## 0.13.0 — unreleased (local build for QA)
+## 0.13.0 — 3 Dec 2026
 
 ### Connect AI: fixes after hands-on QA
 - **Incognito** windows (Settings, Connect AI and the rest) now use the red HUD look like normal windows. **Tor** keeps its violet accent.
