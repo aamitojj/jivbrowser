@@ -158,7 +158,7 @@ function createTrading(deps) {
     quote: (ex, sym) => scalpQuote(ex, sym),
     onChange: (l) => { push('trd:scalp', l); if (desk.queue.items.some((x) => x.scalp && x.state === 'sent')) pushQueue(); },
     canTrade: () => market.status(now(), 'NSE').session === 'open',
-    fallback: () => exec.poll(), // REST order-book check when a LIVE entry's WebSocket postback is late
+    fallback: (id) => exec.poll(id), // Check LIVE order status when a WebSocket postback is late
     // H3: an entry whose REST reply never came (timeout) is looked up in the order book by its unique tag
     reconcile: async (tag) => (S.mode === 'live' && kite ? ((await kite.orders()) || []).find((o) => o.tag === tag) || null : null),
     clock: () => market.preopenClock(now()).phase, // M11: gaps from ohlc.open are not trusted before 09:08
