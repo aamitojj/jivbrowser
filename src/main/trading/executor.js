@@ -142,10 +142,16 @@ class Executor {
   /** Live: Kite WebSocket order postback (text message type 'order'). */
   onKiteOrder(o) { if (o && o.order_id) this.emit({ order_id: o.order_id, status: o.status, filled_quantity: Number(o.filled_quantity) || 0, average_price: Number(o.average_price) || 0, status_message: o.status_message, ...(o.tag ? { tag: o.tag } : {}) }); } // H1: tag passthrough so a postback that beats the REST reply can still be matched
   /** Live polling fallback: fetch /orders when something we track is still open. */
-  async poll() {
-    if (!this.isLive()) return 0; const open = [...this.tracked.entries()].filter(([, t]) => t.live && OPEN.has(t.status)); if (!open.length) return 0;
+  async poll(orderId) {
+    if (!this.isLive()) return 0;
+    const id = orderId == null ? null : String(orderId);
+    const shouldPoll = id ? this.tracked.get(id)?.live : this.hasOpenLive();
+    if (!shouldPoll) return 0;
     const k = this.kite(); if (!k) return 0; const list = await k.orders(); let n = 0;
-    for (const o of list || []) if (this.tracked.has(String(o.order_id))) { this.onKiteOrder(o); n++; }
+    for (const o of list || []) {
+      const order = String(o.order_id);
+      if (this.tracked.has(order) && (!id || id === order)) { this.onKiteOrder(o); n++; }
+    }
     return n;
   }
   hasOpenLive() { for (const t of this.tracked.values()) if (t.live && OPEN.has(t.status)) return true; return false; }

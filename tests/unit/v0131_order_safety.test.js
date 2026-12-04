@@ -20,12 +20,12 @@ const waitFor = async (fn, ms = 3000) => { for (let i = 0; i < ms / 10 && !fn();
 
 const PX = { SAIL: 164, NMDC: 77, SBIN: 812.35, TCS: 3120.4 }; const TK = { SAIL: 0.01, NMDC: 0.05, SBIN: 0.05, TCS: 0.1 }; const TOK = { SAIL: 758529, NMDC: 3924993, SBIN: 779521, TCS: 2953217 };
 /** engine with scripted broker: place(o, meta, n) may return a result or a promise; updates are fed by the test */
-function fake({ place, reconcile, mode = 'paper', clock = () => null, quote, killed = () => false } = {}) {
+function fake({ place, cancel, reconcile, mode = 'paper', clock = () => null, quote, killed = () => false } = {}) {
   const sent = []; const cancels = []; const timers = []; const notes = []; let n = 0;
   const sc = new Q.Scalper({
     mode: () => mode, clock, killed, reconcile,
     place: async (o, meta) => { const k = ++n; sent.push({ o, meta }); const r = place ? await place(o, meta, k, sc) : null; return r || { ok: true, order_id: 'O' + k }; },
-    cancel: async (id) => { cancels.push(String(id)); return true; },
+    cancel: async (id) => { cancels.push(String(id)); return cancel ? cancel(id) : true; },
     quote: quote || ((ex, sym) => ({ ltp: PX[sym], tickSize: TK[sym] || 0.05, lot: 1, token: TOK[sym], tick: { last_price: PX[sym], ohlc: {} } })),
     setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, log: (e) => notes.push(e),
   });
@@ -124,7 +124,11 @@ test('M1: a stop-loss rejected at REST or by RMS (postback) → target cancelled
   const f = fake({ place: (o, m) => (m.role === 'stop' ? { ok: false, code: 'broker', reason: 'Trigger price for stoploss sell orders should be lower than the last traded price' } : null) });
   const s = add(f.sc, { backups: ['NMDC'], failover: { earlySlS: 60 } }); await f.sc.start(s.id);
   f.sc.onOrderUpdate({ order_id: 'O1', status: 'COMPLETE', filled_quantity: 1000, average_price: 164 }); await sleep(3);
-  assert.deepEqual(f.roles(), ['entry', 'target', 'stop', 'flatten']); assert.deepEqual(f.cancels, ['O2'], 'target cancelled first');
+  assert.deepEqual(f.roles(), ['entry', 'target', 'stop']); assert.deepEqual(f.cancels, ['O2'], 'target cancellation requested first');
+  f.sc.onOrderUpdate({ order_id: 'O2', status: 'CANCEL PENDING' });
+  assert.equal(f.sent.length, 3);
+  await f.sc.onOrderUpdate({ order_id: 'O2', status: 'CANCELLED', filled_quantity: 0 });
+  assert.equal(f.roles()[3], 'flatten');
   const fl = f.sent[3].o; assert.equal(fl.order_type, 'MARKET'); assert.equal(fl.transaction_type, 'SELL'); assert.equal(fl.market_protection, -1); assert.equal(fl.quantity, 1000);
   assert.ok(f.notes.some((e) => e.critical && /STOP-LOSS NOT placed/.test(e.text)));
   f.sc.onOrderUpdate({ order_id: 'O4', status: 'COMPLETE', filled_quantity: 1000, average_price: 163.9 }); await sleep(1);
@@ -133,7 +137,57 @@ test('M1: a stop-loss rejected at REST or by RMS (postback) → target cancelled
   const g = fake(); const s2 = add(g.sc); await g.sc.start(s2.id);
   g.sc.onOrderUpdate({ order_id: 'O1', status: 'COMPLETE', filled_quantity: 1000, average_price: 164 }); await sleep(2);
   g.sc.onOrderUpdate({ order_id: 'O3', status: 'REJECTED', status_message: 'RMS:Rule: Check circuit limit' }); await sleep(2);
-  assert.equal(g.roles()[3], 'flatten'); assert.ok(g.cancels.includes('O2'));
+  assert.equal(g.sent.length, 3); assert.ok(g.cancels.includes('O2'));
+  await g.sc.onOrderUpdate({ order_id: 'O2', status: 'CANCELLED', filled_quantity: 0 });
+  assert.equal(g.roles()[3], 'flatten');
+});
+
+test('a partial entry cancels the remainder once and protects the confirmed filled quantity', async () => {
+  const f = fake(); const s = add(f.sc, { repeat: 2, failover: { slGraceMs: 750 } });
+  await f.sc.start(s.id);
+  await f.sc.onOrderUpdate({ order_id: 'O1', status: 'OPEN', filled_quantity: 300, average_price: 164 });
+  f.sc.onOrderUpdate({ order_id: 'O1', status: 'CANCEL PENDING', filled_quantity: 375, average_price: 164 });
+  assert.deepEqual(f.cancels, ['O1']);
+  assert.deepEqual(f.roles(), ['entry']);
+  await f.sc.onOrderUpdate({ order_id: 'O1', status: 'CANCELLED', filled_quantity: 375, average_price: 164 });
+  assert.deepEqual(f.sent.slice(1).map(({ o }) => o.quantity), [375, 375]);
+  assert.equal(f.sc.get(s.id).state, 'inTrade');
+});
+
+test('failed cancellation cannot trigger a second exit, and confirmed cancellation exits only the balance', async () => {
+  const f = fake({
+    place: (o, m) => m.role === 'stop' ? { ok: false, reason: 'Rejected' } : null,
+    cancel: async () => { throw new Error('No cancel ack'); },
+  });
+  const s = add(f.sc); await f.sc.start(s.id);
+  await f.sc.onOrderUpdate({ order_id: 'O1', status: 'COMPLETE', filled_quantity: 1000, average_price: 164 });
+  assert.deepEqual(f.roles(), ['entry', 'target', 'stop']);
+  await sleep(1);
+  assert.ok(f.notes.some((e) => e.critical && /cancellation is unconfirmed/.test(e.text)));
+  await f.sc.onOrderUpdate({ order_id: 'O2', status: 'CANCELLED', filled_quantity: 250, average_price: 164.5 });
+  assert.deepEqual(f.roles(), ['entry', 'target', 'stop', 'flatten']);
+  assert.equal(f.sent[3].o.quantity, 750);
+});
+
+test('target completion while cancel is pending prevents the protective market exit', async () => {
+  const f = fake({ place: (o, m) => m.role === 'stop' ? { ok: false, reason: 'Rejected' } : null });
+  const s = add(f.sc); await f.sc.start(s.id);
+  await f.sc.onOrderUpdate({ order_id: 'O1', status: 'COMPLETE', filled_quantity: 1000, average_price: 164 });
+  f.sc.onOrderUpdate({ order_id: 'O2', status: 'COMPLETE', filled_quantity: 1000, average_price: 164.5 });
+  assert.deepEqual(f.roles(), ['entry', 'target', 'stop']);
+  assert.equal(f.sc.get(s.id).rounds[0].how, 'target');
+});
+
+test('the executor can poll a specific live order while cancellation is pending', async () => {
+  const updates = [];
+  const exec = new Executor({
+    guard: new RiskGuard(), paper: new PaperBroker(), mode: () => 'live',
+    kite: () => ({ orders: async () => [{ order_id: 'T1', status: 'CANCELLED', filled_quantity: 250 }] }),
+    onUpdate: (u) => updates.push(u),
+  });
+  exec.tracked.set('T1', { live: true, status: 'CANCEL PENDING', filled: 250 });
+  assert.equal(await exec.poll('T1'), 1);
+  assert.equal(updates[0].status, 'CANCELLED');
 });
 
 test('M2: an update for an order of an earlier round is ignored (critical note), never applied to the current round', async () => {

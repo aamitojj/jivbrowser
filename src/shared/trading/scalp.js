@@ -274,15 +274,15 @@ class Scalper {
   entryAccepted(s, oid) {
     if (s.cur.accepted && s.cur.entryId === oid) return;
     s.cur.entryId = oid; s.cur.accepted = true; this.track(s, oid, 'entry');
-    if (s.state === 'stopping') this.cancelLeg(s, 'entryId'); // Stop pressed while the order was in flight
+    if (s.state === 'stopping' && !s.cur.partialEntry) this.cancelLeg(s, 'entryId'); // Stop pressed while the order was in flight
     // an unfilled LIMIT entry is cancelled after entryTimeoutMs (0 = keep it); a fill racing the cancel still gets its exits
-    if (s.entryTimeoutMs > 0 && s.state === 'entering' && s.cur.entry.type === 'LIMIT') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.fill) { s.cur.timedOut = true; this.note(s, `Entry not filled in ${s.entryTimeoutMs / 1000} s – cancelling it.`); this.cancelLeg(s, 'entryId'); } }, s.entryTimeoutMs); }
+    if (s.entryTimeoutMs > 0 && s.state === 'entering' && s.cur.entry.type === 'LIMIT') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.fill && !s.cur.partialEntry) { s.cur.timedOut = true; this.note(s, `Entry not filled in ${s.entryTimeoutMs / 1000} s – cancelling it.`); this.cancelLeg(s, 'entryId'); } }, s.entryTimeoutMs); }
     // H1: a postback that came before this reply (no tag, unknown id) is replayed now
     const early = this.takeUnmatched(oid); if (early) s.cur.pendingEntryUpdate = early;
     if (s.cur.pendingEntryUpdate) { const u = s.cur.pendingEntryUpdate; s.cur.pendingEntryUpdate = null; this.onOrderUpdate(u); }
     // WebSocket first; if no postback for the entry within wsFallbackMs (LIVE), ask the REST order book once
     if (this.d.fallback && this.d.mode() === 'live' && s.state === 'entering') { const round = s.round; this.d.setTimer(() => { if (s.state === 'entering' && s.round === round && s.cur && !s.cur.seen) { s.cur.restFallback = true; Promise.resolve(this.d.fallback(s.cur.entryId)).catch(() => {}); } }, LIMITS.wsFallbackMs); }
-    if (s.preTarget && !s.cur.targetId && s.state === 'entering' && s.cur.entry.price) this.placeTarget(s, s.cur.entry.price, { pre: true }).catch(() => {});
+    if (s.preTarget && this.d.mode() === 'paper' && !s.cur.partialEntry && !s.cur.targetId && s.state === 'entering' && s.cur.entry.price) this.placeTarget(s, s.cur.entry.price, { pre: true }).catch(() => {});
   }
   /** H3: the entry's REST call timed out after sending – look the order up by its tag (0.4 s, 1.5 s, 4 s) before deciding. */
   reconcileEntry(s, i) {
@@ -312,29 +312,80 @@ class Scalper {
     if (!s || !s.cur) return;
     if (r && r.ok) { const oid = String(r.order_id); s.cur[role === 'target' ? 'targetId' : 'slId'] = oid; this.track(s, oid, role); const pk = role === 'target' ? 'pendingTargetUpdate' : 'pendingStopUpdate'; const early = this.takeUnmatched(oid); if (early) s.cur[pk] = early; if (s.cur[pk]) { const pu = s.cur[pk]; s.cur[pk] = null; this.onOrderUpdate(pu); } }
     else if (role === 'stop' && !s.cur.done) {
+      if (r?.ambiguous || r?.status >= 500) {
+        this.note(s, 'Stop-loss placement could not be confirmed. Check the orders and position in Kite before placing another exit.', { critical: true });
+        return;
+      }
       // M1: no stop-loss at Zerodha → never leave the position naked: cancel the target and exit at market (protected)
-      this.note(s, `STOP-LOSS NOT placed: ${(r && (r.plain || r.reason)) || 'error'} – exiting at market (protected) now.`, { critical: true });
-      this.flatten(s, 'stop-loss rejected').catch((e) => this.note(s, `Protective exit FAILED: ${(e && e.message) || e} – exit manually now (press X).`, { critical: true }));
-    } else if (role === 'target') this.note(s, `Target NOT placed: ${(r && (r.plain || r.reason)) || 'error'} – the stop-loss still protects the trade.`);
+      this.note(s, `STOP-LOSS NOT placed: ${(r && (r.plain || r.reason)) || 'error'} – checking the target before sending a protective exit.`, { critical: true });
+      this.flatten(s, 'stop-loss rejected').catch((e) => this.note(s, `Protective exit FAILED: ${(e && e.message) || e} – check the orders and position in Kite now.`, { critical: true }));
+    } else if (role === 'target') {
+      s.cur.targetUnconfirmed = !!r?.ambiguous || r?.status >= 500;
+      this.note(s, s.cur.targetUnconfirmed ? 'Target placement could not be confirmed. Check the order book.' : `Target NOT placed: ${(r && (r.plain || r.reason)) || 'error'}.`, { critical: s.cur.targetUnconfirmed });
+    }
     if (role === 'stop' && r && r.ok && s.cur.done && s.cur.done.how === 'target') this.cancelLeg(s, 'slId');
     if (role === 'stop' && s.cur.done && s.cur.done.how !== 'target' && s.state === 'inTrade') this.finish(s);
   }
-  /** M1: protective MARKET exit (market protection on) after a stop-loss reject. The target is cancelled first so both cannot fill. */
+  /** Cancel a remaining leg and check the broker for its terminal status. A cancel response is only an acknowledgment. */
+  async cancelAndCheck(s, key, stillPending, warning) {
+    const cur = s.cur;
+    const id = cur[key];
+    const pending = () => s.cur === cur && stillPending(cur);
+    const check = (index) => {
+      this.d.setTimer(async () => {
+        if (!pending()) return;
+        try { if (this.d.fallback) await this.d.fallback(id); } catch { /* wait for the next check or postback */ }
+        if (!pending()) return;
+        if (index + 1 < LIMITS.reconcileMs.length) check(index + 1);
+        else this.note(s, warning, { critical: true });
+      }, LIMITS.reconcileMs[index]);
+    };
+    check(0);
+    try {
+      if (await this.d.cancel(id) !== false) return;
+    } catch { /* the cancellation may still have reached the broker */ }
+    if (pending()) this.note(s, warning, { critical: true });
+  }
+
   async flatten(s, why) {
-    const cur = s.cur; if (!cur || cur.flattenId || cur.flattening || cur.done) return; cur.flattening = true;
-    if (cur.targetId) { (cur.expect || (cur.expect = new Set())).add(cur.targetId); try { await this.d.cancel(cur.targetId); } catch { /* it may have filled – its update books the round */ } }
-    if (s.cur !== cur || cur.done) return;
-    const o = { exchange: s.exchange, tradingsymbol: s.tradingsymbol, transaction_type: cur.side === 'BUY' ? 'SELL' : 'BUY', quantity: cur.qty || s.qty, product: 'MIS', validity: 'DAY', order_type: 'MARKET', market_protection: this.d.marketProtection(), tag: (String(cur.tag).slice(0, 19) + 'x') };
+    const cur = s.cur;
+    if (!cur || cur.flattenId || cur.flattening || cur.done) return;
+    s.repeat = 0;
+    if (cur.targetUnconfirmed) {
+      this.note(s, 'Protective exit paused because target placement is unconfirmed. Check the orders and position in Kite.', { critical: true });
+      return;
+    }
+    if (cur.targetId && !cur.targetTerminal) {
+      if (cur.flattenWait) return;
+      cur.flattenWait = why;
+      await this.cancelAndCheck(s, 'targetId', (c) => !!c.flattenWait && !c.done,
+        'Target cancellation is unconfirmed. No market exit was sent. Check the orders and position in Kite now.');
+      return;
+    }
+    cur.flattening = true;
+    const quantity = (cur.qty || s.qty) - (cur.targetFilled || 0);
+    if (quantity <= 0) {
+      this.note(s, 'Target already filled the position quantity. Check the position in Kite.', { critical: true });
+      return;
+    }
+    const o = { exchange: s.exchange, tradingsymbol: s.tradingsymbol, transaction_type: cur.side === 'BUY' ? 'SELL' : 'BUY', quantity, product: 'MIS', validity: 'DAY', order_type: 'MARKET', market_protection: this.d.marketProtection(), tag: (String(cur.tag).slice(0, 19) + 'x') };
     const r = await this.d.place(o, { exit: true, role: 'flatten', scalpId: s.id, ltp: this.ltpOf(s) });
-    if (!(r && r.ok)) { this.note(s, `Protective exit FAILED: ${(r && (r.plain || r.reason)) || 'error'} – exit manually now (press X).`, { critical: true }); return; }
+    if (!(r && r.ok)) { this.note(s, `Protective exit FAILED: ${(r && (r.plain || r.reason)) || 'error'} – check the orders and position in Kite now.`, { critical: true }); return; }
     cur.flattenId = String(r.order_id); this.track(s, cur.flattenId, 'flatten'); this.note(s, `Protective market exit sent (${why}).`);
     const early = this.takeUnmatched(cur.flattenId); if (early) this.onOrderUpdate(early);
   }
   /** Fill → target + SL-M in parallel (or the SL after slGraceMs). Latency is fill → legs sent (the delayed SL is excluded from fillToSentMs). */
   async onEntryFill(s, u, tHr) {
-    const fill = n0(u.average_price) || n0(s.cur.entry.price); const qty = Math.min(s.qty, n0(u.filled_quantity) || s.qty);
+    const fill = n0(u.average_price) || n0(s.cur.entry.price);
+    const qty = Math.min(s.qty, Math.max(n0(u.filled_quantity), s.cur.partialQty || 0) || s.qty);
+    if (qty < s.qty) { s.cur.partialEntry = true; s.repeat = 0; }
+    if (fill <= 0) {
+      s.state = 'stopping';
+      this.note(s, 'Entry filled but its average price is unavailable. Check Kite and protect the position now.', { critical: true });
+      return;
+    }
     s.cur.fill = fill; s.cur.fillAt = this.d.now(); s.cur.qty = qty; s.state = 'inTrade';
-    const cushion = (s.fo && s.fo.slCushionTicks) || 0; const grace = (s.fo && s.fo.slGraceMs) || 0;
+    const cushion = (s.fo && s.fo.slCushionTicks) || 0; const grace = s.cur.partialEntry ? 0 : (s.fo && s.fo.slGraceMs) || 0;
     const ex = exitOrders({ exchange: s.exchange, tradingsymbol: s.tradingsymbol, side: s.cur.side, qty, fill, profit: s.profit, sl: s.sl, tick: s.tick, marketProtection: this.d.marketProtection(), tag: s.cur.tag, cushionTicks: cushion });
     const jobs = [];
     const needTarget = !s.cur.targetId;
@@ -371,8 +422,8 @@ class Scalper {
       const role = !s.cur.entryId ? 'entry' : null;
       if (role === 'entry') { s.cur.entryId = String(u.order_id); this.track(s, s.cur.entryId, 'entry'); ref = this.byOrder.get(s.cur.entryId); }
       else if (s.state === 'inTrade' || s.state === 'entering' || s.state === 'stopping') {
-        // exit leg update before its place() returned: park it, replayed once the id is known
-        if (u.status === 'COMPLETE') { const tp = s.cur.target && n0(u.average_price) && Math.abs(n0(u.average_price) - s.cur.target.price) < s.tick / 2; s.cur[tp || !s.cur.stop ? 'pendingTargetUpdate' : 'pendingStopUpdate'] = u; }
+        // Exit legs share the entry tag. Match early updates by order ID once the REST reply arrives.
+        this.park(u);
         return null;
       } else return null;
     }
@@ -384,15 +435,26 @@ class Scalper {
     }
     if (!s.cur) return null;
     if (ref.role === 'entry') s.cur.seen = true;
-    const st = String(u.status || '');
+    const st = String(u.status || '').toUpperCase();
+    if (ref.role === 'target') {
+      s.cur.targetFilled = Math.max(s.cur.targetFilled || 0, n0(u.filled_quantity));
+      s.cur.targetAverage = n0(u.average_price) || s.cur.targetAverage || s.cur.target?.price;
+      if (['COMPLETE', 'CANCELLED', 'REJECTED'].includes(st)) {
+        s.cur.targetTerminal = true;
+        const why = s.cur.flattenWait;
+        s.cur.flattenWait = null;
+        if (why && st !== 'COMPLETE') return this.flatten(s, why);
+      }
+    }
     if (ref.role === 'entry') {
+      s.cur.partialQty = Math.max(s.cur.partialQty || 0, n0(u.filled_quantity));
       if (st === 'COMPLETE' && (s.state === 'entering' || s.state === 'stopping')) return this.onEntryFill(s, u, tHr);
       if (['REJECTED', 'CANCELLED'].includes(st) && s.state === 'stopping') {
-        if (n0(u.filled_quantity) > 0) return this.onEntryFill(s, u, tHr); // part-filled before the cancel: protect that part
+        if (s.cur.partialQty > 0) return this.onEntryFill(s, u, tHr); // part-filled before the cancel: protect that part
         s.state = 'stopped'; this.note(s, 'Stopped – the entry was cancelled, nothing bought.'); return null;
       }
       if (['REJECTED', 'CANCELLED'].includes(st) && s.state === 'entering') {
-        if (n0(u.filled_quantity) > 0) return this.onEntryFill(s, u, tHr);
+        if (s.cur.partialQty > 0) return this.onEntryFill(s, u, tHr);
         if (s.cur.targetId) this.cancelLeg(s, 'targetId');
         // v0.13 failover: a reject, an unfilled entry or a run-away price moves straight to the next backup
         const cls = st === 'REJECTED' ? fo.classify(u.status_message) : null;
@@ -401,10 +463,23 @@ class Scalper {
         s.state = s.cur.timedOut || s.cur.ranAway ? 'stopped' : 'failed';
         this.note(s, s.cur.timedOut ? `Missed: the price moved away and the entry was not filled in ${s.entryTimeoutMs / 1000} s – nothing bought.${s.rounds.length ? ` Total ${s.net >= 0 ? '+' : ''}${rupee(s.net)} net.` : ''}` : `Entry ${st.toLowerCase()}${u.status_message ? ': ' + u.status_message : ''}`); return null;
       }
+      if ((s.state === 'entering' || s.state === 'stopping') && n0(u.filled_quantity) > 0 && !s.cur.partialEntry) {
+        s.cur.partialEntry = true;
+        const wasStopping = s.state === 'stopping';
+        s.repeat = 0;
+        s.state = 'stopping';
+        this.note(s, `Entry partially filled (${u.filled_quantity}/${s.qty}). Cancelling the remainder before placing exits. Check Kite if confirmation is delayed.`, { critical: true });
+        if (!wasStopping) return this.cancelAndCheck(s, 'entryId', () => s.state === 'stopping',
+          'Partial entry cancellation is unconfirmed. Check the filled quantity and protect the position in Kite now.');
+      }
       return null;
     }
     if (st === 'COMPLETE' && s.state === 'inTrade' && !s.cur.done) {
       const how = ref.role === 'target' ? 'target' : ref.role === 'flatten' ? 'flatten' : 'stop'; s.cur.done = { how, px: n0(u.average_price) || (how === 'target' ? s.cur.target.price : s.cur.stop.trigger), at: this.d.now() };
+      if (how === 'flatten' && s.cur.targetFilled > 0) {
+        const qty = s.cur.qty || s.qty;
+        if (s.cur.targetAverage && s.cur.done.px) s.cur.done.px = (s.cur.targetAverage * s.cur.targetFilled + s.cur.done.px * (qty - s.cur.targetFilled)) / qty;
+      }
       if (how !== 'flatten') this.cancelLeg(s, how === 'target' ? 'slId' : 'targetId'); // OCO (if the other id is not known yet, onEntryFill cancels it after the ack)
       if (s.cur.latency) this.finish(s);
       return null;
@@ -420,14 +495,15 @@ class Scalper {
   cancelLeg(s, key) { const oid = s.cur[key]; if (!oid) return; (s.cur.expect || (s.cur.expect = new Set())).add(oid); Promise.resolve(this.d.cancel(oid)).catch(() => {}); }
   finish(s) {
     if (!s.cur || !s.cur.done || s.cur.booked) return; s.cur.booked = true;
-    const { how, px } = s.cur.done; const qty = s.cur.qty || s.qty; const c = roundTrip({ side: s.cur.side, entry: s.cur.fill, exit: px, qty, exchange: s.exchange });
+    const { how, px } = s.cur.done; const qty = s.cur.qty || s.qty;
+    const c = roundTrip({ side: s.cur.side, entry: s.cur.fill, exit: px, qty, exchange: s.exchange });
     const gross = r2((s.cur.side === 'BUY' ? px - s.cur.fill : s.cur.fill - px) * qty); const net = r2(gross - c.total);
     s.rounds.push({ round: s.round, side: s.cur.side, qty, fill: s.cur.fill, exit: px, how, gross, charges: c.total, net, latency: s.cur.latency || null, at: this.d.now() });
     s.net = r2(s.net + net);
     this.note(s, how === 'target' ? `Booked +${rupee(gross)} gross, ${net >= 0 ? '+' : ''}${rupee(net)} net (charges ${rupee(c.total)})` : how === 'flatten' ? `Protective exit filled @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})` : `Stop-loss hit @ ${rupee(px)}: ${rupee(net)} net (charges ${rupee(c.total)})`, { net, how });
     if (net < 0) s.lossBooked = r2(s.lossBooked + -net);
     const heldMs = s.cur.fillAt ? s.cur.done.at - s.cur.fillAt : Infinity;
-    if (how === 'stop' && s.fo.enabled && s.fo.earlySlS > 0 && heldMs <= s.fo.earlySlS * 1000 && !this.d.killed() && !(s.maxLoss > 0 && s.net <= -s.maxLoss) && this.canSwitch(s)) {
+    if (how === 'stop' && !s.cur.partialEntry && s.fo.enabled && s.fo.earlySlS > 0 && heldMs <= s.fo.earlySlS * 1000 && !this.d.killed() && !(s.maxLoss > 0 && s.net <= -s.maxLoss) && this.canSwitch(s)) {
       s.state = 'between'; this.failover(s, `early stop-loss (${Math.round(heldMs / 1000)} s after the fill)`, { kind: 'earlySl' }); return;
     }
     s.state = 'between'; const why = this.repeatBlock(s);
