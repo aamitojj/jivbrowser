@@ -1,3 +1,10 @@
+## 0.13.1 — 4 Dec 2026
+
+### Quick Scalp order handling
+- On a partial entry, request cancellation of the remainder and size the target and stop-loss to the confirmed fill. Alert if cancellation remains unconfirmed.
+- After a stop-loss rejection, wait for the target order's final status and exit only the remaining shares. An already filled target prevents a duplicate exit.
+- Pre-placed targets are available in PAPER mode only.
+
 ## 0.13.0 — 3 Dec 2026
 
 ### Connect AI: fixes after hands-on QA
