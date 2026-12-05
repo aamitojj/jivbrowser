@@ -20,6 +20,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm test
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Run Electron smoke tests with an ephemeral signing fixture
         run: |
           export JIV_SIGNING_KEY="$RUNNER_TEMP/jiv-qa-fixture.pem"
