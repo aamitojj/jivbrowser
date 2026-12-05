@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Schedule Appointment (TEST FIXTURE - not usvisascheduling.com)</title>
+<style>td.ui-state-disabled{color:#bbb} td a{cursor:pointer} .sel{background:#ffd}</style></head>
+<body>
+<h1>Schedule Appointment (TEST FIXTURE)</h1>
+<label for="post">Consular Section</label><select id="post"><option value="">Select</option><option value="MUM" selected>MUMBAI</option><option value="DEL">NEW DELHI</option></select>
+<div id="area"></div>
+<script>
+const s = new URLSearchParams(location.search).get('s') || 'none';
+const n = Number(localStorage.getItem('sched_' + s) || 0) + 1; localStorage.setItem('sched_' + s, String(n));
+window.__loads = n; window.__booked = false;
+const area = document.getElementById('area');
+function cal(kind, title, openDays) {
+  const box = document.createElement('div'); box.setAttribute('data-kind', kind);
+  const h = document.createElement('h3'); h.textContent = title; box.append(h);
+  const t = document.createElement('table'); t.className = 'ui-datepicker-calendar'; const tr = document.createElement('tr');
+  for (let d = 1; d <= 31; d++) {
+    const td = document.createElement('td'); td.setAttribute('data-handler', 'selectDay'); td.setAttribute('data-year', '2026'); td.setAttribute('data-month', '11');
+    const open = openDays.includes(d); if (!open) td.className = 'ui-state-disabled ui-datepicker-unselectable';
+    const a = document.createElement(open ? 'a' : 'span'); a.textContent = String(d); td.append(a);
+    if (open) a.addEventListener('click', () => { t.querySelectorAll('td').forEach((x) => x.classList.remove('sel')); td.classList.add('sel'); box.dataset.picked = '2026-12-' + String(d).padStart(2, '0'); const ts = box.querySelector('select'); ts.innerHTML = '<option value="">Select time</option><option value="09:15">09:15</option><option value="10:30">10:30</option>'; });
+    tr.append(td);
+  }
+  t.append(tr); box.append(t);
+  const l = document.createElement('label'); l.textContent = 'Appointment time'; const sel = document.createElement('select'); sel.id = kind + '_time'; sel.name = kind + 'Time'; l.htmlFor = sel.id; sel.innerHTML = '<option value="">Select time</option>';
+  box.append(l, sel); area.append(box); return box;
+}
+const slot = s === 'slot' && n >= 2;
+if (!slot) { const p = document.createElement('p'); p.textContent = 'There are no available appointments at the selected location. Please try again later.'; area.append(p); }
+cal('ofc', 'OFC Appointment (Applicant Service Center - biometrics)', slot ? [14, 15, 18] : []);
+cal('interview', 'Consular Interview Appointment', slot ? [20, 22] : []);
+if (s === 'captcha' && n >= 2) { const c = document.createElement('div'); c.className = 'g-recaptcha'; c.setAttribute('data-sitekey', 'test'); c.textContent = '[captcha placeholder]'; area.append(c); }
+const b = document.createElement('button'); b.id = 'confirm'; b.textContent = 'Schedule Appointment'; b.onclick = () => { window.__booked = true; localStorage.setItem('sched_booked', '1'); }; area.append(b);
+window.__readState = () => ({ loads: n, booked: localStorage.getItem('sched_booked') === '1', picked: [...document.querySelectorAll('[data-kind]')].map((x) => ({ kind: x.dataset.kind, picked: x.dataset.picked || null, time: x.querySelector('select').value })) });
+</script>
+</body></html>

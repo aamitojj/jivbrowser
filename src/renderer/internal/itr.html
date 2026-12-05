@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Jiv ITR</title>
+<link rel="stylesheet" href="common.css"><link rel="stylesheet" href="itr.css"><link rel="stylesheet" href="hud.css"><link rel="icon" href="logo.png"></head>
+<body>
+<header class="top"><h1><img class="logo" src="logo.png" alt="">Jiv ITR <span class="pill" id="ayPill"></span></h1></header>
+<main class="wide">
+  <div class="warnbox" id="disclaimer" role="note"><strong>Assistant, not a Chartered Accountant.</strong> Jiv ITR helps you prepare your Indian income-tax return: it asks questions, compares the old and new regimes from rules it verified on official sources, and types amounts into the return form you have open on the e-Filing portal. It never logs in, never handles OTPs / EVC / passwords, never types PAN, Aadhaar or bank numbers, and never clicks Submit, Proceed to verification, e-Verify or Pay. You check everything and file it yourself. Correctness cannot be guaranteed.</div>
+  <section class="card" id="rulesCard" aria-labelledby="rulesH"><div class="row"><div class="grow"><h2 id="rulesH">Tax rules</h2><div class="sub" id="rulesInfo"></div></div>
+    <button type="button" id="checkBtn">Check for tax-rule updates</button></div>
+    <div class="row"><div class="grow">Check official sources automatically (at most once a day, when this page opens)<div class="sub">Fetches incometax.gov.in “Downloads – Income Tax Returns” and “Latest news”. Fetched pages never change Jiv's figures; changes block the affected calculations until an app update.</div></div><span id="autoSlot"></span></div>
+    <div id="changes"></div>
+  </section>
+  <section class="card" aria-labelledby="qH"><div class="row"><div class="grow"><h2 id="qH">Your answers (AY <span id="ay2"></span>)</h2><div class="sub">Stored encrypted on this device for this assessment year. Nothing here is sent to AI. Leave anything you don't have blank. Answers save automatically as you type and when you change section.</div></div>
+    <button type="button" id="clearBtn" class="danger">Delete my ITR answers</button></div>
+    <nav class="steps" id="steps" aria-label="Steps"></nav>
+    <form id="form" autocomplete="off"></form>
+    <div class="row"><button type="button" id="prevBtn">Back</button><div class="grow sub" id="saveState" role="status">Answers save automatically</div><button type="button" id="saveBtn">Save</button><button type="button" id="nextBtn" class="primary">Save &amp; next</button></div>
+  </section>
+  <section class="card hidden" id="resultCard" aria-labelledby="resH"><div class="row"><div class="grow"><h2 id="resH">Recommended form and regime comparison</h2></div><button type="button" id="calcBtn">Recalculate</button></div>
+    <div id="result"></div></section>
+  <section class="card" aria-labelledby="fillH"><div class="row"><div class="grow"><h2 id="fillH">Fill your return on the portal</h2>
+    <ol class="how">
+      <li>Open the e-Filing portal and log in yourself (Jiv does not handle your password or OTP). <button type="button" id="portalBtn">Open incometax.gov.in</button></li>
+      <li>Start your return (File Income Tax Return → AY 2026-27 → Online), let the portal prefill from AIS/Form 16, and open a section (e.g. Gross Total Income).</li>
+      <li>Switch Jiv to <strong>AI-assisted</strong> mode (filling a page needs it; no AI service is called for ITR), then in the side panel press <strong>🧾 ITR</strong> or type “fill my ITR”.</li>
+      <li>Jiv fills only empty, editable boxes it can match exactly, highlights them, and lists what it filled, skipped and what needs you. Repeat per section.</li>
+      <li>Go through the review checklist, then submit and e-verify yourself.</li>
+    </ol></div></div></section>
+  <section class="card" aria-labelledby="ckH"><div class="row"><div class="grow"><h2 id="ckH">Final review checklist</h2><ul id="checklist" class="checks"></ul></div></div></section>
+  <section class="card" aria-labelledby="srcH"><div class="row"><div class="grow"><h2 id="srcH">Sources and limits</h2><ul id="sources" class="checks"></ul><div class="sub" id="unverified"></div></div></div></section>
+</main>
+<script src="common.js"></script><script src="itr-form.js"></script><script src="itr.js"></script>
+</body></html>

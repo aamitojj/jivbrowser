@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Warning</title>
+<link rel="stylesheet" href="common.css"><link rel="stylesheet" href="warning.css"><link rel="stylesheet" href="hud.css"></head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="icon" id="icon">!</div>
+  <h1 id="title"></h1>
+  <p id="text"></p>
+  <p class="url mono" id="url"></p>
+  <div class="actions"><button class="primary" id="back">Back to safety</button><button id="details">Details</button></div>
+  <div id="more" class="hidden"><p id="more-text"></p>
+    <label class="radio hidden" id="always-wrap"><input type="checkbox" id="always"> <span>Don't warn me again for this site</span></label>
+    <p><a href="#" id="proceed"></a></p></div>
+</div>
+<script src="common.js"></script><script src="warning.js"></script>
+</body></html>

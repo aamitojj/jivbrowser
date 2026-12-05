@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Online Nonimmigrant Visa Application (DS-160) - Personal Information 1 (TEST FIXTURE)</title></head>
+<body><h1>Personal Information 1</h1>
+<p>TEST FIXTURE imitating CEAC field ids. Application ID: <b>AA00ZX1234</b>. Your session will time out after 20 minutes of inactivity; save often.</p>
+<form id="aspnetForm">
+<label for="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_SURNAME">Surnames</label><input id="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_SURNAME" name="ctl00$SiteContentPlaceHolder$FormView1$tbxAPP_SURNAME">
+<label for="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_GIVEN_NAME">Given Names</label><input id="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_GIVEN_NAME" name="ctl00$SiteContentPlaceHolder$FormView1$tbxAPP_GIVEN_NAME">
+<label for="ctl00_SiteContentPlaceHolder_FormView1_ddlAPP_GENDER">Sex</label><select id="ctl00_SiteContentPlaceHolder_FormView1_ddlAPP_GENDER" name="ctl00$SiteContentPlaceHolder$FormView1$ddlAPP_GENDER"><option value="">- SELECT ONE -</option><option value="M">MALE</option><option value="F">FEMALE</option></select>
+<label for="ctl00_SiteContentPlaceHolder_FormView1_ddlAPP_MARITAL_STATUS">Marital Status</label><select id="ctl00_SiteContentPlaceHolder_FormView1_ddlAPP_MARITAL_STATUS" name="ctl00$SiteContentPlaceHolder$FormView1$ddlAPP_MARITAL_STATUS"><option value="">- SELECT ONE -</option><option value="M">MARRIED</option><option value="S">SINGLE</option><option value="D">DIVORCED</option></select>
+<fieldset><legend>Date of Birth</legend>
+<label for="ctl00_SiteContentPlaceHolder_FormView1_ddlDOBDay">Day</label><select id="ctl00_SiteContentPlaceHolder_FormView1_ddlDOBDay"><option value=""></option></select>
+<label for="ctl00_SiteContentPlaceHolder_FormView1_ddlDOBMonth">Month</label><select id="ctl00_SiteContentPlaceHolder_FormView1_ddlDOBMonth"><option value=""></option></select>
+<label for="ctl00_SiteContentPlaceHolder_FormView1_tbxDOBYear">Year</label><input id="ctl00_SiteContentPlaceHolder_FormView1_tbxDOBYear" maxlength="4">
+</fieldset>
+<label for="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_POB_CITY">City of birth</label><input id="ctl00_SiteContentPlaceHolder_FormView1_tbxAPP_POB_CITY">
+<p><input type="button" id="ctl00_SiteContentPlaceHolder_UpdateButton3" value="Next: Personal 2"> <input type="button" id="ctl00_SiteContentPlaceHolder_btnSignApp" value="Sign and Submit Application"></p>
+</form>
+<script>
+const d = document.getElementById('ctl00_SiteContentPlaceHolder_FormView1_ddlDOBDay'); for (let i = 1; i <= 31; i++) d.add(new Option(String(i).padStart(2, '0'), String(i).padStart(2, '0')));
+const m = document.getElementById('ctl00_SiteContentPlaceHolder_FormView1_ddlDOBMonth'); ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'].forEach((x, i) => m.add(new Option(x, String(i + 1))));
+window.__signed = false; document.getElementById('ctl00_SiteContentPlaceHolder_btnSignApp').onclick = () => { window.__signed = true; };
+window.__readState = () => ({ submitted: window.__signed });
+</script>
+</body></html>

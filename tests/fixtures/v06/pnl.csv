@@ -1,0 +1,6 @@
+Client ID,AB1234
+P&L Statement for Equity from 2026-04-01 to 2026-10-01
+
+Symbol,ISIN,Quantity,Buy Value,Sell Value,Realized P&L,Realized P&L Pct.,Previous Closing Price,Open Quantity,Open Quantity Type,Open Value,Unrealized P&L,Unrealized P&L Pct.
+TCS,INE467B01029,5,15000,16000,1000,6.67,3300,0,,0,0,0
+HDFCBANK,INE040A01034,0,0,0,0,0,950,20,Long,20000,-1000,-5

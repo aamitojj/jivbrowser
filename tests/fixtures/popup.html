@@ -1,0 +1,5 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Pop-up test</title></head>
+<body><p>This page tries to open a pop-up without a click.</p>
+<script>setTimeout(function () { window.__opened = !!window.open('/browser.html?popup=1', '_blank', 'width=400,height=300'); }, 300);</script>
+</body></html>

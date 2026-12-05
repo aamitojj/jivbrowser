@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
+<link rel="stylesheet" href="common.css"><link rel="stylesheet" href="downloads.css"><link rel="stylesheet" href="hud.css"><link rel="icon" href="logo.png"></head>
+<body>
+<header class="top"><h1><img class="logo" src="logo.png" alt="">Downloads</h1>
+  <div class="search"><span aria-hidden="true">&#128269;</span><input id="q" type="search" placeholder="Search downloads" aria-label="Search downloads"></div>
+  <div class="dl-toolbar" role="toolbar" aria-label="Download actions">
+    <button type="button" id="addBatch">Add batch</button>
+    <button type="button" id="pauseAll" title="Pause every download that is in progress">Pause all</button>
+    <button type="button" id="resumeAll" title="Resume paused downloads (queued ones start when a slot is free)">Resume all</button>
+    <button type="button" id="clear" title="Remove completed entries from this list. Failed and cancelled entries stay for Retry. Files on disk are kept.">Clear completed</button>
+  </div>
+</header>
+<nav class="dl-filters" aria-label="Filter downloads">
+  <button type="button" class="chip on" data-filter="all">All</button>
+  <button type="button" class="chip" data-filter="active">Active</button>
+  <button type="button" class="chip" data-filter="completed">Completed</button>
+  <button type="button" class="chip" data-filter="failed">Failed</button>
+</nav>
+<section class="wide" id="checksum-result" hidden>
+  <div class="card checksum-card">
+    <div id="checksum-status" role="status"></div>
+    <code id="checksum-value"></code>
+    <button type="button" id="hideChecksum">Dismiss</button>
+  </div>
+</section>
+<main class="wide" id="list"></main>
+<script src="common.js"></script><script src="downloads.js"></script>
+</body></html>

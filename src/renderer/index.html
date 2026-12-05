@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'none'">
+<title>Jiv Browser</title>
+<link rel="icon" href="assets/favicon.png">
+<link rel="stylesheet" href="logo/logo3d.css">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="browser.css">
+<link rel="stylesheet" href="trading/chatcards.css">
+<link rel="stylesheet" href="theme/hud.css">
+</head>
+<body>
+<header id="top">
+  <div id="tabstrip">
+    <button id="brand" title="About Jiv Browser" aria-label="About Jiv Browser"></button>
+    <div id="tabs" role="tablist"></div>
+    <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+    <span class="grow"></span>
+    <button id="btn-tabsearch" class="icon" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs">&#8964;</button>
+  </div>
+  <div id="navbar">
+    <button id="back" class="icon" title="Back" aria-label="Back">&#8592;</button>
+    <button id="fwd" class="icon" title="Forward" aria-label="Forward">&#8594;</button>
+    <button id="reload" class="icon" title="Reload (Ctrl+R) - Shift+click: hard reload" aria-label="Reload">&#8635;</button>
+    <button id="home" class="icon" title="Home (Alt+Home)" aria-label="Home" hidden>&#8962;</button>
+    <div id="omnibox">
+      <span id="secure" class="secure" title="Connection"></span>
+      <span id="badge" class="badge none" title="Domain check">&#9679;</span>
+      <input id="address" spellcheck="false" placeholder="Search or type a web address" aria-autocomplete="list">
+      <button id="zoom-ind" class="omni-btn" title="Zoom - click to reset" hidden></button>
+      <button id="blocked-ind" class="omni-btn" title="Pop-ups blocked" hidden>&#10697;</button>
+      <button id="star" class="omni-btn" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab">&#9734;</button>
+    </div>
+    <button id="btn-dl" class="icon" title="Downloads (Ctrl+J)" aria-label="Downloads" hidden>&#10515;<span id="dl-ring"></span></button>
+    <button id="btn-mode" class="pill mode-normal" aria-pressed="false" title="Normal browsing: Jiv AI is off. Click to turn on AI-assisted mode." aria-label="AI mode: Normal. Click to turn on AI-assisted mode.">&#9711; Normal</button>
+    <button id="btn-bot" class="icon" aria-expanded="false" aria-controls="dock" title="Show Jiv panel (Alt+J)" aria-label="Show Jiv panel">&#129302;</button>
+    <button id="btn-fill" class="pill primary" title="Scan this page and propose values">&#10024; Fill form</button>
+    <button id="btn-agent" class="pill" title="Jiv Agent: let Jiv do the steps (you approve sensitive actions)">&#129302; Agent</button>
+    <button id="btn-trade" class="pill" title="Open Jiv Trade (Zerodha) – Ctrl+Shift+Y" aria-label="Jiv Trade">&#128200; Trade</button>
+    <button id="btn-usca" class="icon" title="US &amp; Canada visas" aria-label="US and Canada">&#127482;&#127480;</button>
+    <button id="btn-capture" class="icon" title="Capture &amp; analyse this page" aria-label="Capture">&#128196;</button>
+    <button id="btn-guides" class="icon" title="Official visa portals" aria-label="Portals">&#127760;</button>
+    <button id="btn-checklist" class="icon" title="Document checklist" aria-label="Checklist">&#9745;</button>
+    <button id="btn-profile" class="icon" title="My profile" aria-label="Profile">&#128100;</button>
+    <button id="btn-update" class="icon" title="Updates" aria-label="Updates">&#8679;<span id="update-dot" hidden></span></button>
+    <span id="incog-badge" hidden>&#128373; Incognito</span>
+    <button id="tor-badge" type="button" hidden title="Tor connection – open status" aria-label="Tor connection status">&#129477; Tor <span id="tor-pct"></span></button>
+    <button id="btn-newid" class="icon" type="button" hidden title="New identity: close all tabs, clear site data, new Tor circuits" aria-label="New identity">&#10227;</button>
+    <div class="menuwrap">
+      <button id="btn-jiv" class="icon" title="Jiv tools" aria-label="Jiv tools">&#9662;</button>
+      <div id="menu" class="menu" hidden>
+        <button data-m="trading">&#128200; Jiv Trade (Zerodha)</button>
+        <button data-m="usca">US &amp; Canada visas</button>
+        <button data-m="slots">US visa slot finder (India)</button>
+        <button data-m="capture">Capture &amp; analyse page</button>
+        <button data-m="agent">Jiv Agent</button>
+        <hr>
+        <button data-m="import">Import my details from a file…</button>
+        <button data-m="interview">Let the assistant ask for missing details</button>
+        <button data-m="checklist">Document checklist</button>
+        <button data-m="reminders">Reminders</button>
+        <hr>
+        <button data-m="updates">Updates</button>
+        <button data-m="security">Security &amp; lock</button>
+        <button data-m="audit">Agent audit log</button>
+        <button data-m="connectAI">&#129302; Connect AI (API key or local)</button>
+        <button data-m="settings">Settings</button>
+        <button data-m="about">About Jiv Browser</button>
+      </div>
+    </div>
+    <button id="btn-page-export" class="icon" title="Scan and export page" aria-label="Scan and export page">⇩</button>
+    <button id="btn-menu" class="icon" title="Customize and control Jiv Browser" aria-label="Menu">&#8942;</button>
+  </div>
+  <div id="bmbar" hidden></div>
+  <div id="infobars"></div>
+  <div id="findbar" hidden>
+    <input id="find-q" spellcheck="false" placeholder="Find in page" aria-label="Find in page">
+    <span id="find-n">0/0</span>
+    <button id="find-prev" class="icon" title="Previous (Shift+Enter)" aria-label="Previous">&#8963;</button>
+    <button id="find-next" class="icon" title="Next (Enter)" aria-label="Next">&#8964;</button>
+    <button id="find-x" class="icon" title="Close (Esc)" aria-label="Close find bar">&#10005;</button>
+  </div>
+</header>
+<div id="work">
+<main id="viewport">
+  <div id="blank">
+    <div class="ntp-brand"><div id="ntp-logo"></div><div class="logo"><span>J</span>iv</div></div>
+    <p class="tag">AI-guided browsing &amp; visa forms, specialised for US &amp; Canada. Nothing is submitted, paid or booked without you.</p>
+    <div class="ntp-searchrow"><input id="ntp-search" spellcheck="false" placeholder="Search the web or type a URL" aria-describedby="ntp-jiv-hint"><button id="ntp-jiv" type="button" aria-pressed="false" title="Jiv Search: searches the web, reads the top pages and summarizes them on this device with sources (no AI). Tip: start with ? or press Alt+Enter.">🔎 Jiv Search</button></div>
+    <p id="ntp-jiv-hint" class="ntp-hint" hidden>Jiv Search is on: Enter searches the web, reads the top pages and shows a short summary with sources (no AI).</p>
+    <section id="ntp-shortcuts" aria-label="Website shortcuts" hidden>
+      <div class="ntp-shortcut-actions">
+        <button id="ntp-shortcut-settings" type="button">Shortcut settings</button>
+        <button id="ntp-shortcut-add" type="button">Add shortcut</button>
+        <button id="ntp-shortcut-undo" type="button" hidden>Undo removal</button>
+      </div>
+      <div id="ntp-shortcut-list"></div>
+      <p id="ntp-shortcut-feedback" role="status" hidden></p>
+    </section>
+    <div id="tiles">
+      <button data-t="usca" class="feature"><span>&#127482;&#127480; &#127464;&#127462;</span>US &amp; Canada</button>
+      <button data-t="slots"><span>&#128197;</span>US slot finder</button>
+      <button data-t="agent"><span>&#129302;</span>Jiv Agent</button>
+      <button data-t="capture"><span>&#128196;</span>Capture page</button>
+      <button data-t="portals"><span>&#127760;</span>Official portals</button>
+      <button data-t="import"><span>&#128229;</span>Import my details</button>
+      <button data-t="checklist"><span>&#9745;</span>Checklist</button>
+      <button data-t="reminders"><span>&#9200;</span>Reminders</button>
+      <button data-t="updates"><span>&#8679;</span>Updates</button>
+    </div>
+  </div>
+</main>
+<div id="resizer" title="Drag to resize"></div>
+<section id="dock" role="complementary" aria-label="Jiv chat and agent">
+  <div id="ai-off" hidden><span>AI is off</span><button id="ai-off-enable" class="sm">Turn on AI…</button></div>
+  <div id="dock-head">
+    <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">Agent</button></div>
+    <details id="chat-model">
+      <summary id="ai-status" class="pill-s" title="Connect or switch AI">AI: none</summary>
+      <div class="chat-model-panel">
+        <label for="provider-select">Active AI</label>
+        <select id="provider-select"></select>
+        <button id="btn-connect-ai" class="sm" hidden>Connect AI</button>
+        <button id="chat-ai-settings" class="sm">AI settings</button>
+      </div>
+    </details>
+    <span id="page-info"></span>
+    <span class="spacer"></span>
+    <button id="btn-dockpos" class="icon sm" title="Move panel to the bottom" aria-label="Move panel to the bottom">&#8615;</button>
+    <button id="btn-collapse" class="icon sm" title="Collapse / expand chat" aria-label="Collapse chat">&#9662;</button>
+  </div>
+  <div id="lockbar" hidden></div>
+  <div id="dock-body">
+    <div id="messages" aria-live="polite"><div id="chat-empty">How can Jiv help?<button id="chat-guides" class="sm">Browse guides</button></div></div>
+    <div id="agent-panel" hidden>
+      <div class="ag-head"><span id="ag-state" class="ag-chip s-idle">Ready</span><span class="shield" title="Guard on: never submits, pays, signs or books; never types passwords, OTPs or card numbers">&#128737; Guard on</span><span id="ag-brain" class="muted"></span><span class="spacer"></span>
+        <button id="ag-pause" disabled>&#9208; Pause</button><button id="ag-stop" class="danger" disabled title="Stop (Esc)">&#9632; Stop</button><button id="ag-audit">Audit log</button></div>
+      <div class="ag-goalrow"><textarea id="ag-goal" rows="2" placeholder="Tell Jiv what to do, e.g. &quot;Fill this IRCC visitor visa form from my profile and stop before submit&quot; (Enter to start, Esc to stop)"></textarea><button id="ag-run" class="primary">&#9654; Start</button></div>
+      <div id="ag-examples" class="row">
+        <button data-goal="Fill this application form from my profile page by page and stop before submit.">Fill this form</button>
+        <button data-goal="Open the official DS-160 site https://ceac.state.gov/genniv/ and tell me what I need before starting.">Start DS-160</button>
+        <button data-goal="What documents do I need for a Canada visitor visa from India?">Canada TRV documents</button>
+        <button data-goal="Start the slot watcher in passive mode on my open scheduling page.">Watch my slot page</button>
+        <button data-goal="Capture this page with my answers and save it as PDF.">Save this page as PDF</button>
+      </div>
+      <div id="ag-prompt"></div>
+      <div id="ag-plan"></div>
+      <div id="ag-steps"></div>
+      <div id="ag-answer"></div>
+    </div>
+    <div id="review" hidden></div>
+  </div>
+  <div id="composer">
+    <div id="attachments"></div>
+    <div id="inputrow">
+      <button id="attach" class="icon" title="Attach files (PDF, DOCX, images, TXT, CSV, JSON, YAML)" aria-label="Attach">&#128206;</button>
+      <button id="chat-tools" class="sm" aria-haspopup="dialog">Tools</button>
+      <textarea id="input" rows="1" aria-label="Message Jiv" placeholder="Message Jiv"></textarea>
+      <button id="send" class="send" title="Send" aria-label="Send">&#10148;</button>
+    </div>
+  </div>
+  <div id="dropzone" hidden><div>Drop files to analyse them<br><small>PDF · DOCX · images · TXT · CSV · JSON · YAML</small></div></div>
+</section>
+</div>
+
+<div id="modal" hidden><div id="modal-card"><div id="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="icon" aria-label="Close">&#10005;</button></div><div id="modal-body"></div></div></div>
+<script src="dockLayout.js"></script>
+<script src="omniboxFocus.js"></script>
+<script src="theme/jiv-mark.js"></script><script src="logo/logo3d.js"></script>
+<script src="trading/chatcards.js"></script>
+<script src="app.js"></script>
+<script src="v03.js"></script>
+<script src="browser.js"></script>
+</body>
+</html>

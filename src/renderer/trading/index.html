@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
+<title>Jiv Trade</title>
+<link rel="stylesheet" href="trading.css">
+<link rel="stylesheet" href="chatcards.css">
+<link rel="stylesheet" href="../theme/hud.css">
+</head>
+<body class="trd">
+<header id="top">
+  <div class="brand" title="Jiv Trade – trading workspace for Zerodha Kite Connect (not affiliated with Zerodha)"><span class="logo">◆</span> Jiv Trade</div>
+  <nav id="tabs"></nav>
+  <div class="right">
+    <button id="kiteBtn" class="pill bad" title="Connect your Zerodha account (Kite Connect API key)">🔑 Connect Zerodha</button>
+    <button id="aiBtn" class="pill" title="Connect an AI for the Jiv Trade assistant (opens Connect AI in the main window)">🤖 Connect AI</button>
+    <span id="modePill" class="badge paper" title="Paper = simulated orders. Live needs a typed confirmation in Settings.">PAPER</span><span id="mockPill" class="badge mock" hidden title="Orders go to the local MOCK Kite test server (QA build only) – no real account">MOCK KITE</span>
+    <span id="mkt" class="pill">–</span>
+    <button id="themeBtn" class="icon" title="Theme: HUD (red) → light → dark">◐</button>
+    <button id="killBtn" class="kill" title="Cancel Jiv entry orders, disarm all rules and plans, block new orders. Protective exits are kept.">KILL SWITCH</button>
+  </div>
+</header>
+<div id="body">
+  <aside id="wl">
+    <div id="cues" class="cues" title="Index cues from the public NSE market status (unofficial, may be delayed)"></div>
+    <div class="wl-search"><input id="wlSearch" placeholder="Search & add  (e.g. infy, reliance)   /" autocomplete="off"><div id="wlResults" class="dropdown"></div></div>
+    <div class="wl-head"><span id="wlName">Watchlist</span><span id="wlCount" class="mut"></span></div>
+    <div id="wlList" class="wl-list" tabindex="0"><div id="wlSpacer"></div></div>
+    <div id="wlTabs" class="wl-tabs"></div>
+  </aside>
+  <main id="view"></main>
+</div>
+<footer id="status"><span id="sess" class="pill">Not logged in</span><span id="tick" class="pill">ticker off</span><span id="lat" class="pill" title="Tick → order sent latency (p50 / p95)">latency –</span><span class="grow"></span><span class="mut">Keys: B buy · S sell · Esc close · ↑↓ select · Enter details · / search · 1–9 lists</span><span class="mut">Jiv Trade is not affiliated with Zerodha. Ideas, not investment advice.</span></footer>
+<div id="drawer" class="drawer" hidden></div>
+<div id="modalRoot"></div>
+<div id="toasts"></div>
+<script src="vendor/lightweight-charts.standalone.production.js"></script>
+<script src="guard.js"></script>
+<script src="ui.js"></script>
+<script src="connect.js"></script>
+<script src="views.js"></script>
+<script src="chatcards.js"></script>
+<script src="ask.js"></script>
+<script src="pro.js"></script>
+<script src="fast.js"></script>
+<script src="goal.js"></script>
+<script src="plan.js"></script>
+<script src="scalp.js"></script>
+<script src="trading.js"></script>
+</body>
+</html>
