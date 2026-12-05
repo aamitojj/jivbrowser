@@ -6,7 +6,7 @@ const INVOKE = new Set(['itr:fill', 'itr:status', 'aimode:get', 'aimode:set', 'c
   'overlay:set', 'tabs:new', 'tabs:close', 'tabs:activate', 'tabs:navigate', 'tabs:back', 'tabs:forward', 'tabs:reload', 'tabs:list', 'tabs:devtools',
   'settings:get', 'settings:save', 'providers:presets', 'providers:save', 'providers:delete', 'providers:setActive', 'providers:listModels', 'providers:test',
   'detect:run', 'profile:schema', 'profile:get', 'profile:save', 'profile:delete', 'kb:stats', 'kb:search', 'kb:guides',
-  'agent:scan', 'agent:plan', 'agent:fill', 'agent:clear', 'agent:click', 'agent:focus', 'chat:send', 'trading:chatConfirm', 'trading:chatCancel', 'research:run', 'open:external',
+  'agent:scan', 'agent:plan', 'agent:fill', 'agent:clear', 'agent:click', 'agent:focus', 'help:guide', 'chat:send', 'trading:chatConfirm', 'trading:chatCancel', 'research:run', 'open:external',
   'pageExport:scan', 'pageExport:use',
   'files:ingest', 'files:pick', 'files:list', 'files:remove', 'import:propose', 'profile:merge', 'interview:next', 'interview:answer',
   'update:status', 'update:check', 'update:download', 'update:install', 'update:verifyFile', 'update:installFile',
