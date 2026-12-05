@@ -251,15 +251,22 @@ function createTrading(deps) {
     console.warn(`[jiv-trade] QA seed: watchlist INFY/SBIN/TCS · ${seeded ? 'added ' + added.join(', ') : 'PAPER positions + SBIN stop already present'}`);
     return { seeded, added };
   }
-  async function loadInstruments(force) {
+  let instrumentsBusy = null; let instrumentsDay = null;
+  function loadInstruments(force) {
+    if (instrumentsBusy) return instrumentsBusy;
+    instrumentsBusy = readInstruments(force).finally(() => { instrumentsBusy = null; });
+    return instrumentsBusy;
+  }
+  async function readInstruments(force) {
     const day = market.ist(now()).date; const file = path.join(userData, 'trading-instruments.json'); let cached = null;
     try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { cached = null; }
-    if (!force && cached && cached.day === day) instruments = cached.list;
+    if (!force && cached && cached.day === day) { instruments = cached.list; instrumentsDay = cached.day; }
     else if (kite) {
       const out = [];
       for (const ex of ['NSE', 'BSE', 'NFO']) { try { for (const i of parseInstruments(await kite.instrumentsCsv(ex))) out.push({ instrument_token: i.instrument_token, exchange: i.exchange, tradingsymbol: i.tradingsymbol, name: i.name, instrument_type: i.instrument_type, segment: i.segment, exchange_token: i.exchange_token, expiry: i.expiry, strike: i.strike, lot_size: i.lot_size, tick_size: i.tick_size }); } catch (e) { audit({ kind: 'instruments', error: e.message, exchange: ex }); } }
-      if (out.length) { instruments = out; fs.writeFileSync(file, JSON.stringify({ day, list: out })); }
-    } else if (cached) instruments = cached.list;
+      if (out.length) { instruments = out; instrumentsDay = day; fs.writeFileSync(file, JSON.stringify({ day, list: out })); }
+      else if (cached && !instruments.length) { instruments = cached.list; instrumentsDay = cached.day; }
+    } else if (cached) { instruments = cached.list; instrumentsDay = cached.day; }
     for (const i of instruments) tokenMap.set(i.instrument_token, i);
     instCache.load(instruments);
     try { qaSeed(); } catch (e) { audit({ kind: 'qa', action: 'seed', error: e.message }); }
@@ -467,6 +474,51 @@ function createTrading(deps) {
   }
 
   async function quotes(list) { if (!kite) throw new Error('Log in to Kite first.'); const out = {}; for (let i = 0; i < list.length; i += 500) Object.assign(out, await kite.quote(list.slice(i, i + 500))); return out; }
+
+  // REST snapshots display the last reported quote, including when the market is closed.
+  // Keep them out of onTicks so a refresh cannot feed offline or delayed prices into orders.
+  let marketRefreshBusy = null; let instrumentRetryAt = -Infinity;
+  function marketRefresh() {
+    if (marketRefreshBusy) return marketRefreshBusy;
+    const connection = kite;
+    if (!connection) return { status: 'login', quotes: [] };
+    const start = now();
+    const day = market.ist(start).date;
+    if (day !== instrumentsDay && start - instrumentRetryAt >= 5 * 60e3) {
+      instrumentRetryAt = start;
+      loadInstruments(false).then(pushState).catch(() => {});
+    }
+    const symbols = new Map();
+    for (const w of S.watchlists) for (const item of w.items) {
+      const id = Number(item.instrument_token);
+      if (id > 0 && !sim.isDemoToken(id) && item.exchange && item.tradingsymbol) symbols.set(symOf(item), id);
+    }
+    if (!symbols.size) return { status: 'idle', quotes: [] };
+    marketRefreshBusy = (async () => {
+      const received = [];
+      const keys = [...symbols.keys()];
+      for (let i = 0; i < keys.length; i += 500) {
+        try {
+          const rows = await connection.quote(keys.slice(i, i + 500));
+          if (connection !== kite) return { status: 'changed', quotes: [] };
+          for (const key of keys.slice(i, i + 500)) {
+            const q = rows[key]; const token = symbols.get(key);
+            if (!q || Number(q.instrument_token) !== token || !(Number(q.last_price) > 0)) continue;
+            const price = Number(q.last_price); const close = Number(q.ohlc?.close);
+            received.push({ instrument_token: token, last_price: price, change_pct: close > 0 ? (price - close) * 100 / close : null, timestamp: q.timestamp || q.last_trade_time || null, fetchedAt: now() });
+          }
+        } catch { break; }
+      }
+      if (connection !== kite) return { status: 'changed', quotes: [] };
+      if (received.length && !SMOKE && !tomorrowFresh() && start - lastMarketPlanAt >= 10 * 60e3) {
+        lastMarketPlanAt = start;
+        kickTomorrow('market-refresh');
+      }
+      return { status: received.length === symbols.size ? 'updated' : received.length ? 'partial' : 'unavailable', quotes: received };
+    })().finally(() => { marketRefreshBusy = null; });
+    return marketRefreshBusy;
+  }
+  let lastMarketPlanAt = -Infinity;
 
   async function loadUniverse(name, { refresh = false } = {}) {
     const key = name === 'midcap150' ? 'midcap150' : 'smallcap250';
@@ -1334,6 +1386,7 @@ function createTrading(deps) {
     saveWatchlists: (w) => { S.watchlists = (w || []).slice(0, 20).map((x) => ({ name: String(x.name || 'List').slice(0, 40), items: (x.items || []).slice(0, 100).map((i) => ({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: Number(i.instrument_token) })) })); for (const w2 of S.watchlists) for (const i of w2.items) if (!tokenMap.has(i.instrument_token)) tokenMap.set(i.instrument_token, i); save(); resubscribe(); return S.watchlists; },
     history: ({ token, interval, days }) => history(token, interval, days),
     quote: ({ list }) => quotes(list),
+    marketRefresh: () => marketRefresh(),
     saveRule: (r) => { const inst = findSym(r.exchange, r.tradingsymbol); const rule = engine.upsert({ ...r, id: r.id || 'rule' + now(), instrument_token: inst ? inst.instrument_token : r.instrument_token, enabled: false, liveConfirmed: false }); save(); resubscribe(); return rule; },
     removeRule: ({ id }) => { engine.remove(id); save(); return true; },
     enableRule: async ({ id, on }) => { const r = engine.get(id); if (!r) throw new Error('No such rule'); if (on) { if (guard.killed) throw new Error('Kill switch is ON. Resume first.'); if (S.mode === 'live') { if (!(await confirmLive('Arm rule LIVE?', `${r.name || r.id}: ${r.side} ${r.qty} ${r.tradingsymbol} ${r.orderType} when ${r.logic} of ${r.conditions.length} condition(s). Orders go to Zerodha automatically within your limits.`))) throw new Error('Cancelled.'); r.liveConfirmed = true; startWarm(); } } const x = engine.setEnabled(id, on); audit({ kind: 'rule', action: on ? 'arm' : 'disarm', id, live: S.mode === 'live' }); save(); return x; },
@@ -1397,8 +1450,12 @@ function createTrading(deps) {
       save(); pushState(); return fastStatus();
     },
     fastStatus: () => fastStatus(),
-    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paperOrderList()),
-    positions: async () => { if (!(S.mode === 'live' && kite)) { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
+    orders: async () => {
+      if (S.mode !== 'live') return paperOrderList();
+      if (!kite) throw new Error('Connect Kite to refresh live orders.');
+      return kite.orders();
+    },
+    positions: async () => { if (S.mode !== 'live') { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } if (!kite) throw new Error('Connect Kite to refresh live positions.'); const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
     holdings: async () => (kite ? kite.holdings() : []),
     margins: async () => (kite ? kite.margins() : null),
     gtts: async () => (S.mode === 'live' && kite ? kite.gtts() : exec.gttList()),
@@ -1495,7 +1552,7 @@ function createTrading(deps) {
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); clearTimeout(saveTimer); saveTimer = null; try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),
