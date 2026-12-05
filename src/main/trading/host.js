@@ -1203,7 +1203,7 @@ function createTrading(deps) {
     r.sentiment = st && st.newsSentiment ? st.newsSentiment : null; if (lv) atrCache.set(Number(inst.instrument_token), { atr: lv.atr, at: now() }); return r;
   }
   async function rowFor(inst) {
-    const candles = await history(inst.instrument_token, 'day', 400); let st = null; try { st = await makeSetup({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol }); } catch { st = null; }
+    const candles = await history(inst.instrument_token, 'day', 400); let st = null; try { st = await makeSetup({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, candles }); } catch { st = null; }
     const r = tomorrowLib.row({ inst, candles, setup: st, risk: st && st.risk ? st.risk : null, cues: tomorrowCache ? tomorrowCache.cues : null }); r.from = 'your list'; return withLevels(r, inst, candles, st);
   }
   const aiOn = () => !!(deps.aiAssisted && deps.aiAssisted());
@@ -1215,7 +1215,7 @@ function createTrading(deps) {
     const prefs = { ...ppPrefs(), ...Object.fromEntries(PP_KEYS.filter((k) => inp[k] !== undefined).map((k) => [k, inp[k]])) };
     S.profitPrefs = Object.fromEntries(PP_KEYS.map((k) => [k, prefs[k]])); save();
     const want = parseSymbols(prefs.symbols); let t = tomorrowCache;
-    const stale = !t || !t.rows || (!want.length && (t.studySymbols || '') !== studyPrefs.symbols.map(symOf).join(',')) || (!want.length && t.rows.some((r) => !r.skip && !r.lv)) || (!want.length && !!prefs.includeScanner !== !!t.includeEod);
+    const stale = !t || !t.rows || (inp.reviewNews && t.forDate !== nextSessionDate()) || (!want.length && (t.studySymbols || '') !== studyPrefs.symbols.map(symOf).join(',')) || (!want.length && t.rows.some((r) => !r.skip && !r.lv)) || (!want.length && !!prefs.includeScanner !== !!t.includeEod);
     if (inp.rebuild || stale) { t = await buildTomorrow({ includeEod: !want.length && !!prefs.includeScanner, universe: prefs.universe }); t.includeEod = !want.length && !!prefs.includeScanner; }
     let rows = t.rows;
     if (want.length) {
@@ -1227,7 +1227,25 @@ function createTrading(deps) {
       }
       if (miss.length && !rows.length) throw new Error('No price history for: ' + miss.join(', '));
     }
+    const newsReview = [];
+    if (inp.reviewNews) {
+      await pool(rows, TOMORROW_CONCURRENCY, async (row, index) => {
+        const review = { symbol: row.symbol, exchange: row.exchange || 'NSE', headlines: [], hold: null };
+        try {
+          const feed = await newsFor({ exchange: review.exchange, tradingsymbol: row.symbol, force: true });
+          review.headlines = sentiment.aiPayload(row.symbol, feed.items).headlines.slice(0, 5);
+          const risk = newsLib.eventRisk(feed.items, Date.parse(nextSessionDate() + 'T09:00:00+05:30'));
+          if (feed.stale || feed.errors?.length || !newsSvc.sources.nse)
+            review.hold = 'News coverage incomplete. Review the sources and refresh.';
+          else if (['watch', 'high', 'today'].includes(risk.level) || risk.events.some((event) => event.daysAway === 0))
+            review.hold = risk.notes.join(' ') || 'Material event near the planned entry.';
+        } catch { review.hold = 'News check unavailable.'; }
+        newsReview[index] = review;
+      });
+      rows = rows.filter((_row, index) => !newsReview[index].hold);
+    }
     const p = profitPlan.plan(rows, { ...prefs, limits: guard.limits }); if (!p.ok) return p;
+    if (inp.reviewNews) { p.newsReview = newsReview; p.reviewId = require('crypto').randomUUID(); }
     p.forDate = t.forDate || null; p.at = now(); p.mode = S.mode; p.marketOpen = market.status(now()).session === 'open';
     audit({ kind: 'profitPlan', action: 'build', profit: prefs.profit, maxRiskTrade: prefs.maxRiskTrade, candidates: p.candidates.length, ranking: p.ranking });
     // v0.13: the closing analysis feeds the plan – each candidate shows its closing read; the ones outside the day plan are
@@ -1487,11 +1505,13 @@ function createTrading(deps) {
       log(`⤳ ${pl.tradingsymbol} plan rejected (${cls.plain}) → backup ${next.side} ${next.qty} ${next.symbol} placed (loss at stop ₹${next.lossAtStop.toFixed(2)} ≤ ₹${budget.toFixed(2)}).`, { to: next.symbol, kind: cls.kind });
     } catch (e) { log(`Backup ${next.symbol} for ${pl.tradingsymbol} not placed: ${e.message}`); }
   }
-  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted } = {}) {
+  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted, reviewId } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Placing a plan needs a real click.');
     const p = lastProfitPlan; if (!p || !p.candidates) throw new Error('Build the plan first.');
+    if ((reviewId || p.reviewId) && (reviewId !== p.reviewId || p.mode !== S.mode || p.forDate !== nextSessionDate() || now() - p.at > 10 * 60000))
+      throw new Error('Refresh the news and order preview before placing.');
     if (now() - p.at > 6 * 3600e3) throw new Error('This plan is more than 6 hours old – build it again.');
-    const pick = all ? p.candidates.filter((c) => c.inDayPlan) : p.candidates.filter((c) => (symbols || []).includes(c.symbol));
+    const pick = all ? p.candidates.filter((c) => c.inDayPlan) : p.candidates.filter((c) => ((symbols || []).includes(c.key) || (!reviewId && (symbols || []).includes(c.symbol))));
     if (!pick.length) throw new Error(all ? 'No trade fits your daily risk.' : 'Pick a candidate.');
     for (const c of pick) if (!(c.qty > 0)) throw new Error(`${c.symbol}: not tradable within your limits.`);
     if (S.mode === 'live' && !(await confirmLive(`Place ${pick.length} plan(s) LIVE?`, pick.map((c) => `${c.side} ${c.qty} ${c.symbol} @ ${rupee(c.entry)} · SL ${rupee(c.stop)} · target ${rupee(c.target)} (${c.product === 'MIS' ? 'local OCO' : 'GTT OCO'})`).join('\n') + `\nTotal loss at stops ≈ ₹${Math.round(pick.reduce((x, c) => x + c.lossAtStop, 0))}. ${queue ? 'Entries wait for 09:15. ' : ''}Profit is not guaranteed.`))) throw new Error('Cancelled.');
@@ -1507,7 +1527,7 @@ function createTrading(deps) {
         const pl = await planCreate(input); const armed = await planArm(pl.id, { confirmed: true });
         S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: pl.id, queued: !!queue, at: now(), symbol: c.symbol } };
         // v0.13: queued opening plans get the plan's ranked backups (rejected at the open → next backup inside the same risk)
-        if (queue) S.ppFailover = { ...(S.ppFailover || {}), [pl.id]: { backups: (p.backups || []).slice(0, 8), lossAtStop: c.lossAtStop, attempt: 1, max: 3 } };
+        if (queue) S.ppFailover = { ...(S.ppFailover || {}), [pl.id]: { backups: p.reviewId ? [] : (p.backups || []).slice(0, 8), lossAtStop: c.lossAtStop, attempt: 1, max: 3 } };
         save();
         out.push({ symbol: c.symbol, ok: true, id: pl.id, state: armed.state, key, sent: ppSent(key) }); audit({ kind: 'profitPlan', action: 'place', symbol: c.symbol, qty: c.qty, queue, live: S.mode === 'live' });
       } catch (e) { out.push({ symbol: c.symbol, ok: false, error: e.message }); }

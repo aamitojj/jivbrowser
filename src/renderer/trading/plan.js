@@ -20,6 +20,11 @@
     const rTrade = n(pr.maxRiskTrade, 90, 'Most you accept to lose on ONE trade if the stop-loss hits'); const rDay = n(pr.maxRiskDay, 90, 'Most you accept to lose in the whole day');
     const rr = n(pr.minRR, 56, 'Minimum reward : risk (2 = target is twice as far as the stop)'); const prod = sel([['MIS', 'Intraday (MIS)'], ['CNC', 'Delivery (CNC)']], pr.product);
     const syms = h('input', { type: 'text', value: pr.symbols || '', placeholder: 'optional: INFY, SBIN …', style: 'width:180px', title: 'Leave empty for your watchlist, holdings and positions' });
+    const suggestion = peek?.cache?.nextStock;
+    const usePick = h('button', { disabled: !suggestion?.candidate || suggestion.forDate !== peek?.cache?.forDate, onclick: () => {
+      syms.value = suggestion.candidate.exchange + ':' + suggestion.candidate.symbol;
+      keep(); run(false);
+    } }, 'Plan suggested stock');
     const scan = h('input', { type: 'checkbox', checked: pr.includeScanner !== false }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']], pr.universe);
     const status = h('div', { class: 'mut pp-status' }); const out = h('div', { class: 'pp-out' }); curStatus = status;
     const keep = () => { form = { profit: profit.value, capital: capital.value, maxRiskTrade: rTrade.value, maxRiskDay: rDay.value, minRR: rr.value, product: prod.value, symbols: syms.value, includeScanner: scan.checked, universe: uni.value }; };
@@ -28,14 +33,14 @@
     async function run(rebuild) {
       go.disabled = true; running = true; out.classList.add('busy'); status.replaceChildren(h('span', { class: 'spin' }), ' Reading daily prices, ATR, swing levels, gaps, volume and news…'); paintProgress();
       try {
-        last = await T.invoke('profitPlan', { profit: Number(profit.value), capital: Number(capital.value), maxRiskTrade: Number(rTrade.value), maxRiskDay: Number(rDay.value), minRR: Number(rr.value), product: prod.value, symbols: syms.value, includeScanner: scan.checked, universe: uni.value, rebuild });
+        last = await T.invoke('profitPlan', { profit: Number(profit.value), capital: Number(capital.value), maxRiskTrade: Number(rTrade.value), maxRiskDay: Number(rDay.value), minRR: Number(rr.value), product: prod.value, symbols: syms.value, includeScanner: scan.checked, universe: uni.value, rebuild, reviewNews: true });
         status.textContent = ''; draw();
       } catch (e) { status.textContent = errText(e); } finally { running = false; go.disabled = false; out.classList.remove('busy'); }
     }
     async function place(e, symbols, all, queue, replace = false) {
       const b = e.currentTarget; b.disabled = true;
       try {
-        const r = await T.invoke('profitPlace', { symbols, all, queue, replace, isTrusted: e.isTrusted });
+        const r = await T.invoke('profitPlace', { symbols, all, queue, replace, reviewId: last?.reviewId, isTrusted: e.isTrusted });
         const ok = r.filter((x) => x.ok); const dup = r.filter((x) => x.dup); const bad = r.filter((x) => !x.ok && !x.dup);
         for (const x of [...ok, ...dup]) if (x.key && x.sent) sentMap[x.key] = x.sent;
         if (ok.length) toast(`${queue ? '⏰ Queued for 09:15' : 'Placed'}: ${ok.map((x) => x.symbol).join(', ')} as bracket plan(s) – track them in Orders / Planner.`);
@@ -48,9 +53,9 @@
     // "⏰ Queue for 09:15" is always offered (outside hours it is the only way to send).
     function rowActs(c, closed) {
       const sent = sentOf(c); const off = !(c.qty > 0);
-      if (sent) return [h('span', { class: 'tag ok sent', title: `Plan ${sent.planId} · ${sent.planState}` }, sent.queued ? '⏰ Queued' : '✓ Sent'), h('button', { class: 'link', title: 'You already sent this plan – this places a SECOND one', onclick: (e) => place(e, [c.symbol], false, sent.queued, true) }, 'Place again')];
-      return [closed ? null : h('button', { class: c.side === 'BUY' ? 'buy' : 'sell', disabled: off, title: 'Entry now, then stop-loss + target as OCO', onclick: (e) => place(e, [c.symbol], false, false) }, 'Place'),
-        h('button', { class: closed ? (c.side === 'BUY' ? 'buy' : 'sell') : '', disabled: off, title: 'Hold the entry until 09:15 on the next trading day, then stop-loss + target as OCO', onclick: (e) => place(e, [c.symbol], false, true) }, '⏰ Queue for 09:15')];
+      if (sent) return [h('span', { class: 'tag ok sent', title: `Plan ${sent.planId} · ${sent.planState}` }, sent.queued ? '⏰ Queued' : '✓ Sent'), h('button', { class: 'link', title: 'You already sent this plan – this places a SECOND one', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, sent.queued, true) }, 'Place again')];
+      return [closed ? null : h('button', { class: c.side === 'BUY' ? 'buy' : 'sell', disabled: off, title: 'Entry now, then stop-loss + target as OCO', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, false) }, 'Place'),
+        h('button', { class: closed ? (c.side === 'BUY' ? 'buy' : 'sell') : '', disabled: off, title: 'Hold the entry until 09:15 on the next trading day, then stop-loss + target as OCO', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, true) }, '⏰ Queue for 09:15')];
     }
     function draw() {
       const p = last; if (!p) { out.replaceChildren(); return; }
@@ -76,6 +81,8 @@
         h('td', { class: 'acts' }, rowActs(c, closed),
           h('button', { title: 'Open the order window with these numbers to edit them', disabled: !(c.qty > 0), onclick: () => editInOrder(c) }, 'Edit'))));
       out.replaceChildren(head, notes.length ? h('div', { class: 'pp-notes' }, notes.map((x) => h('div', {}, x))) : null,
+        ...(p.newsReview || []).map((review) => h('details', {}, h('summary', {}, review.exchange + ':' + review.symbol + ' · ' + (review.hold || 'News checked')),
+          ...review.headlines.map((item) => h('p', {}, [item.date, item.source, item.title].filter(Boolean).join(' · '))))),
         p.candidates.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'pp' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Side', 'Entry', 'Stop-loss', 'Target', 'Qty', 'Profit @ target', 'Loss @ SL', 'R:R', 'Margin', 'Conf.', 'Why', ''].map((x, k) => h('th', { class: k >= 3 && k <= 11 ? 'n' : '' }, x)))), h('tbody', {}, rows)))
           : h('div', { class: 'empty' }, 'No symbol has a clear direction right now.'),
         (p.skipped || []).length ? h('details', { class: 'mut sm' }, h('summary', {}, `${p.skipped.length} skipped`), p.skipped.map((x) => h('div', {}, `${x.symbol}: ${x.reason}`))) : null,
@@ -92,7 +99,7 @@
     return card(['🎯 Plan tomorrow', h('span', { class: 'grow' }), h('span', { class: 'advice' }, 'Not guaranteed · not investment advice')],
       h('div', { class: 'row pp-in' }, h('label', {}, 'Profit ₹', profit), h('label', {}, 'Capital ₹', capital), h('label', {}, 'Max risk/trade ₹', rTrade), h('label', {}, 'Max risk/day ₹', rDay), h('label', {}, 'Min R:R 1 :', rr), prod),
       riskWarn,
-      h('div', { class: 'row pp-in' }, h('label', {}, 'Stocks', syms), h('label', { title: 'Also scan the post-close ideas of this index (watchlist + holdings + positions are always included)' }, scan, 'add', uni, 'ideas'), h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Re-read prices and rebuild the next-day list', onclick: () => run(true) }, '↻ fresh data'), go),
+      h('div', { class: 'row pp-in' }, h('label', {}, 'Stocks', syms), usePick, h('label', { title: 'Also scan the post-close ideas of this index (watchlist + holdings + positions are always included)' }, scan, 'add', uni, 'ideas'), h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Re-read prices and rebuild the next-day list', onclick: () => run(true) }, '↻ fresh data'), go),
       status, out);
   };
 })();

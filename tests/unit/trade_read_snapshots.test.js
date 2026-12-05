@@ -326,3 +326,20 @@ test('stock research shares saved public evidence through the active AI provider
   assert.equal((await app.H.studyResearch({ symbol, explain: true })).ai.text, 'Research explained');
   assert.equal(store.readJson('stock-study-research.json', {})['NSE:ABC'].at, at);
 });
+
+test('pre-market manual preview holds a stock on an announced results day', async (t) => {
+  const { NewsService } = require('../../src/main/trading/newsHost');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-order-preview-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, null);
+  const day = '2026-12-04';
+  store.writeJson('trading.json', { tomorrow: { forDate: day, rows: [{ symbol: 'ABC', exchange: 'NSE', lv: {} }] } });
+  t.mock.method(NewsService.prototype, 'forSymbol', async () => ({ items: [{ title: 'Quarterly results', source: 'NSE', category: 'results', eventDate: day }], errors: [] }));
+  const app = createTrading({ store, electron: { ipcMain: {}, session: {}, screen: {} }, userData: dir, now: () => Date.parse(day + 'T08:00:00+05:30') });
+  t.after(() => app.stop());
+  const preview = await app.H.profitPlan({ symbols: 'NSE:ABC', reviewNews: true });
+  assert.match(preview.newsReview[0].hold, /event|results/i);
+  assert.equal(preview.newsReview[0].headlines[0].title, 'Quarterly results');
+  assert.ok(preview.reviewId);
+  assert.deepEqual(preview.candidates, []);
+});
