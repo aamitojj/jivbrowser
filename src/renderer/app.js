@@ -1312,7 +1312,12 @@ function showChatGuide(guide) {
   chatState.guide = { previousId: guide.id, previousStep: guide.step || 0 };
   const answer = guide.finished ? 'You’ve reached the last step. Ask for a step number to review it, or browse Guides.'
     : '**' + guide.title + '**\n\n' + guide.steps.map((line, i) => (guide.step || i + 1) + '. ' + line).join('\n\n');
-  addMsg('assistant', answer, { actions: chatHelpActions() });
+  const actions = chatHelpActions();
+  if (guide.id === 'kite') actions.unshift(el('button', { text: 'Open Zerodha setup', onclick: async () => {
+    try { openModal('Zerodha (Kite Connect)', await kiteCard()); }
+    catch (err) { sys('Could not open Zerodha setup: ' + cleanErr(err), true); }
+  } }));
+  addMsg('assistant', answer, { actions });
   state.history.push({ role: 'assistant', content: answer });
 }
 
