@@ -337,3 +337,10 @@ body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-norma
 .chat-tool-grid button { text-align: left; }
 
 #chat-tools { flex: none; align-self: center; padding: 3px 8px; font-size: 12px; }
+
+#chat-empty #chat-guides { display: block; margin: 10px auto 0; font-size: 12px; font-weight: 500; }
+.chat-guide-search { width: 100%; margin-bottom: 8px; }
+.chat-guide-sections details { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.chat-guide-sections summary { cursor: pointer; font-weight: 600; }
+.chat-guide-sections ol { padding-inline-start: 22px; }
+.chat-guide-sections li + li { margin-top: 5px; }
