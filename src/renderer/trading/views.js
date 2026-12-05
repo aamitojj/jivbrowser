@@ -20,6 +20,78 @@
     if (inst) run(); else out.replaceChildren(h('div', { class: 'mut' }, 'Pick a symbol to analyse its chart, order book, scans and news.'));
   };
 
+  V.study = async (root) => {
+    let chosen = null;
+    let loading = false;
+    const message = h('div', { class: 'mut', role: 'status' });
+    const body = h('div');
+    const progress = h('div', { class: 'mut', role: 'status' });
+    const watch = h('input', { type: 'checkbox', onchange: () => edit({ watchlists: watch.checked }) });
+    const alerts = h('input', { type: 'checkbox', onchange: () => edit({ alerts: alerts.checked }) });
+    const add = h('button', { class: 'pri', disabled: true, onclick: () => edit({ symbol: chosen }) }, 'Add to Study');
+    const scan = h('button', { onclick: async () => {
+      try { draw(await T.invoke('studyRefresh')); message.textContent = ''; }
+      catch (e) { message.textContent = window.J.errText(e); }
+    } }, 'Refresh studies');
+
+    async function edit(options) {
+      try { draw(await T.invoke('studyEdit', options)); message.textContent = ''; }
+      catch (e) { message.textContent = window.J.errText(e); await load(); }
+    }
+    const number = (x, dp = 2) => Number.isFinite(x) ? x.toFixed(dp) : '–';
+    const ratio = (x) => Number.isFinite(x) ? number(x) + '×' : '–';
+    function timeline(item, rows) {
+      showModal(item.tradingsymbol + ' study history', table(['Session', 'Close', 'High', 'Low', 'Volume', 'Volume vs 20 days', 'ATR', 'RSI'],
+        rows.map((s) => h('tr', {}, ...[s.session, inr(s.close), inr(s.high), inr(s.low), compactVolume(s.volume), ratio(s.relativeVolume), number(s.atr), number(s.rsi, 1)].map((text) => h('td', {}, text)))),
+        'History appears after completed sessions are studied.'));
+    }
+    const compactVolume = (x) => Number.isFinite(x) ? window.J.compact(x) : '–';
+    function draw(state) {
+      const { rows, expectedSession, omitted, limit, available, progress: p } = state;
+      watch.checked = state.watchlists;
+      alerts.checked = state.alerts;
+      scan.disabled = !available || !!p?.running || !rows.length;
+      const update = p?.running ? `Studying ${p.symbol || 'stocks'} · ${p.done}/${p.total}` : p?.error ? p.error :
+        p ? `Saved ${p.saved}/${p.total} studies for ${p.session}.` : '';
+      progress.textContent = [update, !available ? 'Connect Kite for fresh charts and live observations.' : '', omitted ? `${omitted} watchlist symbols are outside the ${limit}-stock limit.` : ''].filter(Boolean).join(' ');
+      if (body.contains(document.activeElement)) return;
+      body.replaceChildren(table(['Stock', 'Study date', 'Close / SMA20', 'High / Low', 'ATR / RSI', 'Daily volume', 'Live read', 'Review'],
+        rows.map(({ item, manual, snapshot: s, history, live }) => h('tr', {},
+          h('td', {}, h('b', {}, item.tradingsymbol), h('div', { class: 'mut' }, item.exchange + (manual ? ' · Study list' : ' · Watchlist'))),
+          h('td', {}, s ? s.session : 'Awaiting study', s && s.session !== expectedSession ? h('div', { class: 'warn' }, 'Older session') : null),
+          h('td', {}, s ? inr(s.close) + ' / ' + inr(s.sma20) : '–'),
+          h('td', {}, s ? inr(s.high) + ' / ' + inr(s.low) : '–'),
+          h('td', {}, s ? number(s.atr) + ' / ' + number(s.rsi, 1) : '–'),
+          h('td', {}, s ? compactVolume(s.volume) + ' · ' + ratio(s.relativeVolume) : '–'),
+          h('td', {}, live ? h('div', {}, inr(live.price) + ' · ' + live.range, h('div', { class: 'mut' },
+            (live.volumePace == null ? 'Volume pace unavailable' : ratio(live.volumePace) + ' usual pace') + ' · ' + tm(live.at))) : '–'),
+          h('td', {}, h('button', { onclick: () => { S.selected = item; go('chart'); } }, 'Chart'),
+            h('button', { onclick: () => { S.selected = item; go('intel'); } }, 'Setup'),
+            h('button', { disabled: !history.length, onclick: () => timeline(item, history) }, 'History'),
+            manual ? h('button', { title: 'Remove from Study list', onclick: () => edit({ symbol: item, remove: true }) }, 'Remove') : null))),
+        'Add a stock or include your watchlists to start studying.'));
+    }
+    async function load() {
+      if (loading || S.tab !== 'study') return;
+      loading = true;
+      try {
+        const result = await T.invoke('studyStatus');
+        if (root.isConnected && S.tab === 'study') draw(result);
+      } catch (e) { message.textContent = window.J.errText(e); }
+      finally { loading = false; }
+    }
+    root.append(card('Stock Study',
+      h('div', { class: 'row' }, symbolPicker((item) => { chosen = item; add.disabled = !item; }, 'Search NSE or BSE equity'), add, scan),
+      h('div', { class: 'row' }, h('label', {}, watch, ' Include watchlists'), h('label', {}, alerts, ' Alert on prior high or low breaks')),
+      h('p', { class: 'mut' }, 'Jiv studies completed sessions with Kite connected. Live volume pace compares today with the same time in previous sessions. Use Setup to review a trade or prepare a rule.'),
+      message, progress, body));
+    await load();
+    const timer = setInterval(() => {
+      if (!root.isConnected || S.tab !== 'study') clearInterval(timer);
+      else if (!document.hidden) load();
+    }, 5000);
+  };
+
   V.rules = async (root) => {
     const rules = (await call('state')).rules;
     let inst = S.selected; const name = h('input', { placeholder: 'Rule name' }); const side = sel(['BUY', 'SELL']); const qty = num(1, 70); const prod = sel(['MIS', 'CNC', 'NRML']); const ot = sel(['LIMIT', 'MARKET', 'SL']); const lp = num('', 90); const tp = num('', 90); const logic = sel(['AND', 'OR']);
