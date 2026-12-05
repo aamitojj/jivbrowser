@@ -1,0 +1,98 @@
+name: Publish Jiv Browser 0.13.3
+
+on:
+  push:
+    branches: ['release/v0.13.3']
+
+concurrency:
+  group: publish-jivbrowser-v0.13.3
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+  RELEASE_COMMIT: '0aed7c6b30531ee811d3c080f4664beab30f8b73'
+  TAG: 'v0.13.3'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+  ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+
+jobs:
+  release:
+    name: Build & publish Windows release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Cache Electron / electron-builder downloads
+        uses: actions/cache@v5
+        with:
+          path: .cache
+          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: electron-${{ runner.os }}-
+      - run: npm ci --no-audit --no-fund
+      - name: Check release commit and package version
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          test "v$v" = "$TAG"
+      - run: npm test
+      - name: Find or install NSIS (makensis)
+        shell: pwsh
+        run: ./.github/scripts/ensure-makensis.ps1
+      - name: Write optional update-signing key
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: ./.github/scripts/signing-key.ps1
+      - name: Fetch Tor expert bundle (pinned version + SHA-256, from dist.torproject.org)
+        run: node scripts/fetch-tor.js win-x64
+      - run: npm run dist:win
+      - run: npm run dist:installer
+      - name: Remove signing key
+        if: always()
+        shell: pwsh
+        run: if ($env:JIV_SIGNING_KEY) { Remove-Item -Force -ErrorAction SilentlyContinue $env:JIV_SIGNING_KEY }
+      - name: Verify installer, tag and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          setup="Jiv-Browser-Setup-${TAG#v}.exe"
+          test -s "dist/$setup"
+          test -s "dist/$setup.sha256"
+          test -s dist/latest.yml
+          (cd dist && sha256sum -c "$setup.sha256")
+          node -e 'const fs = require("node:fs"); const feed = require("js-yaml").load(fs.readFileSync("dist/latest.yml", "utf8")); const name = process.argv[1]; const sum = require("node:crypto").createHash("sha512").update(fs.readFileSync("dist/" + name)).digest("base64"); if (feed.path !== name || feed.version !== process.env.TAG.slice(1) || feed.sha512 !== sum) process.exit(1)' "$setup"
+
+          if gh release view "$TAG" --json isDraft --jq .isDraft | grep -qx false; then
+            echo "::error::Release $TAG is already published."
+            exit 1
+          fi
+          if ! tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null); then
+            tag_sha=$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$RELEASE_COMMIT" --jq '.object.sha')
+          fi
+          test "$tag_sha" = "$RELEASE_COMMIT"
+
+          awk '/^## / { if (++n == 2) exit; next } n == 1 { print }' CHANGELOG.md > "$RUNNER_TEMP/jiv-release-notes.md"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "Jiv Browser ${TAG#v}" --notes-file "$RUNNER_TEMP/jiv-release-notes.md" --draft
+          fi
+          shopt -s nullglob
+          files=(dist/*.exe dist/*.zip dist/*.sha256 dist/*.sig.json dist/latest.yml)
+          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
