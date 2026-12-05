@@ -371,6 +371,38 @@ function createTrading(deps) {
     }
     if ((acts || []).length) save();
   }
+  async function reviewSession(explain) {
+    const mode = S.mode;
+    if (mode === 'live' && !kite) throw new Error('Connect Kite to review live executions.');
+    const date = market.ist(now()).date;
+    const orders = mode === 'live' ? await kite.orders() : paperOrderList();
+    const refs = new Map(S.journal.filter((e) => e.mode === mode && e.source !== 'manual' && e.expected > 0).map((e) => [String(e.order_id), e.expected]));
+    for (const [id, tracked] of exec.tracked) {
+      if (!!tracked.live === (mode === 'live') && tracked.expected > 0) refs.set(String(id), tracked.expected);
+    }
+    const rows = require('../../shared/trading/executionReview').executionReview(orders, refs, date);
+    let note = '';
+    if (explain && rows.length) {
+      const provider = tradeAi().level !== 'off' && activeProvider();
+      if (!provider) note = 'Enable Trade AI and connect a provider to get an explanation.';
+      else {
+        const facts = {
+          adverseSlippage: rows.some((x) => x.slip > 0), favourableSlippage: rows.some((x) => x.slip < 0),
+          partialFills: rows.some((x) => x.qty < x.requested), missingReference: rows.some((x) => x.slip == null),
+          estimatedFeesAvailable: rows.some((x) => x.fees != null),
+        };
+        try {
+          const reply = await providers.chat(provider, null, [
+            { role: 'system', content: 'Explain the observed execution conditions in two plain sentences. Discuss only true flags. No numbers, orders, predictions or claims about causes.' },
+            { role: 'user', content: JSON.stringify(facts) },
+          ], { temperature: 0.1, maxTokens: 200, timeoutMs: 20000 });
+          note = String(reply.text || '').trim();
+          if (!note || /\d/.test(note) || note.length > 700) note = 'No usable AI explanation returned.';
+        } catch { note = 'AI explanation unavailable.'; }
+      }
+    }
+    return { rows, mode, date, note };
+  }
   function addJournal(e) { S.journal.push(e); if (S.journal.length > 5000) S.journal.shift(); save(); }
 
   // ---------- kill switch ----------
@@ -1299,7 +1331,7 @@ function createTrading(deps) {
     charges: (o) => charges.calc(o), positionSize: (o) => charges.positionSize(o), thinCap: (o) => universe.thinCap(o),
     backtest: async ({ rule, interval, days, slippagePct }) => { const inst = findSym(rule.exchange, rule.tradingsymbol); if (!inst) throw new Error('Pick a symbol'); const c = await history(inst.instrument_token, interval || 'day', days || 365); return backtest.run(c, rule, { slippagePct, exchange: inst.exchange }); },
     optionChain: async ({ name, expiry }) => { const ch = options.chainInstruments(instruments, String(name || '').toUpperCase(), expiry); if (!ch.list.length) throw new Error('No options found (log in so the instrument list loads).'); const strikes = ch.list; const q = await quotes(strikes.map((i) => `${i.exchange}:${i.tradingsymbol}`)); let spot = null; try { const sq = await kite.ltp([name === 'NIFTY' ? 'NSE:NIFTY 50' : name === 'BANKNIFTY' ? 'NSE:NIFTY BANK' : 'NSE:' + name]); spot = Object.values(sq)[0].last_price; } catch { spot = null; } return { ...options.build(strikes, q, spot), expiries: ch.expiries, expiry: ch.expiry, spot }; },
-    journal: () => ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
+    journal: (options = {}) => options.executionReview ? reviewSession(!!options.explain) : ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
     journalAdd: (e) => { addJournal({ ts: now(), mode: S.mode, ...e, source: 'manual' }); return true; },
     journalExport: async () => { const r = await dialog.showSaveDialog(twin, { title: 'Export trade journal', defaultPath: `jiv-journal-${market.ist(now()).date}.csv`, filters: [{ name: 'CSV', extensions: ['csv'] }] }); if (r.canceled || !r.filePath) return { canceled: true }; fs.writeFileSync(r.filePath, journal.toCsv(S.journal)); return { file: r.filePath }; },
     preopenScan: (o) => preopenScan(o || {}), eodScan: (o) => eodScan(o || {}),
