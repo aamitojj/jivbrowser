@@ -32,3 +32,15 @@ test('compares fresh exchange volume to the same time in complete historic sessi
   assert.equal(study.observe(result, { ...tick, exchange_timestamp: stamp('2026-12-07', '15:35') }, stamp('2026-12-07', '15:35')), null);
   assert.deepEqual(study.summarize(daily, candles(days[0], 75, 10), '2026-12-04').cumulative, []);
 });
+
+test('next-session selection compares relative volume across share prices using only completed data', () => {
+  const { volumeCandidate } = require('../../src/shared/trading/tomorrow');
+  const inst = { exchange: 'NSE', tradingsymbol: 'TEST' };
+  for (const price of [5, 50, 5000]) {
+    const candles = Array.from({ length: 22 }, (_, i) => ({ time: Date.UTC(2026, 10, 1 + i) / 1000,
+      close: price * (i >= 20 ? 1.01 : 1), volume: i === 20 ? 250 : 100 }));
+    assert.equal(volumeCandidate(inst, candles, '2026-11-21').relativeVolume, 2.5);
+    assert.equal(volumeCandidate(inst, candles, '2026-11-23'), null);
+    assert.equal(volumeCandidate(inst, candles.slice(2), '2026-11-21'), null);
+  }
+});

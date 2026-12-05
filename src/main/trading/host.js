@@ -1143,23 +1143,42 @@ function createTrading(deps) {
       try {
         const seen = new Map(); const addInst = (i, from) => { if (i && !seen.has(i.instrument_token)) seen.set(i.instrument_token, { inst: i, from }); };
         const studySymbols = studyPrefs.symbols.map(symOf).join(',');
-        for (const it of studyPrefs.symbols) addInst(findSym(it.exchange, it.tradingsymbol), 'stock study');
-        for (const w of S.watchlists) for (const it of w.items) addInst(findSym(it.exchange, it.tradingsymbol), 'watchlist');
+        for (const it of studyPrefs.symbols) addInst(findSym(it.exchange, it.tradingsymbol) || it, 'stock study');
+        for (const w of S.watchlists) for (const it of w.items) addInst(findSym(it.exchange, it.tradingsymbol) || it, 'watchlist');
         if (kite) { try { for (const hl of await kite.holdings()) addInst(findSym(hl.exchange, hl.tradingsymbol), 'holding'); } catch { /* ignore */ } }
         for (const p of paper.positions()) addInst(findSym((p.exchange || 'NSE'), p.tradingsymbol), 'position');
         const warn = [];
         if (includeEod) { prog({ phase: 'scanner' }); try { const e = await eodScan({ universe: uni, top: 10 }); for (const r of [...e.buys, ...e.sells]) addInst(findSym('NSE', r.symbol), 'scanner'); } catch (e) { warn.push('Post-close scanner: ' + e.message); } }
         const cues = await Promise.race([globalCues(), new Promise((r) => { const tt = setTimeout(() => r(null), 6000); if (tt.unref) tt.unref(); })]);
+        const completed = stockStudy.lastCompletedSession(now());
+        const forDate = nextSessionDate();
+        const today = market.ist(now()).date;
+        const select = completed && completed <= today && today < forDate &&
+          (completed === today || market.isHoliday(today) || [0, 6].includes(market.ist(now()).dow));
+        const candidates = [];
         const list = [...seen.values()].slice(0, 60); const rows = new Array(list.length); let done = 0;
         prog({ phase: 'symbols', done: 0, total: list.length });
         await pool(list, TOMORROW_CONCURRENCY, async ({ inst, from }, k) => {
           try {
-            let candles = []; try { candles = await history(inst.instrument_token, 'day', 400); } catch (e) { rows[k] = { symbol: inst.tradingsymbol, skip: true, reason: e.message }; return; }
+            let candles = [];
+            try { candles = await history(inst.instrument_token, 'day', 400); } catch { /* imported daily candles may be available */ }
+            const imported = importedStudies[symOf(inst)]?.candles || [];
+            if (select && !sim.isDemoToken(inst.instrument_token)) {
+              const candidate = tomorrowLib.volumeCandidate(inst, candles, completed) || tomorrowLib.volumeCandidate(inst, imported, completed);
+              if (candidate) candidates.push(candidate);
+            }
+            if (!candles.length) candles = imported;
+            if (!candles.length) { rows[k] = { symbol: inst.tradingsymbol, skip: true, reason: 'No daily history' }; return; }
             let st = null; try { st = await makeSetup({ exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, candles, newsTimeoutMs: 4000 }); } catch { st = null; }
             const r = tomorrowLib.row({ inst, candles, setup: st, risk: st && st.risk ? st.risk : null, cues }); r.from = from; withLevels(r, inst, candles, st); rows[k] = r;
           } finally { done++; prog({ done, current: inst.tradingsymbol }); }
         });
         const t = tomorrowLib.build({ rows: rows.filter(Boolean), cues, at: now(), session: market.ist(now()).date }); t.warn = warn; t.forDate = nextSessionDate(); t.includeEod = !!includeEod;
+        if (select) {
+          candidates.sort((a, b) => b.relativeVolume - a.relativeVolume || a.symbol.localeCompare(b.symbol) || a.exchange.localeCompare(b.exchange));
+          S.nextStock = { session: completed, forDate, candidate: candidates[0] || null };
+        }
+        t.nextStock = S.nextStock?.forDate >= today ? S.nextStock : null;
         t.studySymbols = studySymbols;
         t.buildMs = Date.now() - t0; t.maxStallMs = stopLag();
         if (QA.marketOpen || QA.seed || QA.marketClosed) console.log(`[jiv-trade] next-day build (${reason}): ${list.length} symbols in ${(t.buildMs / 1000).toFixed(1)} s, max main-thread stall ${t.maxStallMs} ms`);
@@ -1569,7 +1588,7 @@ function createTrading(deps) {
   /** Current stop / target of each open position (for the Positions page). */
   async function exitLegs() { return exitLegsLib.legsMap((await H.orders()) || [], exitOverride, now()); }
   function nextSessionDate() { const x0 = market.ist(now()); const started = (x0.dow !== 0 && x0.dow !== 6 && !market.isHoliday(x0.date) && x0.min >= 9 * 60 + 15) || market.qaState().closed; /* QA market-closed: the next session is the next trading day */ /* before 09:15 the next session is today; once it has started, it is the next trading day */ let t = now() + (started ? 86400e3 : 0); for (let i = 0; i < 10; i++, t += 86400e3) { const x = market.ist(t); if (x.dow !== 0 && x.dow !== 6 && !market.isHoliday(x.date)) return x.date; } return null; }
-  function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (tomorrowCache && tomorrowCache.session === x.date) return; buildTomorrow({}).catch(() => {}); }
+  function autoTomorrow() { const x = market.ist(now()); if (x.dow === 0 || x.dow === 6 || market.isHoliday(x.date)) return; if (x.min < 15 * 60 + 45) return; if (S.nextStock?.session === x.date) return; buildTomorrow({}).catch(() => {}); }
 
   function fastStatus() {
     const k = kite; return { oneClick, exitHow: S.fast.exitHow, exitLimitPct: S.fast.exitLimitPct, exitMaxOps: guard.limits.exitMaxOps, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps, marketProtection: S.marketProtection, mock: !!MOCK_KITE, mode: S.mode, loggedIn: !!k, desk: desk.status(), clockOffset: timeSync ? Math.round(timeSync.offset) : null, clockSource: timeSync ? timeSync.source : null,

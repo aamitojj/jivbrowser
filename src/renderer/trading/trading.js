@@ -593,6 +593,13 @@
     root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, h('button', { onclick: () => go('study') }, 'Stock Study'), rebuild), status);
     if (J.profitPlanCard) root.append(await J.profitPlanCard());
     if (!tomorrow || !tomorrow.rows) { root.append(card(null, h('div', { class: 'empty' }, 'The next-day list is built automatically after 15:45 IST on trading days from your watchlists, holdings and positions. Click "Build next-day list" to build it now.'))); return; }
+    const pick = tomorrow.nextStock;
+    if (pick && pick.forDate >= new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })) {
+      const stock = pick.candidate;
+      root.append(card('Stock selected for ' + pick.forDate, stock
+        ? stock.exchange + ' · ' + stock.symbol + ' · close ' + inr(stock.close) + ' · volume ' + stock.relativeVolume.toFixed(2) + '× its 20-session average'
+        : 'No stock qualified on ' + pick.session + '.'));
+    }
     const c = tomorrow.cues || {};
     root.append(h('div', { class: 'grid g4' },
       stat('GIFT NIFTY', c.gift ? inr(c.gift.last) : '–', c.gift ? `${pct(c.gift.pct)} · ${c.gift.time || ''}` : 'not available', c.gift ? cls(c.gift.pct) : ''),

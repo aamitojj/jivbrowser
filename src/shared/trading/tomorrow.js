@@ -55,4 +55,15 @@ function build({ rows, cues, at, session }) {
   calendar.sort((a, b) => (a.daysAway ?? 9) - (b.daysAway ?? 9));
   return { at, session, cues, rows: ok, skipped: rows.filter((r) => r.skip).map((r) => ({ symbol: r.symbol, reason: r.reason })), calendar, counts: { bullish: ok.filter((r) => r.bias === 'Bullish').length, bearish: ok.filter((r) => r.bias === 'Bearish').length, neutral: ok.filter((r) => r.bias === 'Neutral').length, plans: ok.filter((r) => r.plan).length }, label: 'Ideas, not investment advice.' };
 }
-module.exports = { globalCues, row, build, sideOf };
+function volumeCandidate(inst, candles, session) {
+  if (!['NSE', 'BSE'].includes(inst.exchange) || (inst.instrument_type && inst.instrument_type !== 'EQ')) return null;
+  const market = require('./market');
+  const bars = candles.filter((bar) => market.ist(bar.time * 1000).date <= session).slice(-21);
+  const last = bars.at(-1);
+  if (bars.length !== 21 || market.ist(last.time * 1000).date !== session ||
+      !bars.every((bar) => bar.close > 0 && Number.isFinite(bar.volume) && bar.volume >= 0)) return null;
+  const average = bars.slice(0, -1).reduce((sum, bar) => sum + bar.volume, 0) / 20;
+  if (!average || last.close <= bars.at(-2).close || last.volume <= average) return null;
+  return { symbol: inst.tradingsymbol, exchange: inst.exchange, close: last.close, relativeVolume: last.volume / average };
+}
+module.exports = { volumeCandidate, globalCues, row, build, sideOf };
