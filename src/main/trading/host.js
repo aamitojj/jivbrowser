@@ -282,7 +282,7 @@ function createTrading(deps) {
   const findSym = (exchange, ts) => sim.DEMO.find((d) => d.tradingsymbol === ts) || instruments.find((i) => i.exchange === (exchange || 'NSE') && i.tradingsymbol === ts) || null;
 
   // ---------- ticker ----------
-  const wanted = () => { const set = new Set(posSubs); for (const w of S.watchlists) for (const it of w.items) set.add(Number(it.instrument_token)); for (const r of engine.list()) set.add(Number(r.instrument_token)); for (const p of planner.list()) if (p.instrument_token) set.add(Number(p.instrument_token)); for (const a of S.alerts) set.add(Number(a.instrument_token)); return [...set].filter(Boolean); };
+  const wanted = () => { const set = new Set(posSubs); for (const i of studyPrefs.symbols) set.add(Number(i.instrument_token)); for (const w of S.watchlists) for (const it of w.items) set.add(Number(it.instrument_token)); for (const r of engine.list()) set.add(Number(r.instrument_token)); for (const p of planner.list()) if (p.instrument_token) set.add(Number(p.instrument_token)); for (const a of S.alerts) set.add(Number(a.instrument_token)); return [...set].filter(Boolean); };
   function startTicker() {
     if (!kite || ticker) return; const s = secrets();
     ticker = new TickerConn({ apiKey: s.apiKey, accessToken: s.accessToken, ...(MOCK_KITE && MOCK_KITE.ws ? { url: MOCK_KITE.ws } : {}), onTicks: (ts) => onTicks(ts), onText: (m) => { if (m.type === 'order') exec.onKiteOrder(m.data); else if (m.type === 'error') push('trd:notice', { level: 'warn', text: 'Kite: ' + m.data }); }, onStatus: (st) => { tickerStatus = st; push('trd:ticker', st); if (st.state === 'auth-failed') { notify('Kite WebSocket refused the session', 'WebSocket needs the paid Kite Connect plan and a valid login.', true); } } });
@@ -290,7 +290,7 @@ function createTrading(deps) {
   }
   function stopTicker() { if (ticker) ticker.close(); ticker = null; tickerStatus = { state: 'off' }; push('trd:ticker', tickerStatus); }
   function resubscribe() { if (ticker) ticker.subscribe(wanted(), 'full'); }
-  function startDemo() { if (demoTimer) return; demoTimer = setInterval(() => { const demoTokens = new Set(wanted().filter((t) => t >= 9000000)); const ts = sim.DEMO.filter((d) => demoTokens.has(d.instrument_token)).map((d) => ({ ...feed.next(d, now()), recv_ts: now() })); if (ts.length) onTicks(ts); }, 1000); if (demoTimer.unref) demoTimer.unref(); }
+  function startDemo() { if (demoTimer) return; demoTimer = setInterval(() => { const demoTokens = new Set(wanted().filter(sim.isDemoToken)); const ts = sim.DEMO.filter((d) => demoTokens.has(d.instrument_token)).map((d) => ({ ...feed.next(d, now()), recv_ts: now() })); if (ts.length) onTicks(ts); }, 1000); if (demoTimer.unref) demoTimer.unref(); }
 
   let pnlAt = 0;
   function onTicks(ticks) {
@@ -445,18 +445,151 @@ function createTrading(deps) {
   async function history(token, interval = 'minute', days = 5) {
     const inst = tokenMap.get(Number(token)); if (!inst) throw new Error('Unknown instrument');
     const secMap = { minute: 60, '3minute': 180, '5minute': 300, '15minute': 900, '30minute': 1800, '60minute': 3600, day: 86400 };
-    if (Number(token) >= 9000000) return feed.candles(inst, interval === 'day' ? 250 : 375, secMap[interval] || 60, now());
+    if (sim.isDemoToken(token)) return feed.candles(inst, interval === 'day' ? 250 : 375, secMap[interval] || 60, now());
     if (!kite) throw new Error('Log in to Kite for historical data (needs the Kite Connect plan).');
     const f = (d) => new Date(d + 5.5 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await kite.historical(token, interval, f(now() - days * 86400e3), f(now()));
     return parseCandles(rows);
   }
+  const stockStudy = require('../../shared/trading/stockStudy');
+  const studyFile = 'trading-stock-study.json';
+  const savedStudy = store.readJson(studyFile, {}) || {};
+  const studyPrefs = { symbols: Array.isArray(savedStudy.symbols) ? savedStudy.symbols.slice(0, stockStudy.LIMIT) : [], watchlists: savedStudy.watchlists !== false, alerts: savedStudy.alerts === true };
+  let studies = savedStudy.studies && typeof savedStudy.studies === 'object' ? savedStudy.studies : {};
+  let studyJob = null;
+  let studyProgress = null;
+  let studyRetryAt = 0;
+  const persistStudy = () => store.writeJson(studyFile, { ...studyPrefs, studies });
+  const studyEquity = (i) => i && ['NSE', 'BSE'].includes(i.exchange) && i.instrument_token > 0 && !sim.isDemoToken(i.instrument_token) && (!i.instrument_type || i.instrument_type === 'EQ');
+  function studyUniverse() {
+    const items = new Map();
+    const add = (item, manual) => {
+      if (!item || items.has(symOf(item))) return;
+      const cached = tokenMap.get(Number(item.instrument_token));
+      const i = cached && symOf(cached) === symOf(item) ? cached : findSym(item.exchange, item.tradingsymbol) || item;
+      if (studyEquity(i)) items.set(symOf(i), { item: i, manual });
+    };
+    for (const item of studyPrefs.symbols) add(item, true);
+    if (studyPrefs.watchlists) for (const list of S.watchlists) for (const item of list.items) add(item, false);
+    const rows = [...items.values()].slice(0, stockStudy.LIMIT);
+    return { rows, omitted: items.size - rows.length };
+  }
+  function studyStatus() {
+    const at = now();
+    const { rows, omitted } = studyUniverse();
+    return {
+      watchlists: studyPrefs.watchlists, alerts: studyPrefs.alerts, omitted, limit: stockStudy.LIMIT, expectedSession: stockStudy.lastCompletedSession(at),
+      available: !!kite, progress: studyProgress,
+      rows: rows.map(({ item, manual }) => {
+        const history = studies[symOf(item)] || [];
+        const snapshot = history.at(-1) || null;
+        const live = kite && tickerStatus.state === 'connected' ? stockStudy.observe(snapshot, lastTick.get(Number(item.instrument_token)), at) : null;
+        const clean = ({ cumulative, ...v }) => v;
+        return { item, manual, snapshot: snapshot && clean(snapshot), history: history.slice(-10).reverse().map(clean), live };
+      }),
+    };
+  }
+  function studyEdit({ symbol, remove, watchlists, alerts } = {}) {
+    if (typeof alerts === 'boolean') studyPrefs.alerts = alerts;
+    if (typeof watchlists === 'boolean') studyPrefs.watchlists = watchlists;
+    if (symbol) {
+      const { exchange, tradingsymbol } = symbol;
+      const key = symOf(symbol);
+      if (remove) studyPrefs.symbols = studyPrefs.symbols.filter((i) => symOf(i) !== key);
+      else if (!studyPrefs.symbols.some((i) => symOf(i) === key)) {
+        const i = findSym(exchange, tradingsymbol);
+        if (!studyEquity(i)) throw new Error('Choose a recognised NSE or BSE equity.');
+        if (studyPrefs.symbols.length >= stockStudy.LIMIT) throw new Error('The study list is full.');
+        studyPrefs.symbols.push({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: i.instrument_token });
+      }
+    }
+    persistStudy();
+    studyRetryAt = 0;
+    resubscribe();
+    return studyStatus();
+  }
+  function startStudy({ manual = false } = {}) {
+    if (studyJob) return studyStatus();
+    if (!kite) {
+      if (manual) throw new Error('Connect Kite to refresh stock studies.');
+      return null;
+    }
+    const session = stockStudy.lastCompletedSession(now());
+    if (!session) return null;
+    const connection = kite;
+    const { rows } = studyUniverse();
+    const queue = rows.filter(({ item }) => manual || (studies[symOf(item)]?.at(-1)?.session !== session || !studies[symOf(item)]?.at(-1)?.baselineSessions));
+    if (!queue.length) return studyStatus();
+    studyProgress = { session, done: 0, saved: 0, total: queue.length, running: true };
+    studyJob = (async () => {
+      const updated = new Map();
+      for (const { item } of queue) {
+        if (kite !== connection || !started || (!manual && ['open', 'pre-open'].includes(market.status(now(), 'NSE').session))) break;
+        const key = symOf(item);
+        studyProgress.symbol = item.tradingsymbol;
+        try {
+          const daily = await history(item.instrument_token, 'day', 90);
+          if (kite !== connection || !started) break;
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          if (kite !== connection || !started) break;
+          let intraday = [];
+          try { intraday = await history(item.instrument_token, '5minute', 18); } catch { /* daily study remains available */ }
+          if (kite !== connection || !started) break;
+          let snapshot = stockStudy.summarize(daily, intraday, session);
+          const old = studies[key]?.at(-1);
+          if (snapshot) {
+            if (!snapshot.cumulative.length && old?.cumulative?.length && old.session === session) {
+              snapshot = { ...snapshot, cumulative: old.cumulative, baselineSessions: old.baselineSessions };
+            }
+            updated.set(key, [...(studies[key] || []).filter((row) => row.session < session), { ...snapshot, updatedAt: now() }].slice(-20));
+            studyProgress.saved++;
+          }
+        } catch { /* failed symbols retain their previous study */ }
+        studyProgress.done++;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      const active = new Set(studyUniverse().rows.map(({ item }) => symOf(item)));
+      studies = Object.fromEntries([...new Map([...Object.entries(studies), ...updated])].filter(([key]) => active.has(key)));
+      persistStudy();
+    })().catch((e) => { studyProgress.error = String(e.message || e); }).finally(() => {
+      studyProgress.running = false;
+      studyProgress.symbol = null;
+      studyJob = null;
+    });
+    return studyStatus();
+  }
+  let lastStudyAlertScan = 0;
+  let studyAlertSession = null;
+  const studyAlerts = new Set();
+  function monitorStudy() {
+    const at = now();
+    if (!studyPrefs.alerts || !kite || tickerStatus.state !== 'connected' || at - lastStudyAlertScan < 5000 || market.status(at, 'NSE').session !== 'open') return;
+    lastStudyAlertScan = at;
+    const session = market.ist(at).date;
+    if (session !== studyAlertSession) { studyAlerts.clear(); studyAlertSession = session; }
+    for (const { item } of studyUniverse().rows) {
+      const id = symOf(item);
+      const signal = stockStudy.observe(studies[id]?.at(-1), lastTick.get(Number(item.instrument_token)), at);
+      if (!signal || signal.range === 'Inside prior range') continue;
+      const key = id + ':' + signal.range;
+      if (studyAlerts.has(key)) continue;
+      studyAlerts.add(key);
+      notify('Stock Study · ' + item.tradingsymbol, signal.range + ' at ' + rupee(signal.price) + (signal.volumePace == null ? '' : ' · ' + signal.volumePace + '× usual volume pace'));
+    }
+  }
+  function autoStudy() {
+    if (!kite || studyJob || now() < studyRetryAt) return;
+    if (['open', 'pre-open', 'closing'].includes(market.status(now(), 'NSE').session)) return;
+    studyRetryAt = now() + 20 * 60e3;
+    startStudy();
+  }
+
   // Offline candle data is available only to charts and backtests.
   const savedHistoryFile = 'trade-history.json';
   let savedHistory = store.readJson(savedHistoryFile, {}) || {};
   async function viewHistory(token, interval, days) {
     const inst = tokenMap.get(Number(token));
-    if (!inst || Number(token) >= 9000000) return { candles: await history(token, interval, days), savedAt: null };
+    if (!inst || sim.isDemoToken(token)) return { candles: await history(token, interval, days), savedAt: null };
     const key = JSON.stringify([Number(token), inst.exchange, inst.tradingsymbol, interval, Number(days)]);
     try {
       const candles = await history(token, interval, days);
@@ -625,7 +758,7 @@ function createTrading(deps) {
     const data = marketBrief({
       instrument: inst, at, session: market.status(at, inst.exchange),
       daily: historyEntry?.daily || [], intraday: historyEntry?.intraday || [],
-      tick: lastTick.get(key), simulated: key >= 9000000,
+      tick: lastTick.get(key), simulated: sim.isDemoToken(key),
     });
     const hasData = data.quote || data.daily || data.intraday;
     return {
@@ -687,7 +820,7 @@ function createTrading(deps) {
     return { symbol: ts, name, bseCode: bse && bse.exchange_token ? String(bse.exchange_token) : null, inst };
   }
   async function newsFor({ exchange, tradingsymbol, force }) {
-    if (Number((findSym(exchange, tradingsymbol) || {}).instrument_token) >= 9000000) return { symbol: tradingsymbol, items: [], errors: [{ source: 'demo', error: 'Demo symbols have no news.' }], sentiment: sentiment.aggregate([]), risk: newsLib.eventRisk([], now()), at: now() };
+    if (sim.isDemoToken((findSym(exchange, tradingsymbol) || {}).instrument_token)) return { symbol: tradingsymbol, items: [], errors: [{ source: 'demo', error: 'Demo symbols have no news.' }], sentiment: sentiment.aggregate([]), risk: newsLib.eventRisk([], now()), at: now() };
     return newsSvc.forSymbol(companyOf(exchange, tradingsymbol), { force });
   }
   async function newsAi({ exchange, tradingsymbol }) {
@@ -865,7 +998,7 @@ function createTrading(deps) {
   }
   async function stockDetail({ exchange, tradingsymbol }) {
     const inst = findSym(exchange || 'NSE', String(tradingsymbol || '').toUpperCase()); if (!inst) throw new Error('Pick a symbol from search.');
-    const tok = Number(inst.instrument_token); const isDemo = tok >= 9000000; const warn = [];
+    const tok = Number(inst.instrument_token); const isDemo = sim.isDemoToken(tok); const warn = [];
     let candles = []; try { candles = await history(tok, 'day', 400); } catch (e) { warn.push('History: ' + e.message); }
     let quote = null; if (!isDemo && kite) { try { quote = (await kite.quote([symOf(inst)]))[symOf(inst)] || null; } catch (e) { warn.push('Kite quote: ' + e.message); } }
     let nseD = null; if (isDemo) nseD = demoInfo(inst, candles); else if (inst.exchange === 'NSE' || inst.exchange === 'BSE') { try { nseD = await nseSymbol(inst.tradingsymbol); if (!nseD) warn.push('NSE public data: no data for this symbol.'); } catch (e) { warn.push('NSE public data not available (' + String(e.message).slice(0, 80) + ') – fundamentals skipped.'); } }
@@ -908,6 +1041,8 @@ function createTrading(deps) {
       await new Promise((r) => setImmediate(r));
       try {
         const seen = new Map(); const addInst = (i, from) => { if (i && !seen.has(i.instrument_token)) seen.set(i.instrument_token, { inst: i, from }); };
+        const studySymbols = studyPrefs.symbols.map(symOf).join(',');
+        for (const it of studyPrefs.symbols) addInst(findSym(it.exchange, it.tradingsymbol), 'stock study');
         for (const w of S.watchlists) for (const it of w.items) addInst(findSym(it.exchange, it.tradingsymbol), 'watchlist');
         if (kite) { try { for (const hl of await kite.holdings()) addInst(findSym(hl.exchange, hl.tradingsymbol), 'holding'); } catch { /* ignore */ } }
         for (const p of paper.positions()) addInst(findSym((p.exchange || 'NSE'), p.tradingsymbol), 'position');
@@ -924,6 +1059,7 @@ function createTrading(deps) {
           } finally { done++; prog({ done, current: inst.tradingsymbol }); }
         });
         const t = tomorrowLib.build({ rows: rows.filter(Boolean), cues, at: now(), session: market.ist(now()).date }); t.warn = warn; t.forDate = nextSessionDate(); t.includeEod = !!includeEod;
+        t.studySymbols = studySymbols;
         t.buildMs = Date.now() - t0; t.maxStallMs = stopLag();
         if (QA.marketOpen || QA.seed || QA.marketClosed) console.log(`[jiv-trade] next-day build (${reason}): ${list.length} symbols in ${(t.buildMs / 1000).toFixed(1)} s, max main-thread stall ${t.maxStallMs} ms`);
         tomorrowCache = t; S.tomorrow = t; save(); prog({ phase: 'done', done: list.length, total: list.length }); push('trd:tomorrow', t); return t;
@@ -959,7 +1095,7 @@ function createTrading(deps) {
     const prefs = { ...ppPrefs(), ...Object.fromEntries(PP_KEYS.filter((k) => inp[k] !== undefined).map((k) => [k, inp[k]])) };
     S.profitPrefs = Object.fromEntries(PP_KEYS.map((k) => [k, prefs[k]])); save();
     const want = parseSymbols(prefs.symbols); let t = tomorrowCache;
-    const stale = !t || !t.rows || (!want.length && t.rows.some((r) => !r.skip && !r.lv)) || (!want.length && !!prefs.includeScanner !== !!t.includeEod);
+    const stale = !t || !t.rows || (!want.length && (t.studySymbols || '') !== studyPrefs.symbols.map(symOf).join(',')) || (!want.length && t.rows.some((r) => !r.skip && !r.lv)) || (!want.length && !!prefs.includeScanner !== !!t.includeEod);
     if (inp.rebuild || stale) { t = await buildTomorrow({ includeEod: !want.length && !!prefs.includeScanner, universe: prefs.universe }); t.includeEod = !want.length && !!prefs.includeScanner; }
     let rows = t.rows;
     if (want.length) {
@@ -1386,6 +1522,9 @@ function createTrading(deps) {
     saveWatchlists: (w) => { S.watchlists = (w || []).slice(0, 20).map((x) => ({ name: String(x.name || 'List').slice(0, 40), items: (x.items || []).slice(0, 100).map((i) => ({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: Number(i.instrument_token) })) })); for (const w2 of S.watchlists) for (const i of w2.items) if (!tokenMap.has(i.instrument_token)) tokenMap.set(i.instrument_token, i); save(); resubscribe(); return S.watchlists; },
     history: ({ token, interval, days }) => history(token, interval, days),
     quote: ({ list }) => quotes(list),
+    studyStatus: () => studyStatus(),
+    studyEdit: (o) => studyEdit(o),
+    studyRefresh: () => startStudy({ manual: true }),
     marketRefresh: () => marketRefresh(),
     saveRule: (r) => { const inst = findSym(r.exchange, r.tradingsymbol); const rule = engine.upsert({ ...r, id: r.id || 'rule' + now(), instrument_token: inst ? inst.instrument_token : r.instrument_token, enabled: false, liveConfirmed: false }); save(); resubscribe(); return rule; },
     removeRule: ({ id }) => { engine.remove(id); save(); return true; },
@@ -1544,12 +1683,12 @@ function createTrading(deps) {
   let started = false;
   function start() {
     if (started) return; started = true;
-    makeKite(); loadInstruments(false).then(() => { if (kite && !SMOKE && !tomorrowFresh()) setTimeout(() => kickTomorrow('startup'), 3000); }).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
-    statusTimer = setInterval(() => { push('trd:clock', { now: now(), market: state().market, clock: market.preopenClock(now()), latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
+    makeKite(); loadInstruments(false).then(() => { resubscribe(); if (started && !SMOKE) autoStudy(); if (kite && !SMOKE && !tomorrowFresh()) setTimeout(() => kickTomorrow('startup'), 3000); }).catch(() => {}); if (kite) startTicker(); startDemo(); startPoll();
+    statusTimer = setInterval(() => { if (!SMOKE) monitorStudy(); push('trd:clock', { now: now(), market: state().market, clock: market.preopenClock(now()), latency: exec.latencyStats(), guard: guard.status(), session: session_() }); const s = secrets(); if (s.accessToken && s.expiresAt && s.expiresAt <= now()) { setSecrets({ accessToken: null, expiresAt: null, expiredAt: now() }); kite = null; stopTicker(); if (S.mode === 'live') setPaper('token expired'); notify('Kite session expired (06:00 IST)', 'Log in again for today.', true); } }, 1000); if (statusTimer.unref) statusTimer.unref();
     timesync.measure().then((t) => { timeSync = t; }).catch(() => {});
     if (!SMOKE) startPreopenLoop();
     pro.start(); goal.start(); if (S.pro.autoLayout && !SMOKE && Object.keys(S.layouts || {}).length) setTimeout(() => { try { pro.layoutRestore(); } catch { /* ignore */ } }, 1500);
-    if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
+    if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); autoStudy(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
   function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); clearTimeout(saveTimer); saveTimer = null; try { saveNow(); } catch { /* ignore */ } started = false; }
