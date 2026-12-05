@@ -64,7 +64,7 @@ test('ipc path: other senders are refused; non-AI ITR channels work in Normal mo
   const st = await h.invoke('itr:status'); assert.equal(st.ay, '2026-27');
   const v = await h.invoke('itr:get'); assert.equal(v.pan, '••••••234F');
 });
-test('panel wiring: 🧾 ITR / "fill my ITR" go straight to itr:fill (not chat:send); preload allows it', () => {
+test('panel wiring: ITR tool / "fill my ITR" go straight to itr:fill (not chat:send); preload allows it', () => {
   const app = read('src/renderer/app.js');
   const re = (name) => { const m = new RegExp(`const ${name} = (/.*/[a-z]*);`).exec(app); return Function(`return ${m[1]}`)(); };
   const FILL = re('ITR_FILL_RE'); const OPEN = re('ITR_OPEN_RE');
@@ -73,6 +73,6 @@ test('panel wiring: 🧾 ITR / "fill my ITR" go straight to itr:fill (not chat:s
   const body = app.slice(app.indexOf('async function sendChat('));
   assert.ok(body.indexOf('ITR_FILL_RE.test(text)') < body.indexOf("aib.invoke('chat:send'"), 'intercept runs before the AI chat path');
   assert.match(app, /async function startItrFill\(\)[\s\S]{0,120}aib\.invoke\('itr:fill'\)/);
-  assert.match(app, /q\('🧾 ITR', \(\) => itrQuick\(\)\)/);
+  assert.match(app, /tool\('ITR', itrQuick\)/);
   assert.match(read('src/preload/ui-preload.js'), /'itr:fill'/);
 });
