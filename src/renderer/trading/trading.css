@@ -106,17 +106,25 @@ ul { margin:4px 0; padding-left:18px; }
 #top { gap:10px; } #top .brand { min-width:0; }
 @media (max-width: 1150px) { #status .mut { display:none; } }
 .ow .extra .row { flex-wrap:nowrap; } .ow .extra input[type=number] { width:130px; }
-/* Ask Jiv */
-.ask-log{height:calc(100vh - 290px);min-height:260px;overflow:auto;padding:4px 2px;display:flex;flex-direction:column;gap:6px}
-.ask-msg{max-width:min(760px,92%);padding:7px 10px;border-radius:10px;background:var(--bg2,rgba(127,127,127,.08))}
-.ask-msg.me{align-self:flex-end;background:#2b7de9;color:#fff}
-.ask-msg.bot{align-self:flex-start;width:min(760px,92%)}
-.ask-msg.err{border:1px solid #e5484d}
-.ask-txt{white-space:pre-wrap}
-.ask-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.ask-chips button{font-size:12px}
-.ask-row{display:flex;gap:8px}
-.ask-in{flex:1;min-width:0}
+/* Ask Jiv stays mounted while the underlying Trading views change. */
+.ask-launch { position:fixed; right:18px; bottom:42px; z-index:46; border-radius:20px; padding:8px 15px; box-shadow:var(--shadow); }
+.ask-panel { position:fixed; right:18px; bottom:88px; z-index:47; width:min(420px,calc(100vw - 36px)); height:min(540px,calc(100vh - 104px));
+  display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); overflow:hidden; }
+.ask-panel[hidden] { display:none; }
+.ask-head { flex:none; display:flex; align-items:center; justify-content:space-between; padding:9px 13px 9px 16px; border-bottom:1px solid var(--line); }
+.ask-close { width:30px; height:30px; border-radius:8px; font-size:18px; }
+.ask-log { flex:1; min-height:0; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:10px; overscroll-behavior:contain; }
+.ask-msg { max-width:100%; min-width:0; width:fit-content; padding:8px 10px; border-radius:10px; background:var(--bg2,rgba(127,127,127,.08)); }
+.ask-msg.me { align-self:flex-end; max-width:88%; background:#245cb1; color:#fff; }
+.ask-msg.bot { align-self:flex-start; overflow-x:auto; }
+.ask-msg.err { border:1px solid var(--dn); }
+.ask-txt { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45; }
+.ask-compose { flex:none; padding:10px 12px; border-top:1px solid var(--line); }
+.ask-chips { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:7px; }
+.ask-chips button,.ask-note { font-size:11px; }
+.ask-row { display:flex; gap:7px; align-items:stretch; }
+.ask-in { flex:1; min-width:0; resize:none; font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px; }
+.ask-note { margin-top:6px; }
 /* ---- v0.6 pro views ---- */
 .rb { font-size:10px; font-weight:700; padding:0 5px; border-radius:8px; white-space:nowrap; }
 .rb:empty { display:none; }

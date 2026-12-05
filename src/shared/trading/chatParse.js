@@ -106,6 +106,12 @@ function parse(text) {
   m = t.match(REJECT_RE); if (m) return { intent: 'reject', ticketId: m[3] ? m[3].toUpperCase() : undefined };
   const oneLine = !/[\r\n]/.test(t) && t.length <= MAX_ORDER_TEXT;
   if (/^(help|\?|trading help|what can you do( in trading)?|commands)\s*\??$/i.test(t)) return { intent: 'help' };
+  const nav = low.match(/^(?:open|go to)\s+(dashboard|chart|orders|positions|holdings|stock study|plan tomorrow|planner|daily goal|scanner|trade settings)[.!]?$/);
+  if (oneLine && nav) {
+    const view = { dashboard: 'dash', chart: 'chart', 'stock study': 'study', 'plan tomorrow': 'tomorrow',
+      'daily goal': 'goal', 'trade settings': 'settings' }[nav[1]] || nav[1];
+    return { intent: 'navigate', view, label: nav[1] };
+  }
   if (oneLine) {
     const goal = low.match(/^(?:please\s+)?(?:i (?:want|need)\s+|aim for\s+|plan for\s+|target\s+)?(?:a\s+)?(?:(?:net\s+)?profit(?:\s+goal|\s+target)?(?:\s+of)?\s+)?(?:₹|rs\.?|inr)?\s*(\d{1,7}(?:\.\d{1,2})?)\s*(?:rupees?|inr)?\s*(?:in\s+)?(?:net\s+)?(?:profit\s*)?(today|tomorrow|next session)(?:\s+(?:for|on)\s+((?:nse:|bse:)?[a-z][a-z0-9&_.-]{0,39}))?(?:[,;]?\s+with\s+(?:a\s+)?(?:max(?:imum)?\s+loss|risk(?:\s+budget)?)(?:\s+of)?\s*(?:₹|rs\.?|inr)?\s*(\d{1,7}(?:\.\d{1,2})?))?\s*[.!?]*$/);
     if (goal && /\b(profit|target|aim|plan)\b/.test(low))

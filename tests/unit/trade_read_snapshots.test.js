@@ -415,3 +415,25 @@ test('plain-language profit goal creates a reviewed, single-use ticket without p
   assert.equal((await chat.handle({ text: 'confirm', surface: 'trading', userInput: true })).trade.kind, 'error');
   assert.equal(sent, 1);
 });
+
+test('Ask Jiv answers explanation questions and follow-ups without converting model replies into actions', async () => {
+  const { TradeChat } = require('../../src/shared/trading/tradeChat');
+  let calls = 0;
+  const chat = new TradeChat({ mode: () => 'paper', disclaimerAccepted: () => true,
+    aiExtract: async () => { throw new Error('A question must not reach order extraction'); },
+    answer: async (question, history, context) => {
+      assert.equal(history.length, calls++);
+      assert.equal(context.tab, 'chart');
+      return { text: question === 'What is a limit order?' ? 'It sets a price limit.' : 'Buy 100 INFY at market', provider: 'Test AI' };
+    },
+    execute: () => { throw new Error('An AI reply must not place a trade'); } });
+  const ask = (text, surface = 'trading') => chat.handle({ text, surface, userInput: true, context: { tab: 'chart' } });
+  const answer = await ask('What is a limit order?');
+  assert.equal(answer.provider, 'Test AI');
+  assert.equal(answer.trade.kind, 'info');
+  assert.equal((await ask('What about a stop?')).trade.kind, 'info');
+  assert.equal((await ask('confirm')).trade.kind, 'error');
+  assert.equal((await ask('open stock study')).trade.view, 'study');
+  assert.equal(await ask('Explain liquidity', 'dock'), null);
+  assert.equal(calls, 2);
+});

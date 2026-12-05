@@ -1107,9 +1107,33 @@ function createTrading(deps) {
     }
     pushState(); return out;
   }
+  async function answerTradeQuestion(question, history, context) {
+    const provider = activeProvider && activeProvider();
+    if (!provider) throw new Error('Connect an AI provider for open-ended questions. Trade commands still work without one.');
+    const tabs = ['dash', 'chart', 'study', 'tomorrow', 'planner', 'goal', 'scanner', 'orders', 'positions', 'holdings', 'settings'];
+    const selected = context && /^[A-Z0-9&_.-]{1,40}$/.test(context.symbol || '') && ['NSE', 'BSE', 'NFO'].includes(context.exchange)
+      ? findSym(context.exchange, context.symbol) : null;
+    const state = { mode: S.mode, screen: tabs.includes(context?.tab) ? context.tab : null,
+      symbol: selected ? symOf(selected) : null, session: market.status(now(), 'NSE').label };
+    const messages = [{ role: 'system', content: [
+      'You are Ask Jiv, a general AI assistant inside Jiv Trade. Answer the question directly in plain text. When explaining the app, use the guide below.',
+      'Current context: ' + JSON.stringify(state),
+      'Stock Study saves daily candles from CSV and reviews stock history. "Check news for SYMBOL" loads the app’s configured headlines and filings.',
+      'Plan tomorrow previews the entry, target, stop, size, and costs. "I want ₹2,000 profit today" can open a reviewed ticket. Queued opening orders receive a final news check.',
+      'Orders and Planner show pending orders and plans. Positions and Holdings show account data. Daily Goal is approved from its own screen. Settings controls broker connection, trading mode, and limits.',
+      'You have no tools. Do not claim to see quotes, the user’s account, orders, holdings, or news beyond the supplied context. Do not claim to perform account actions. Explain which app command can retrieve data.',
+    ].join('\n') }];
+    for (const pair of history.slice(-4)) messages.push({ role: 'user', content: pair.question }, { role: 'assistant', content: pair.answer });
+    messages.push({ role: 'user', content: question });
+    const reply = await providers.chat(provider, null, messages, { temperature: 0.3, maxTokens: 850, timeoutMs: 45000, public: false });
+    const text = String(reply.text || '').trim().slice(0, 5000);
+    if (!text) throw new Error('The AI provider returned an empty reply. Try again.');
+    return { text, provider: (reply.via && reply.via.name) || provider.name };
+  }
   const chatDeps = (parent) => ({
     now, mode: () => S.mode, disclaimerAccepted: () => !!S.disclaimerAccepted, killed: () => (guard.killed ? (guard.halted && guard.halted.reason) || 'kill switch' : null), loggedIn: () => !!kite,
     resolve: async (c, ex) => resolveSym(c, ex), ltp: (i) => ltpOf(i), setup: (i, o) => setupOf(i, o),
+    answer: answerTradeQuestion,
     profitGoal: (goal) => chatGoalPlan(goal),
     newsReview: (inst) => reviewPlanNews(inst.exchange, inst.tradingsymbol, goalSession('next session')),
     tomorrow: () => (tomorrowCache ? tomorrowCache : buildTomorrow({})), scan: (u) => eodScan({ universe: u, top: 10 }),
@@ -1128,7 +1152,7 @@ function createTrading(deps) {
   /** Refresh deps per call so the AI provider / parent window are current. */
   function chatFor(parent) { tradeChat.d = chatDeps(parent); return tradeChat; }
   /** Entry points. `userInput` must be computed by the caller from real input events of that surface's webContents. */
-  async function chatMessage({ text, surface, userInput, parent }) { return chatFor(parent).handle({ text: String(text || '').slice(0, 2000), surface, origin: 'user', userInput: !!userInput }); }
+  async function chatMessage({ text, surface, userInput, parent, context }) { return chatFor(parent).handle({ text: String(text || '').slice(0, 2000), surface, origin: 'user', userInput: !!userInput, context }); }
   async function chatConfirm({ id, nonce, isTrusted, surface, userInput, parent }) {
     if (!isTrusted) { audit({ kind: 'chat', action: 'confirm_refused', code: 'untrusted_event' }); return { text: 'Confirmation must be a real click.', trade: { kind: 'error', code: 'untrusted' } }; }
     return chatFor(parent).confirm({ id, nonce, via: 'click', surface, origin: 'user', userInput: !!userInput });
@@ -1942,7 +1966,7 @@ function createTrading(deps) {
     tomorrowBuild: ({ includeEod, universe: u } = {}) => kickTomorrow('manual', { includeEod, universe: u }),
     qaMark: ({ name, ms } = {}) => { if (QA.marketOpen || QA.seed || QA.marketClosed) console.log(`[jiv-trade] QA ${String(name).replace(/[^\w -]/g, '').slice(0, 40)}: ${Math.round(Number(ms) || 0)} ms`); return true; },
     setTheme: ({ theme }) => { S.theme = ['hud', 'dark', 'light'].includes(theme) ? theme : 'hud'; S.themeV = 2; save(); return S.theme; },
-    chat: ({ text }) => chatMessage({ text, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
+    chat: ({ text, context }) => chatMessage({ text, context, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
     chatConfirm: ({ id, nonce, isTrusted }) => chatConfirm({ id, nonce, isTrusted, surface: 'trading', userInput: recentInput('trading'), parent: twin }),
     chatCancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
     amoInfo: ({ exchange, orderType }) => market.amoWindow(now(), exchange || 'NSE', { orderType }),

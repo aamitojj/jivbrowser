@@ -47,16 +47,30 @@ class TradeChat {
    * One user chat message. Returns null when the dock should handle it as normal (non-trading) chat.
    * @param {{text:string, surface:'dock'|'trading', origin:'user'|'ai'|'page', userInput:boolean}} m
    */
-  async handle({ text, surface = 'dock', origin = 'user', userInput = false } = {}) {
+  async handle({ text, surface = 'dock', origin = 'user', userInput = false, context } = {}) {
     if (origin !== 'user') return { text: 'Only messages you type can start trading actions.', trade: { kind: 'error' } };
     let p = P.parse(text);
-    if (p.intent === 'none' && !p.reason && this.d.aiExtract && String(text).length <= P.MAX_ORDER_TEXT && ORDERISH.test(text)) {
+    if (p.intent === 'none' && !p.reason && this.d.aiExtract && String(text).length <= P.MAX_ORDER_TEXT && ORDERISH.test(text) && !/^(?:what|why|how|explain|define|tell me about|can you explain)\b/i.test(String(text).trim())) {
       const words = String(text).toUpperCase().match(/[A-Z][A-Z0-9&]{1,19}/g) || [];
       p = { intent: 'order', fields: { candidates: words.filter((w) => w.length >= 3).slice(0, 12) }, errors: ['unclear wording'], strong: false, aiCandidate: true };
     }
     if (p.intent !== 'confirm' && p.intent !== 'reject') this.book.noteMessage(surface);
     const dock = surface === 'dock';
     if (dock && !(await this.relevantForDock(p, text))) return null;
+    if (!dock && p.intent === 'navigate') return { text: 'Opened ' + p.label + '.', trade: { kind: 'info', view: p.view } };
+    if (!dock && p.intent === 'none' && !p.reason && this.d.answer) {
+      const session = this.sess(surface);
+      const question = String(text || '').trim();
+      if (!question) return null;
+      const history = session.answers || [];
+      try {
+        const reply = await this.d.answer(question, history, context);
+        session.answers = [...history, { question, answer: reply.text.slice(0, 2000) }].slice(-4);
+        return { text: reply.text, provider: reply.provider, trade: { kind: 'info' } };
+      } catch (e) {
+        return { text: e.message + '\n\n' + HELP, trade: { kind: 'info' } };
+      }
+    }
     if (this.d.ready) { try { this.d.ready(); } catch { /* ignore */ } }
     if (!this.d.disclaimerAccepted()) return { text: 'Open 💹 Trading once and accept the risk disclaimer first – then I can suggest trades and prepare orders here.', trade: { kind: 'info', openTrading: true } };
     try {

@@ -5,7 +5,7 @@
   const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText, isTypingTarget, orderTime } = J;
 
   // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
-  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
+  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['scanner', 'Scanner']];
   const MORE = [['study', 'Stock Study'], ['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));
@@ -44,7 +44,7 @@
     const off = (e) => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off, true); } };
     document.addEventListener('mousedown', off, true); document.body.append(m);
   }
-  function go(t) { S.tab = t; renderTabs(); render(); }
+  function go(t) { if (t === 'ask') { J.askToggle(true); return; } S.tab = t; renderTabs(); render(); }
 
   // ---------- header ----------
   // write to the DOM only when the value changed (the header is refreshed every second)
@@ -710,7 +710,7 @@
   document.addEventListener('pointerdown', () => hotGuard.pointer(), true);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (closeModal() || closeDrawer()) e.preventDefault(); return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || hasModal() || !J.hotkeyOK(e)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || hasModal() || e.target.closest?.('.ask-panel, .ask-launch') || !J.hotkeyOK(e)) return;
     const k = e.key.toLowerCase();
     if (k === 'b' || k === 's') { const it = S.selected || wlItems()[Math.max(0, wlSel)]; if (it) { e.preventDefault(); openOrder(it, k === 'b' ? 'BUY' : 'SELL'); } }
     else if (e.key === 'x' && !e.shiftKey && S.tab === 'positions') { e.preventDefault(); J.exitSelected(e.isTrusted); }
