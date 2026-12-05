@@ -11,7 +11,7 @@
  */
 
 const { tierOf } = require('./aiKeys');
-const { normalizeFeatures, featureIsCustom, orderForFeature, ctxTokensFor, fitMessages, resumeMessages } = require('./aiRouting');
+const { normalizeFeatures, featureIsCustom, orderForFeature, ctxTokensFor, estimateTokens, fitMessages, resumeMessages } = require('./aiRouting');
 
 const RANK_BY_PRESET = { gemini: 0, groq: 1, mistral: 2, openrouter: 3 };
 const HOST_PRESET = [[/generativelanguage\.googleapis\.com/i, 'gemini'], [/api\.groq\.com/i, 'groq'], [/api\.mistral\.ai/i, 'mistral'], [/openrouter\.ai/i, 'openrouter']];
@@ -168,13 +168,14 @@ function createFailover(d) {
     const ids = new Set(provs.map((p) => p.id));
     const byId = new Map(provs.map((p) => [p.id, p]));
     const before = JSON.stringify({ b: s.aiBackup || null, a: s.activeProviderId || null });
-    let b = s.aiBackup && Array.isArray(s.aiBackup.order) ? { order: s.aiBackup.order.filter((id) => ids.has(id)), off: (s.aiBackup.off || []).filter((id) => ids.has(id)), spread: !!s.aiBackup.spread } : null;
+    let b = s.aiBackup && Array.isArray(s.aiBackup.order) ? { order: s.aiBackup.order.filter((id) => ids.has(id)), off: (s.aiBackup.off || []).filter((id) => ids.has(id)), spread: !!s.aiBackup.spread, adaptive: !!s.aiBackup.adaptive, tokenCaps: Object.fromEntries(Object.entries(s.aiBackup.tokenCaps || {}).filter(([id, cap]) => ids.has(id) && Number.isSafeInteger(cap) && cap > 0)) } : null;
     if (!b) {
       // migration from <= 0.7.2: the AI the user picked stays first, the rest follow the default order
       const rest = provs.filter((p) => p.id !== s.activeProviderId).sort((x, y) => rankOf(x, isLocal) - rankOf(y, isLocal));
       const first = byId.get(s.activeProviderId);
       b = { order: [...(first ? [first.id] : []), ...rest.map((p) => p.id)], off: provs.filter((p) => p.type === 'mock' && p.id !== s.activeProviderId && provs.length > 1).map((p) => p.id), spread: false };
     }
+    b.adaptive = !!b.adaptive; b.tokenCaps = b.tokenCaps || {};
     b.order = [...new Set(b.order)];
     for (const p of provs) {
       if (b.order.includes(p.id)) continue;
@@ -193,11 +194,21 @@ function createFailover(d) {
     b.active = firstOn;
     s.aiBackup = b; s.activeProviderId = firstOn; // legacy readers keep seeing "the" active AI
     if (JSON.stringify({ b, a: firstOn }) !== before) d.saveSettings(s);
-    return { order: b.order, off: b.off, spread: b.spread, providers: b.order.map((id) => byId.get(id)) };
+    return { order: b.order, off: b.off, spread: b.spread, adaptive: b.adaptive, tokenCaps: b.tokenCaps, providers: b.order.map((id) => byId.get(id)) };
   }
   function saveConfig(patch = {}) {
     const s = d.getSettings(); const cur = config();
-    const next = { order: Array.isArray(patch.order) ? patch.order.map(String) : cur.order, off: Array.isArray(patch.off) ? patch.off.map(String) : cur.off, spread: patch.spread === undefined ? cur.spread : !!patch.spread };
+    const next = { order: Array.isArray(patch.order) ? patch.order.map(String) : cur.order, off: Array.isArray(patch.off) ? patch.off.map(String) : cur.off, spread: patch.spread === undefined ? cur.spread : !!patch.spread,
+      adaptive: patch.adaptive === undefined ? cur.adaptive : !!patch.adaptive,
+      tokenCaps: { ...cur.tokenCaps } };
+    if (patch.tokenCaps && typeof patch.tokenCaps === 'object') {
+      for (const id of cur.order) {
+        if (!Object.hasOwn(patch.tokenCaps, id)) continue;
+        const cap = Math.floor(Number(patch.tokenCaps[id]));
+        if (cap > 0 && Number.isFinite(cap)) next.tokenCaps[id] = Math.min(1000000000, cap);
+        else delete next.tokenCaps[id];
+      }
+    }
     // keep ids we did not get (never drop a provider by accident)
     for (const id of cur.order) if (!next.order.includes(id)) next.order.push(id);
     next.active = s.activeProviderId || null; s.aiBackup = next; d.saveSettings(s);
@@ -228,15 +239,47 @@ function createFailover(d) {
     if (b.why === 'limit') return `${b.e.credits ? 'Out of credits' : 'Limit reached'} – retry at ${hhmm(b.e.until, t)}`;
     return `Error – retry at ${hhmm(b.e.until, t)}`;
   }
+  const dailyUsage = (id, at = now()) => {
+    const st = state(); st.usage ||= {};
+    const day = new Date(at).toISOString().slice(0, 10);
+    const old = st.usage[id];
+    if (old?.day === day) return old;
+    return (st.usage[id] = { day, reported: 0, estimated: 0 });
+  };
+  const reservations = new Map();
+  function addUsage(id, at, usage, fallback) {
+    const total = usage?.total_tokens ?? usage?.totalTokenCount;
+    const input = usage?.prompt_tokens ?? usage?.input_tokens ?? usage?.promptTokenCount;
+    const output = usage?.completion_tokens ?? usage?.output_tokens ?? usage?.candidatesTokenCount;
+    const valid = (n) => Number.isFinite(n) && n >= 0;
+    const daily = dailyUsage(id);
+    if (daily.day !== new Date(at).toISOString().slice(0, 10)) return;
+    if (valid(total)) daily.reported += total;
+    else if (valid(input) && valid(output)) daily.reported += input + output;
+    else daily.estimated += Math.max(fallback, (valid(input) ? input : 0) + (valid(output) ? output : 0));
+  }
+  function recordPerformance(provider, feature, ok, ms) {
+    const e = entry(provider.id);
+    e.performance ||= {};
+    const previous = e.performance[feature];
+    const p = previous && previous.model === provider.model ? previous : { samples: 0, success: 1, ms: 0 };
+    e.performance[feature] = { model: provider.model, samples: p.samples + 1, success: p.success * 0.8 + (ok ? 0.2 : 0),
+      ms: ok ? (p.ms ? p.ms * 0.8 + ms * 0.2 : ms) : p.ms };
+  }
+  const activeTasks = new Map();
+  let taskSeq = 0;
+  function activity() { return [...activeTasks.values()].map((x) => ({ ...x })); }
+  function announce() { try { d.onActivity?.(activity()); } catch { /* UI only */ } }
   function status() {
     const c = config(); const t = now(); const cur = current();
     return {
-      spread: c.spread, activeId: cur ? cur.id : null,
+      spread: c.spread, adaptive: c.adaptive, activity: activity(), activeId: cur ? cur.id : null,
       rows: c.providers.map((p, i) => {
         const b = blocked(p, t); const e = state().providers[p.id];
         const on = !c.off.includes(p.id);
         return { id: p.id, name: p.name, short: shortName(p), model: p.model || p.deployment || '', type: p.type, local: isLocal(p), position: i + 1, enabled: on,
           state: b ? (b.why === 'nokey' ? 'key' : b.why) : (e && e.status === 'ok') || (e && e.lastOk) ? 'ok' : 'untested', until: b && b.e ? b.e.until : 0,
+          tokens: { ...dailyUsage(p.id, t), cap: c.tokenCaps[p.id] || 0 }, performance: e?.performance || {},
           text: rowText(p, b, e, t), detail: e && e.msg && b ? e.msg : '', active: !!(cur && cur.id === p.id && on) };
       }),
     };
@@ -258,6 +301,7 @@ function createFailover(d) {
   }
   function busyLine(p, b, t) {
     const n = shortName(p);
+    if (b.why === 'budget') return `${n}: the request would exceed the configured daily token budget`;
     if (b.why === 'nokey') return `${n}: no key saved`;
     if (b.why === 'key') return `${n}: key problem – fix the key, then press Test`;
     return `${n}: ${b.why === 'limit' ? (b.e.credits ? 'out of credits' : 'limit reached') : 'error'} – back at ${hhmm(b.e.until, t)}`;
@@ -314,6 +358,17 @@ function createFailover(d) {
     if (localOnly) list = list.filter((p) => isLocal(p));
     const feat = opts.feature && !opts.direct ? orderFor(opts.feature, list) : { list, custom: false };
     if (feat.custom) list = feat.list;
+    else if (c.adaptive && !opts.direct) {
+      const feature = opts.feature || 'browser';
+      const score = (p) => {
+        const previous = state().providers[p.id]?.performance?.[feature];
+        const stat = previous && previous.model === p.model ? previous : null;
+        const running = activity().filter((task) => task.providerId === p.id).length;
+        return (stat?.ms || 1800) + (1 - (stat?.success ?? 0.9)) * 8000 + running * 2000;
+      };
+      const tier = (p) => isLocal(p) ? 2 : tierOf(p, d.presets || [], isLocal) === 'free' ? 0 : 1;
+      list.sort((a, b) => tier(a) - tier(b) || score(a) - score(b));
+    }
     else if (c.spread) {
       // round-robin across cloud AIs; local AIs stay last as the final fallback
       const cloud = list.filter((p) => !isLocal(p)); const local = list.filter((p) => isLocal(p));
@@ -322,55 +377,81 @@ function createFailover(d) {
     } else if (prov) list = [list.find((p) => p.id === prov.id), ...list.filter((p) => p.id !== prov.id)].filter(Boolean);
     const base = { ...opts }; delete base.onToken; delete base.public; delete base.localOnly; delete base.feature; delete base.direct; delete base.resume; const { onToken } = opts;
     if (!base.timeoutMs) base.timeoutMs = 60000;
-    const t = now(); const skipped = []; const failed = []; let contentRetries = 0; let last = null;
+    const skipped = []; const failed = []; let contentRetries = 0; let last = null;
     const task = { feature: opts.feature || 'browser', system: messages.filter((m) => m.role === 'system').length, turns: messages.filter((m) => m.role !== 'system').length, partial: '', hops: [] };
     lastTask = task; // provider-neutral progress (never contains keys); read by status()
     const canResume = opts.resume !== false && typeof onToken === 'function';
-    for (const p of list) {
-      const b = blocked(p, t) || paced(p, t);
-      if (b) { skipped.push({ p, b }); continue; }
-      const before = task.partial; let emitted = false;
-      const o = { ...base };
-      let sendMsgs = before ? resumeMessages(messages, before) : messages;
-      const win = ctxTokensFor(p, isLocal); const fit = fitMessages(sendMsgs, win - (o.maxTokens || 1024));
-      sendMsgs = fit.messages;
-      if (typeof onToken === 'function') o.onToken = (tok) => { emitted = true; task.partial += tok; onToken(tok); };
-      try {
-        notePaced(p, t);
-        const res = await d.chatImpl(p, d.getKey(p.id), sendMsgs, o);
-        markOk(p.id);
-        const from = failed.length ? failed[failed.length - 1] : null;
-        const st1 = state();
-        let notice = null;
-        const resumed = !!before;
-        if (from) notice = { from: { id: from.p.id, name: shortName(from.p) }, to: { id: p.id, name: shortName(p), model: p.model || '' }, reason: from.c.kind, resumed, trimmed: fit.trimmed, text: `Switched from ${shortName(from.p)} to ${shortName(p)}: ${reasonShort(from.c)}${resumed ? ' – continuing where it stopped' : ''}${fit.trimmed ? ' (older messages shortened to fit)' : ''}.` };
-        else if (!c.spread && !feat.custom && st1.lastUsed && st1.lastUsed !== p.id && list[0] && list[0].id === p.id) notice = { from: { id: st1.lastUsed }, to: { id: p.id, name: shortName(p) }, reason: 'back', text: `${shortName(p)} is available again, so Jiv switched back to it.` };
-        if (st1.lastUsed !== p.id) { st1.lastUsed = p.id; persist(); }
-        if (notice && d.onSwitch) { try { d.onSwitch(notice); } catch { /* UI only */ } }
-        task.hops.push({ id: p.id, ok: true });
-        const text = before ? before + String((res && res.text) || '') : res && res.text;
-        return { ...res, text, via: { id: p.id, name: p.name, short: shortName(p), model: p.model || '', local: isLocal(p) }, switched: notice, resumed };
-      } catch (e) {
-        last = e;
-        const cls = markFailure(p, e, opts.signal);
-        task.hops.push({ id: p.id, ok: false, kind: cls.kind });
-        if (cls.kind === 'abort') throw e;
-        // part of the answer already reached the caller: carry it to the next AI (unless the caller opted out)
-        if (emitted && !canResume) { e.noSwitch = true; throw e; }
-        if (cls.kind === 'content') { if (emitted) { e.noSwitch = true; throw e; } contentRetries += 1; if (contentRetries > 1) throw e; }
-        failed.push({ p, c: cls, e });
+    const requestId = ++taskSeq;
+    const activityRow = { id: requestId, feature: opts.feature || 'browser', phase: 'routing', startedAt: now() };
+    activeTasks.set(requestId, activityRow); announce();
+    try {
+      for (const p of list) {
+        const b = blocked(p) || paced(p, now());
+        if (b) { skipped.push({ p, b }); continue; }
+        const before = task.partial; let emitted = false;
+        const o = { ...base };
+        let sendMsgs = before ? resumeMessages(messages, before) : messages;
+        const win = ctxTokensFor(p, isLocal); const fit = fitMessages(sendMsgs, win - (o.maxTokens || 1024));
+        sendMsgs = fit.messages;
+        if (typeof onToken === 'function') o.onToken = (tok) => { emitted = true; task.partial += tok; onToken(tok); };
+        const at = now();
+        const inputEstimate = sendMsgs.reduce((n, m) => n + estimateTokens(m), 0);
+        const reserve = inputEstimate + (o.maxTokens || 1024);
+        const daily = dailyUsage(p.id, at);
+        const reserveKey = p.id + ':' + daily.day;
+        const held = reservations.get(reserveKey) || 0;
+        if (c.tokenCaps[p.id] && daily.reported + daily.estimated + held + reserve > c.tokenCaps[p.id]) {
+          skipped.push({ p, b: { why: 'budget' } }); continue;
+        }
+        reservations.set(reserveKey, held + reserve);
+        Object.assign(activityRow, { phase: failed.length ? 'retrying' : 'working', providerId: p.id, provider: shortName(p), model: p.model || '' });
+        announce();
+        try {
+          notePaced(p, at);
+          const res = await d.chatImpl(p, d.getKey(p.id), sendMsgs, o);
+          addUsage(p.id, at, res?.usage, inputEstimate + estimateTokens({ content: res?.text || '' }));
+          recordPerformance(p, activityRow.feature, true, now() - at);
+          markOk(p.id);
+          const from = failed.length ? failed[failed.length - 1] : null;
+          const st1 = state();
+          let notice = null;
+          const resumed = !!before;
+          if (from) notice = { from: { id: from.p.id, name: shortName(from.p) }, to: { id: p.id, name: shortName(p), model: p.model || '' }, reason: from.c.kind, resumed, trimmed: fit.trimmed, text: `Switched from ${shortName(from.p)} to ${shortName(p)}: ${reasonShort(from.c)}${resumed ? ' – continuing where it stopped' : ''}${fit.trimmed ? ' (older messages shortened to fit)' : ''}.` };
+          else if (!c.spread && !feat.custom && st1.lastUsed && st1.lastUsed !== p.id && list[0] && list[0].id === p.id) notice = { from: { id: st1.lastUsed }, to: { id: p.id, name: shortName(p) }, reason: 'back', text: `${shortName(p)} is available again, so Jiv switched back to it.` };
+          if (st1.lastUsed !== p.id) { st1.lastUsed = p.id; persist(); }
+          if (notice && d.onSwitch) { try { d.onSwitch(notice); } catch { /* UI only */ } }
+          task.hops.push({ id: p.id, ok: true });
+          const text = before ? before + String((res && res.text) || '') : res && res.text;
+          return { ...res, text, via: { id: p.id, name: p.name, short: shortName(p), model: p.model || '', local: isLocal(p) }, switched: notice, resumed };
+        } catch (e) {
+          last = e;
+          const cls = markFailure(p, e, opts.signal);
+          task.hops.push({ id: p.id, ok: false, kind: cls.kind });
+          if (emitted || e?.partial) addUsage(p.id, at, null, inputEstimate + estimateTokens({ content: e?.partial || task.partial.slice(before.length) }));
+          if (cls.kind === 'error' || cls.kind === 'limit' || cls.kind === 'key') recordPerformance(p, activityRow.feature, false, 0);
+          persist();
+          if (cls.kind === 'abort') throw e;
+          // part of the answer already reached the caller: carry it to the next AI (unless the caller opted out)
+          if (emitted && !canResume) { e.noSwitch = true; throw e; }
+          if (cls.kind === 'content') { if (emitted) { e.noSwitch = true; throw e; } contentRetries += 1; if (contentRetries > 1) throw e; }
+          failed.push({ p, c: cls, e });
+        } finally {
+          const left = (reservations.get(reserveKey) || 0) - reserve;
+          if (left > 0) reservations.set(reserveKey, left);
+          else reservations.delete(reserveKey);
+        }
       }
-    }
-    if (failed.length === 1 && !skipped.length && list.length === 1) throw last; // a single AI: keep its own error (old behaviour)
-    const tt = now();
-    const lines = [...failed.map(({ p }) => { const b = blocked(p, tt); return b ? busyLine(p, b, tt) : `${shortName(p)}: could not answer (${redact(last && last.message).slice(0, 80)})`; }), ...skipped.map(({ p, b }) => busyLine(p, b, tt))];
-    if (localOnly && c.providers.some((p) => !isLocal(p) && !c.off.includes(p.id))) lines.push('Cloud AIs were not tried because this request includes your personal details (Settings → privacy).');
-    const err = allBusyError(lines, last);
-    if (task.partial) { err.partial = task.partial; err.message += '\nThe part of the answer written so far was kept.'; }
-    throw err;
+      if (failed.length === 1 && !skipped.length && list.length === 1) throw last; // a single AI: keep its own error (old behaviour)
+      const tt = now();
+      const lines = [...failed.map(({ p }) => { const b = blocked(p, tt); return b ? busyLine(p, b, tt) : `${shortName(p)}: could not answer (${redact(last && last.message).slice(0, 80)})`; }), ...skipped.map(({ p, b }) => busyLine(p, b, tt))];
+      if (localOnly && c.providers.some((p) => !isLocal(p) && !c.off.includes(p.id))) lines.push('Cloud AIs were not tried because this request includes your personal details (Settings → privacy).');
+      const err = allBusyError(lines, last);
+      if (task.partial) { err.partial = task.partial; err.message += '\nThe part of the answer written so far was kept.'; }
+      throw err;
+    } finally { activeTasks.delete(requestId); announce(); }
   }
 
-  return { chat, orderFor, lastTask: () => (lastTask ? { ...lastTask, hops: lastTask.hops.slice() } : null), config, saveConfig, moveToTop, setEnabled, move, status, current, markOk, markFailure, reset, classify: (e, p) => classify(e, p, { now: now() }), _state: state };
+  return { chat, activity, orderFor, lastTask: () => (lastTask ? { ...lastTask, hops: lastTask.hops.slice() } : null), config, saveConfig, moveToTop, setEnabled, move, status, current, markOk, markFailure, reset, classify: (e, p) => classify(e, p, { now: now() }), _state: state };
 }
 
 module.exports = { createFailover, classify, resetTimeFrom, parseDuration, rankOf, presetOf, nextLocalMidnight, nextPacificMidnight, redact, hhmm, shortName };

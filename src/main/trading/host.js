@@ -1803,7 +1803,7 @@ function createTrading(deps) {
     // v0.7.2: which AI the chatbot uses (name/model only – keys never leave main) and a hook that opens the main window's Connect AI card
     aiStatus: () => {
       const p = activeProvider && activeProvider(); if (!p) return { connected: false };
-      let backup = null; try { const b = providers.backupStatus ? providers.backupStatus() : null; if (b) { const on = b.rows.filter((r) => r.enabled); backup = { total: on.length, ready: on.filter((r) => r.state === 'ok' || r.state === 'untested').length, spread: !!b.spread, rows: on.map((r) => ({ name: r.short, text: r.text, active: r.active })) }; } } catch { backup = null; }
+      let backup = null; try { const b = providers.backupStatus ? providers.backupStatus() : null; if (b) { const on = b.rows.filter((r) => r.enabled); backup = { total: on.length, ready: on.filter((r) => r.state === 'ok' || r.state === 'untested').length, spread: !!b.spread, rows: on.map((r) => ({ name: r.short, text: r.text, active: r.active, tokens: r.tokens })) }; } } catch { backup = null; }
       return { connected: true, name: String(p.name || 'AI'), model: String(p.model || ''), local: !!(providers && providers.isLocalProvider && providers.isLocalProvider(p)), backup, lastSwitch: lastAiSwitch };
     },
     openConnectAI: () => { if (typeof deps.openConnectAI === 'function') deps.openConnectAI(); return true; },
@@ -2025,6 +2025,6 @@ function createTrading(deps) {
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, win: () => twin, _internals: { refreshOpeningNews, doActions, desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, aiActivity: (tasks) => push('trd:aiActivity', tasks), win: () => twin, _internals: { refreshOpeningNews, doActions, desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { parseCandles, createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

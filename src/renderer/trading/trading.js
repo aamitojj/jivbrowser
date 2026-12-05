@@ -672,6 +672,15 @@
   T.on('trd:state', (s) => { const before = wlSig(S.ST); const wasReady = S.ST && S.ST.ready; S.ST = s; renderHeader(); noteSession(s.session); if (wlSig(s) !== before) { renderWlTabs(); drawWl(); if (!S.selected) S.selected = wlItems()[0] || null; }
     if (wasReady && s.ready && wasReady.seedPending && !s.ready.seedPending && ['dash', 'positions'].includes(S.tab)) whenIdle(() => render()); });
   T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency, clock: c.clock || S.ST.clock }); renderHeader(); noteSession(c.session); const v = V[S.tab]; if (v && v.onClock) v.onClock(c); });
+  const aiWorkText = h('span');
+  const aiWorkLine = h('progress', { 'aria-label': 'AI work in progress', style: 'width:68px' });
+  const aiWork = h('span', { class: 'pill', role: 'status', hidden: true }, aiWorkText, ' ', aiWorkLine);
+  $('#status').prepend(aiWork);
+  T.on('trd:aiActivity', (tasks) => {
+    const trade = tasks.filter((task) => task.feature === 'trade');
+    aiWork.hidden = !trade.length;
+    aiWorkText.textContent = trade.length ? `AI · ${[...new Set(trade.map((task) => task.provider || 'Choosing provider'))].join(', ')} (${trade.length})` : '';
+  });
   T.on('trd:aiSwitch', (n) => { if (n && n.text) toast('🔁 ' + n.text); refreshAi(); });
   T.on('trd:ticker', (s) => {
     if (!S.ST) return;

@@ -553,10 +553,15 @@ async function connectAiCard() {
       }
       testAll.disabled = false; testAll.textContent = 'Test all'; if (!allNote.textContent) redraw();
     } });
-    const spread = el('label', { class: 'note', title: 'Off: always use the first AI that is free, and only move down the list when it is busy. On: take turns between your online AIs so each one\'s free limit lasts longer.' },
-      el('input', { type: 'checkbox', id: 'ai-spread', checked: !!(st && st.spread), onchange: async (e) => { await aib.invoke('aiBackup:save', { spread: e.target.checked }); redraw(); } }), ' Spread usage (take turns)');
+    const strategy = rows.length > 1 ? el('label', { class: 'note' }, 'Provider selection ',
+      el('select', { onchange: async (e) => {
+        try { await aib.invoke('aiBackup:save', { adaptive: e.target.value === 'adaptive', spread: e.target.value === 'spread' }); }
+        catch (error) { sys(cleanErr(error), true); }
+        redraw();
+      } }, [['ordered', 'Preferred first'], ['spread', 'Share requests across providers'], ['adaptive', 'Adaptive by speed and reliability']].map(([value, text]) =>
+        el('option', { value, text, selected: value === (st?.adaptive ? 'adaptive' : st?.spread ? 'spread' : 'ordered') })))) : null;
     saved.append(el('div', { class: 'row ai-backup-head' },
-      el('b', { class: 'grow', text: 'Saved providers' }), rows.length > 1 ? testAll : null, allNote));
+      el('b', { class: 'grow', text: 'Saved providers' }), strategy, rows.length > 1 ? testAll : null, allNote));
     const list = el('div', { id: 'ai-backup-list', class: 'ai-backup-list' });
     let dragId = null;
     const resOf = (id) => saved.querySelector(`.ai-saved-row[data-id="${id}"] .ai-test-res`);
@@ -596,9 +601,16 @@ async function connectAiCard() {
         el('span', { class: 'ai-row-status ' + stateCls, title: row.detail || '', text: row.enabled ? row.text || 'Untested' : 'Switched off' }),
         el('button', { text: 'Test', disabled: testPending.has(p.id), onclick: () => testById(p.id) })),
         res,
+        el('span', { class: 'note', 'data-ai-usage': p.id, text: aiUsageText(row) }),
         el('details', { class: 'ai-disclosure ai-manage' }, el('summary', { text: 'Manage' }),
         el('div', { class: 'row ai-provider-actions' },
         aiChips(p, act),
+        el('label', { class: 'note' }, 'Daily token budget (UTC) ', el('input', { type: 'number', min: '0', max: '1000000000', step: '1',
+          value: row.tokens?.cap || 0, title: '0 means no budget. Usage may include estimates.', onchange: async (e) => {
+            try { await aib.invoke('aiBackup:save', { tokenCaps: { [p.id]: Number(e.target.value) } }); redraw(); }
+            catch (error) { sys(cleanErr(error), true); }
+          } })),
+
         el('label', { class: 'use-ai', title: 'Make this the first AI Jiv tries' }, el('input', { type: 'radio', name: 'use-ai', checked: act, onchange: async () => { await aib.invoke('providers:setActive', p.id); redraw(); } }), ' Use this AI'),
         el('label', { class: 'note ai-on', title: 'Switch off to keep the key but never use this AI' }, el('input', { type: 'checkbox', class: 'ai-toggle', checked: row.enabled, onchange: async (e) => { await aib.invoke('aiBackup:toggle', { id: p.id, on: e.target.checked }); redraw(); } }), ' On'),
         el('button', { class: 'ai-up', text: '▲', title: 'Move up', disabled: row.position === 1, onclick: async () => { await aib.invoke('aiBackup:move', { id: p.id, delta: -1 }); redraw(); } }),
@@ -610,7 +622,7 @@ async function connectAiCard() {
         revealed)));
       list.append(r);
     }
-    saved.append(list, rows.length > 1 ? spread : null);
+    saved.append(list);
   };
   const openForm = (existing, prefill, tile) => {
     if (existing) testResults.delete(existing.id);
@@ -1428,6 +1440,36 @@ $('#chat-tools').onclick = () => {
 
 // ---------- events ----------
 aib.on('notice', (n) => sys(n.text, n.level === 'warn'));
+function aiUsageText(row) {
+  const tokens = row.tokens || {};
+  const timing = Object.entries(row.performance || {}).filter(([, stats]) => stats.samples > 0 && stats.ms > 0 && stats.model === row.model)
+    .map(([feature, stats]) => feature + ' ' + (stats.ms / 1000).toFixed(1) + ' s');
+  return `Today (UTC) · ${(tokens.reported || 0).toLocaleString()} reported + ${(tokens.estimated || 0).toLocaleString()} estimated tokens${tokens.cap ? ' / ' + tokens.cap.toLocaleString() + ' budget' : ''}${timing.length ? ' · Recent response ' + timing.join(', ') : ''}`;
+}
+const assistantActivity = document.createElement('div');
+assistantActivity.hidden = true;
+assistantActivity.setAttribute('role', 'status');
+assistantActivity.style.cssText = 'position:fixed;bottom:12px;right:12px;max-width:calc(100vw - 24px);padding:8px 12px;border-radius:8px;background:#202534;color:white;z-index:200;pointer-events:none';
+const assistantActivityText = document.createElement('div');
+const assistantProgress = document.createElement('progress');
+assistantProgress.setAttribute('aria-label', 'AI work in progress');
+assistantProgress.style.width = '100%';
+assistantActivity.append(assistantActivityText, assistantProgress);
+document.body.append(assistantActivity);
+aib.on('ai:activity', async (tasks) => {
+  assistantActivity.hidden = !tasks.length;
+  assistantActivityText.textContent = tasks.length ? `${tasks.length} AI request${tasks.length === 1 ? '' : 's'} · ${[...new Set(tasks.map((t) => t.provider ? t.provider + (t.phase === 'retrying' ? ' (retrying)' : '') : 'Choosing provider'))].join(', ')}` : '';
+  if (tasks.length) return;
+  const nodes = [...document.querySelectorAll('[data-ai-usage]')];
+  if (!nodes.length) return;
+  try {
+    const result = await aib.invoke('aiBackup:status');
+    for (const node of nodes) {
+      const row = result.rows.find((r) => r.id === node.dataset.aiUsage);
+      if (row) node.textContent = aiUsageText(row);
+    }
+  } catch { /* settings will refresh when reopened */ }
+});
 aib.on('ai:switched', async (n) => {
   sys('🔁 ' + n.text);
   await refreshProviders();

@@ -238,3 +238,53 @@ test('Settings UI: bulk add, Free/Paid label, masked key + Show + Delete, per-fe
   for (const cls of ['.aichip-free', '.aichip-paid', '.ai-bulk', '.ai-features']) assert.ok(hud.includes(cls), cls + ' styled in hud.css');
   assert.ok(!/localStorage|sessionStorage/.test(app.slice(app.indexOf('function keyShowButton'), app.indexOf('async function connectAiCard'))), 'revealed keys are never stored in the page');
 });
+
+test('parallel requests reserve token budgets, report activity, and fall back to the next provider', async () => {
+  const first = mk('gemini'); const second = mk('groq');
+  let settings = { providers: [first, second], activeProviderId: first.id,
+    aiBackup: { order: [first.id, second.id], tokenCaps: { [first.id]: 90 } } };
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  const updates = [];
+  const router = F.createFailover({
+    getSettings: () => structuredClone(settings), saveSettings: (next) => { settings = next; },
+    getKey: () => 'test', onActivity: (tasks) => updates.push(tasks),
+    chatImpl: async (provider) => {
+      if (provider.id === first.id) {
+        await wait;
+        return { text: 'One', usage: { totalTokenCount: 70 } };
+      }
+      return { text: 'Two' };
+    },
+  });
+  const message = [{ role: 'user', content: 'Short request' }];
+  const pending = router.chat(first, message, { maxTokens: 70 });
+  assert.equal((await router.chat(first, message, { maxTokens: 70 })).via.id, second.id);
+  release();
+  assert.equal((await pending).via.id, first.id);
+  assert.deepEqual(router.activity(), []);
+  assert.ok(updates.some((tasks) => tasks.length === 2));
+  const [a, b] = router.status().rows;
+  assert.equal(a.tokens.reported, 70);
+  assert.ok(b.tokens.estimated > 0);
+  assert.equal((await router.chat(first, message, { maxTokens: 70 })).via.id, second.id);
+});
+
+test('adaptive routing prefers faster healthy providers within a tier and respects feature pins', async () => {
+  const first = mk('gemini', { tier: 'free' }); const second = mk('groq', { tier: 'free' });
+  let at = Date.parse('2026-12-05T10:00:00Z');
+  let settings = { providers: [first, second], activeProviderId: first.id,
+    aiBackup: { order: [first.id, second.id] }, aiLimits: { perMinute: 500 } };
+  const router = F.createFailover({
+    getSettings: () => structuredClone(settings), saveSettings: (next) => { settings = next; },
+    getKey: () => 'test', presets: providers.PRESETS, now: () => at,
+    chatImpl: async (provider) => { at += provider.id === first.id ? 4000 : 250; return { text: 'OK', usage: { total_tokens: 3 } }; },
+  });
+  const messages = [{ role: 'user', content: 'Test' }];
+  await router.chat(first, messages, { feature: 'trade' });
+  await router.chat(second, messages, { feature: 'trade' });
+  router.saveConfig({ adaptive: true });
+  assert.equal((await router.chat(first, messages, { feature: 'trade' })).via.id, second.id);
+  settings.aiFeatures = { trade: { providerId: first.id } };
+  assert.equal((await router.chat(first, messages, { feature: 'trade' })).via.id, first.id);
+});

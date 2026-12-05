@@ -1107,6 +1107,7 @@ function router() {
       getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id), presets: providers.PRESETS,
       isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return providers.chat(p, key, msgs, smokeFetch(opts)); },
       loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
+      onActivity: (tasks) => { send('ai:activity', tasks); trading?.aiActivity?.(tasks); },
       onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
     });
   }
@@ -1785,7 +1786,7 @@ function registerIpc() {
   handle('providers:setActive', (id) => { const s = store.getSettings(); if (!id) { const c = router().config(); router().saveConfig({ off: c.order }); return; } if (!s.providers.some((p) => p.id === id)) throw new Error('not found'); router().moveToTop(id); }); // "No AI" switches every AI off (keys stay saved)
   // ---- v0.7.3 AI backup list ----
   handle('aiBackup:status', () => router().status());
-  handle('aiBackup:save', (patch) => router().saveConfig({ order: Array.isArray(patch && patch.order) ? patch.order : undefined, off: Array.isArray(patch && patch.off) ? patch.off : undefined, spread: patch && 'spread' in patch ? !!patch.spread : undefined }));
+  handle('aiBackup:save', (patch) => router().saveConfig({ order: Array.isArray(patch && patch.order) ? patch.order : undefined, off: Array.isArray(patch && patch.off) ? patch.off : undefined, spread: patch && 'spread' in patch ? !!patch.spread : undefined, adaptive: patch?.adaptive, tokenCaps: patch?.tokenCaps }));
   handle('aiBackup:toggle', ({ id, on }) => router().setEnabled(String(id), !!on));
   handle('aiBackup:move', ({ id, delta }) => router().move(String(id), Math.sign(Number(delta) || 0)));
   handle('aiBackup:testAll', async () => {
