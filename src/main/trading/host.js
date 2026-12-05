@@ -339,7 +339,11 @@ function createTrading(deps) {
     if (pro && !u.gtt) { try { pro.onOrderUpdate(u); } catch { /* ignore */ } }
     if (goal && !u.gtt) { try { goal.onOrderUpdate(u); } catch { /* ignore */ } }
     if (u.gtt) { for (const p of planner.list()) if (p.gttId === u.gtt) planner.onGttStatus(p.id, u.status); return; }
-    await doActions(planner.onOrderUpdate(u));
+    const plan = planner.get(planner.byOrder.get(String(u.order_id))?.id);
+    const previousFilled = plan?.filledQty;
+    const previousState = plan?.state;
+    await doActions(planner.onOrderUpdate({ ...u, observedAt: now() }));
+    if (plan && (previousFilled !== plan.filledQty || previousState !== plan.state)) push('trd:plan', plan);
     if (u && u.status === 'REJECTED') planFailover(u).catch((e) => audit({ kind: 'planFailover', error: e.message }));
     try { await ocoOnUpdate(u); } catch { /* ignore */ }
     const ro = ruleOrders.get(String(u.order_id));
@@ -355,7 +359,7 @@ function createTrading(deps) {
         push('trd:rule', engine.get(r.id)); save();
       } else if (r && ['REJECTED', 'CANCELLED'].includes(u.status) && ro.kind === 'entry') { engine.onEntryFailed(r.id, u.status_message || u.status); push('trd:rule', engine.get(r.id)); }
     }
-    if (u.status === 'COMPLETE' && t && t.order) addJournal({ ts: now(), mode: t.live ? 'live' : 'paper', ...pick(t.order), price: u.average_price, quantity: u.filled_quantity || t.order.quantity, source: t.source, order_id: u.order_id, status: 'COMPLETE', expected: t.expected || null });
+    if ((u.status === 'COMPLETE' || (u.status === 'CANCELLED' && t?.order?.validity === 'IOC' && u.filled_quantity > 0)) && t && t.order) addJournal({ ts: now(), mode: t.live ? 'live' : 'paper', ...pick(t.order), price: u.average_price, quantity: u.filled_quantity || t.order.quantity, source: t.source, order_id: u.order_id, status: 'COMPLETE', expected: t.expected || null });
     pushState();
   }
   const pick = (o) => ({ exchange: o.exchange, tradingsymbol: o.tradingsymbol, side: o.transaction_type, product: o.product, order_type: o.order_type });
@@ -394,9 +398,11 @@ function createTrading(deps) {
       const p = a.plan && planner.get(a.plan);
       try {
         if (a.op === 'place') {
+          if (p?.fastEntry && a.role !== 'entry' && p.state === 'done') continue;
           const hold = a.role === 'entry' && p && (
             (p.entrySession && (market.ist(now()).date !== p.entrySession || market.status(now(), p.exchange).session !== 'open') && 'The approved trading session ended.') ||
-            (p.checkOpeningNews && openingNewsHold(p))
+            (p.checkOpeningNews && openingNewsHold(p)) ||
+            (p.fastEntry && now() - a.tick?.recv_ts > 2500 && 'The trigger quote is stale.')
           );
           if (hold) {
             await doActions(planner.onPlaceFailed(a.plan, a.role, hold));
@@ -404,9 +410,32 @@ function createTrading(deps) {
             push('trd:notice', { level: 'warn', text: p.tradingsymbol + ': opening order held. ' + hold });
             continue;
           }
+          if (p?.fastEntry && p.armedLive !== (S.mode === 'live')) {
+            await doActions(planner.onPlaceFailed(a.plan, a.role, 'Trading mode changed. Review this order in the broker.'));
+            push('trd:plan', p);
+            continue;
+          }
           const lt = a.tick || (p && lastTick.get(Number(p.instrument_token)));
           const body = S.mode === 'live' && p && p.prebuiltBody && a.order === p.prebuilt[a.role] ? p.prebuiltBody[a.role] : undefined;
-          const res = await exec.place(a.order, { variety: a.variety, source: 'plan', exit: a.role !== 'entry', ltp: lt && lt.last_price, recvTs: lt && lt.recv_ts, meta: { planId: a.plan, role: a.role, protective: a.role !== 'entry' }, body });
+          const sent = exec.place(a.order, { variety: a.variety, source: 'plan', exit: a.role !== 'entry', ltp: lt && lt.last_price, recvTs: lt && lt.recv_ts, meta: { planId: a.plan, role: a.role, protective: a.role !== 'entry' }, body });
+          if (p && a.role === 'entry') push('trd:plan', p);
+          const res = await sent;
+          if (res.ok && p && res.latency) {
+            p.timings ||= {};
+            if (a.role === 'entry') {
+              p.timings.tickToSend = res.latency.tickToSend;
+              p.timings.sendToAck = res.latency.sendToAck;
+            } else if (a.role === 'sl' && p.fillObservedAt != null && res.latency.sentAt >= p.fillObservedAt) {
+              p.timings.fillToStopSend ??= res.latency.sentAt - p.fillObservedAt;
+            }
+          }
+          if (!res.ok && res.ambiguous && a.role === 'entry' && p?.fastEntry) {
+            p.state = 'entry_unknown'; p.error = 'Broker acknowledgement missing. Jiv is checking the order tag without retrying.';
+            planner.log(p, p.error);
+            notify('Opening order needs reconciliation', p.tradingsymbol + ' · ' + p.entryTag, true);
+            push('trd:plan', p);
+            continue;
+          }
           await doActions(res.ok ? planner.onPlaced(a.plan, a.role, res.order_id) : planner.onPlaceFailed(a.plan, a.role, res.reason, res.code));
         } else if (a.op === 'cancel') await exec.cancel(a.orderId);
         else if (a.op === 'gtt') { const g = await exec.placeGtt(gttOco(a.params), { source: 'plan' }); await doActions(g.ok ? planner.onPlaced(a.plan, 'oco', g.id) : planner.onPlaceFailed(a.plan, 'oco', g.reason)); }
@@ -479,7 +508,31 @@ function createTrading(deps) {
   async function confirmLive(title, detail, parent) { if (S.mode !== 'live' || SMOKE) return true; const win = parent && !parent.isDestroyed() ? parent : twin && !twin.isDestroyed() ? twin : null; const opts = { type: 'warning', buttons: ['Cancel', 'Send LIVE'], defaultId: 0, cancelId: 0, title, message: title, detail }; const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts); return r.response === 1; }
   /** v0.11: keep ≥2 TLS sockets to Kite warm (ping every 8 s) while LIVE – v0.10 pinged every 20 s, longer than many servers keep idle sockets. */
   function startWarm() { desk.keepWarm(8000); }
-  function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); } catch { /* ignore */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state)) || scalper.list().some((s) => scalpMod.OPEN_STATES.has(s.state) && s.state !== 'queued')) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
+  let reconcilingFast = false;
+  async function reconcileFastEntries() {
+    if (reconcilingFast || S.mode !== 'live' || !kite) return;
+    const pending = planner.list().filter((p) => p.state === 'entry_unknown' && p.fastEntry && p.armedLive && p.entryTag);
+    if (!pending.length) return;
+    reconcilingFast = true;
+    const connection = kite;
+    try {
+      const orders = await connection.orders();
+      if (kite !== connection || S.mode !== 'live') return;
+      for (const p of pending) {
+        if (p.state !== 'entry_unknown') continue;
+        const matches = (orders || []).filter((o) => o.tag === p.entryTag && o.exchange === p.exchange && o.tradingsymbol === p.tradingsymbol);
+        if (matches.length !== 1 || !matches[0].order_id) continue;
+        const found = matches[0];
+        p.state = 'entry_pending'; p.error = null;
+        exec.tracked.set(String(found.order_id), { order: p.prebuilt.entry, variety: 'regular', source: 'plan', live: true, status: 'OPEN',
+          meta: { planId: p.id, role: 'entry' } });
+        await doActions(planner.onPlaced(p.id, 'entry', found.order_id));
+        exec.onKiteOrder(found);
+        push('trd:plan', p); save();
+      }
+    } finally { reconcilingFast = false; }
+  }
+  function startPoll() { if (pollTimer) return; pollTimer = setInterval(async () => { try { await exec.poll(); await reconcileFastEntries(); } catch { /* ignore until the next poll */ } if (S.mode === 'live' && kite && (engine.list().some((r) => r.enabled) || planner.list().some((p) => !['done', 'cancelled', 'rejected', 'error', 'draft'].includes(p.state)) || scalper.list().some((s) => scalpMod.OPEN_STATES.has(s.state) && s.state !== 'queued')) && now() % 15000 < 2100) { try { const pos = await kite.positions(); const pnl = (pos.net || []).reduce((s, p) => s + (Number(p.pnl) || 0), 0); if (guard.updatePnl(pnl)) haltNotice(); } catch { /* ignore */ } } }, 2000); if (pollTimer.unref) pollTimer.unref(); }
 
   // ---------- data helpers ----------
   async function history(token, interval = 'minute', days = 5) {
@@ -947,6 +1000,10 @@ function createTrading(deps) {
   }
   async function planArm(id, { confirmed = false } = {}) {
     const p = planner.get(id); if (!p) throw new Error('No such plan');
+    if (p.fastEntry) {
+      const session = market.status(now(), p.exchange);
+      p.entrySession = p.notBefore ? market.ist(p.notBefore).date : session.session === 'open' ? session.date : nextSessionDate();
+    }
     const g = guard.check(p.prebuilt.entry, { ltp: Number(p.entry.price) || Number(p.entry.trigger) || (lastTick.get(Number(p.instrument_token)) || {}).last_price, allowAfterHours: true }); if (!g.ok) throw new Error(g.reason);
     if (!confirmed && !(await confirmLive('Arm this plan LIVE?', `${p.side} ${p.qty} ${p.tradingsymbol} · entry ${p.entry.type}${p.entry.price ? ' ' + rupee(p.entry.price) : ''} · stop ${rupee(p.stop.trigger)} · target ${rupee(p.target.price || '-')} · ${p.mode === 'server' ? 'AMO + GTT OCO on Zerodha' : 'local OCO (keep Jiv running)'}. Fill price and queue position are not guaranteed.`))) throw new Error('Cancelled.');
     if (S.mode === 'live') { p.prebuiltBody = { entry: exec.prebuild(p.prebuilt.entry), sl: exec.prebuild(p.prebuilt.sl), target: p.prebuilt.target ? exec.prebuild(p.prebuilt.target) : null }; startWarm(); if (kite) kite.warm().catch(() => {}); }
@@ -1659,7 +1716,7 @@ function createTrading(deps) {
       log(`⤳ ${pl.tradingsymbol} plan rejected (${cls.plain}) → backup ${next.side} ${next.qty} ${next.symbol} placed (loss at stop ₹${next.lossAtStop.toFixed(2)} ≤ ₹${budget.toFixed(2)}).`, { to: next.symbol, kind: cls.kind });
     } catch (e) { log(`Backup ${next.symbol} for ${pl.tradingsymbol} not placed: ${e.message}`); }
   }
-  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted, reviewId } = {}, chat = null) {
+  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted, reviewId, fastEntry = false } = {}, chat = null) {
     if (!chat && (!isTrusted || !recentInput('trading'))) throw new Error('Placing a plan needs a real click.');
     const p = lastProfitPlan; if (!p || !p.candidates) throw new Error('Build the plan first.');
     if ((reviewId || p.reviewId) && (reviewId !== p.reviewId || p.mode !== S.mode || p.forDate !== (p.goalWhen ? goalSession(p.goalWhen) : nextSessionDate()) || now() - p.at > 10 * 60000))
@@ -1668,9 +1725,10 @@ function createTrading(deps) {
     const pick = all ? p.candidates.filter((c) => c.inDayPlan) : p.candidates.filter((c) => ((symbols || []).includes(c.key) || (!reviewId && (symbols || []).includes(c.symbol))));
     if (!pick.length) throw new Error(all ? 'No trade fits your daily risk.' : 'Pick a candidate.');
     for (const c of pick) if (!(c.qty > 0)) throw new Error(`${c.symbol}: not tradable within your limits.`);
-    if (S.mode === 'live' && !(await confirmLive(`Place ${pick.length} plan(s) LIVE?`, pick.map((c) => `${c.side} ${c.qty} ${c.symbol} @ ${rupee(c.entry)} · SL ${rupee(c.stop)} · target ${rupee(c.target)} (${(queue && p.reviewId) || c.product === 'MIS' ? 'local OCO' : 'GTT OCO'})`).join('\n') + `\nTotal loss at stops ≈ ₹${Math.round(pick.reduce((x, c) => x + c.lossAtStop, 0))}. ${queue ? 'Entries wait for 09:15. ' : ''}Profit is not guaranteed.`, chat?.parent))) throw new Error('Cancelled.');
+    if (S.mode === 'live' && !(await confirmLive(`Place ${pick.length} plan(s) LIVE?`, pick.map((c) => `${c.side} ${c.qty} ${c.symbol} @ ${rupee(c.entry)} · SL ${rupee(c.stop)} · target ${rupee(c.target)} (${fastEntry || (queue && p.reviewId) || c.product === 'MIS' ? 'local OCO' : 'GTT OCO'})`).join('\n') + `\nTotal loss at stops ≈ ₹${Math.round(pick.reduce((x, c) => x + c.lossAtStop, 0))}. ${fastEntry ? 'Fast IOC limit entry, 0.35% spread cap, local stop/target. ' : ''}${queue ? 'Entries wait for 09:15. ' : ''}Profit is not guaranteed.`, chat?.parent))) throw new Error('Cancelled.');
     if (p.reviewId && (p !== lastProfitPlan || p.mode !== S.mode || p.forDate !== (p.goalWhen ? goalSession(p.goalWhen) : nextSessionDate())))
       throw new Error('The reviewed plan changed. Build it again.');
+    if (fastEntry && !p.reviewId) throw new Error('Build a reviewed plan before using Fast entry.');
     const out = []; const openAt = queue ? (p.goalWhen ? Date.parse(p.forDate + 'T09:15:00+05:30') : nextOpenAt()) : null;
     if (p.goalWhen && (queue ? now() >= openAt : market.status(now(), 'NSE').session !== 'open'))
       throw new Error('The entry window changed. Ask for a fresh ticket.');
@@ -1683,10 +1741,14 @@ function createTrading(deps) {
         // queue: MIS (and CNC while the market is open – no AMO then) wait locally for the next 09:15; CNC outside hours → AMO
         const mktOpen = market.status(now(), c.exchange || 'NSE').session === 'open';
         if (queue && (p.reviewId || c.product === 'MIS' || mktOpen)) { input.checkOpeningNews = !!p.reviewId; input.mode = 'local'; input.notBefore = openAt; input.when = { type: 'open' }; }
+        if (fastEntry) {
+          input.mode = 'local'; input.entry = { type: 'LIMIT', price: c.entry };
+          input.fastEntry = { maxSpreadPct: 0.35 };
+        }
         const pl = await planCreate(input); const armed = await planArm(pl.id, { confirmed: true });
         S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: pl.id, queued: !!queue, at: now(), symbol: c.symbol } };
         // v0.13: queued opening plans get the plan's ranked backups (rejected at the open → next backup inside the same risk)
-        if (queue) S.ppFailover = { ...(S.ppFailover || {}), [pl.id]: { backups: p.reviewId ? [] : (p.backups || []).slice(0, 8), lossAtStop: c.lossAtStop, attempt: 1, max: 3 } };
+        if (queue) S.ppFailover = { ...(S.ppFailover || {}), [pl.id]: { backups: p.reviewId || fastEntry ? [] : (p.backups || []).slice(0, 8), lossAtStop: c.lossAtStop, attempt: 1, max: 3 } };
         save();
         out.push({ symbol: c.symbol, ok: true, id: pl.id, state: armed.state, key, sent: ppSent(key) }); audit({ kind: 'profitPlan', action: 'place', symbol: c.symbol, qty: c.qty, queue, live: S.mode === 'live' });
       } catch (e) { out.push({ symbol: c.symbol, ok: false, error: e.message }); }

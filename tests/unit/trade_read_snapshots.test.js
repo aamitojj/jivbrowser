@@ -437,3 +437,50 @@ test('Ask Jiv answers explanation questions and follow-ups without converting mo
   assert.equal(await ask('Explain liquidity', 'dock'), null);
   assert.equal(calls, 2);
 });
+
+test('fast IOC entry checks depth, submits once, and protects only shares that filled in paper mode', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-fast-entry-'));
+  const at = Date.parse('2026-12-04T09:16:00+05:30');
+  const app = createTrading({ store: new Store(dir, null), electron: { ipcMain: {}, session: {}, screen: {} },
+    userData: dir, now: () => at });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { planner, exec, paper, guard, doActions } = app._internals;
+  guard.setLimits({ maxQty: 500, maxOrderValue: 60000 });
+  function arm(token, symbol) {
+    const p = planner.create({ mode: 'local', exchange: 'NSE', tradingsymbol: symbol, instrument_token: token,
+      side: 'BUY', product: 'MIS', qty: 500, armedLive: false, fastEntry: { maxSpreadPct: 0.35 },
+      entry: { type: 'LIMIT', price: 100 }, stop: { trigger: 99 }, target: { price: 103 } });
+    planner.arm(p.id);
+    return p;
+  }
+  const p = arm(1000, 'LIMITED');
+  const depth = { buy: [{ price: 99.9, quantity: 600 }], sell: [{ price: 100, quantity: 200 }, { price: 100.05, quantity: 300 }] };
+  const tick = { instrument_token: 1000, last_price: 100, recv_ts: at, depth };
+  paper.setTick('NSE:LIMITED', tick);
+  const actions = planner.onTick(tick);
+  assert.equal(actions[0].order.validity, 'IOC');
+  assert.match(actions[0].order.tag, /^jivfast[a-f0-9]{12}$/);
+  assert.deepEqual(planner.onTick(tick), []);
+  await doActions(actions);
+  assert.equal(p.filledQty, 200);
+  assert.equal(paper.orders().find((o) => o.order_id === p.orders.entry).status, 'CANCELLED');
+  assert.equal(p.state, 'protected');
+  assert.equal(paper.orders().find((o) => o.order_id === p.orders.sl).quantity, 200);
+  assert.equal(paper.orders().find((o) => o.order_id === p.orders.target).quantity, 200);
+  assert.equal(p.timings.tickToSend, 0);
+  assert.equal(p.timings.fillToStopSend, 0);
+
+  const gap = arm(1001, 'GAP');
+  const gapActs = planner.onTick({ ...tick, instrument_token: 1001, depth: { ...depth, sell: [{ price: 100.1, quantity: 500 }] } });
+  assert.equal(gapActs[0].op, 'alert');
+  assert.match(gap.error, /beyond your limit/);
+  const stale = arm(1002, 'STALE');
+  planner.onTick({ ...tick, instrument_token: 1002, recv_ts: at - 3000 });
+  assert.match(stale.error, /stale/);
+  const unknown = arm(1003, 'UNKNOWN');
+  const send = t.mock.method(exec, 'place', async () => ({ ok: false, ambiguous: true }));
+  await doActions(planner.onTick({ ...tick, instrument_token: 1003 }));
+  assert.equal(unknown.state, 'entry_unknown');
+  assert.deepEqual(planner.onTick({ ...tick, instrument_token: 1003 }), []);
+  assert.equal(send.mock.callCount(), 1);
+});

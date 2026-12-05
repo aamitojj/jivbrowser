@@ -24,7 +24,18 @@ class PaperBroker {
     const f = this.faults && ord.status === 'OPEN' ? this.faults({ ...o, ltp: this.ltp.get(sym) }) : null;
     if (f && f.reject) { ord.status = 'REJECTED'; ord.status_message = f.reject; } else if (f && f.slowFillMs) ord.slowUntil = this.now() + f.slowFillMs;
     this.ordersById.set(id, ord);
-    if (ord.status === 'OPEN') {
+    if (ord.status === 'OPEN' && o.validity === 'IOC' && o.order_type === 'LIMIT') {
+      const levels = this.book.get(sym)?.[o.transaction_type === 'BUY' ? 'sell' : 'buy'] || [];
+      let quantity = 0; let cost = 0;
+      if (!ord.slowUntil) for (const level of levels) {
+        if (!(level.price > 0 && level.quantity > 0) || (o.transaction_type === 'BUY' ? level.price > o.price : level.price < o.price)) continue;
+        const fill = Math.min(o.quantity - quantity, level.quantity);
+        quantity += fill; cost += fill * level.price;
+        if (quantity === o.quantity) break;
+      }
+      if (quantity) this.fill(ord, cost / quantity, quantity);
+      if (quantity < o.quantity) ord.status = 'CANCELLED';
+    } else if (ord.status === 'OPEN') {
       if (o.order_type === 'SL' || o.order_type === 'SL-M') ord.status = 'TRIGGER PENDING';
       this.tryFill(ord, sym);
     }
@@ -45,20 +56,20 @@ class PaperBroker {
     if (px == null) return null;
     return this.fill(ord, px);
   }
-  fill(ord, px) {
-    ord.status = 'COMPLETE'; ord.filled_quantity = ord.quantity; ord.average_price = px; ord.filled_at = this.now(); ord.exchange_update_timestamp = kiteTs(ord.filled_at);
+  fill(ord, px, quantity = ord.quantity) {
+    ord.status = 'COMPLETE'; ord.filled_quantity = quantity; ord.average_price = px; ord.filled_at = this.now(); ord.exchange_update_timestamp = kiteTs(ord.filled_at);
     const seg = charges.segmentFor(ord.exchange, ord.product, ord.instrument_type);
-    const ch = charges.calc({ segment: seg, exchange: ord.exchange, [ord.transaction_type === 'BUY' ? 'buy' : 'sell']: px, qty: ord.quantity }).total;
-    const tr = { order_id: ord.order_id, exchange: ord.exchange, tradingsymbol: ord.tradingsymbol, transaction_type: ord.transaction_type, quantity: ord.quantity, price: px, product: ord.product, charges: ch, ts: ord.filled_at, tag: ord.tag };
+    const ch = charges.calc({ segment: seg, exchange: ord.exchange, [ord.transaction_type === 'BUY' ? 'buy' : 'sell']: px, qty: quantity }).total;
+    const tr = { order_id: ord.order_id, exchange: ord.exchange, tradingsymbol: ord.tradingsymbol, transaction_type: ord.transaction_type, quantity, price: px, product: ord.product, charges: ch, ts: ord.filled_at, tag: ord.tag };
     this.trades.push(tr);
     const k = key(ord); const p = this.pos.get(k) || { exchange: ord.exchange, tradingsymbol: ord.tradingsymbol, product: ord.product, quantity: 0, average_price: 0, realised: 0, charges: 0, buy_value: 0, sell_value: 0 };
-    const q = ord.transaction_type === 'BUY' ? ord.quantity : -ord.quantity;
+    const q = ord.transaction_type === 'BUY' ? quantity : -quantity;
     if (p.quantity === 0 || Math.sign(p.quantity) === Math.sign(q)) { p.average_price = (p.average_price * Math.abs(p.quantity) + px * Math.abs(q)) / (Math.abs(p.quantity) + Math.abs(q)); p.quantity += q; }
     else {
       const closing = Math.min(Math.abs(q), Math.abs(p.quantity)); p.realised += closing * (px - p.average_price) * Math.sign(p.quantity);
       p.quantity += q; if (p.quantity === 0) p.average_price = 0; else if (Math.sign(p.quantity) === Math.sign(q)) p.average_price = px;
     }
-    p.charges += ch; if (q > 0) p.buy_value += px * ord.quantity; else p.sell_value += px * ord.quantity;
+    p.charges += ch; if (q > 0) p.buy_value += px * quantity; else p.sell_value += px * quantity;
     this.pos.set(k, p);
     return tr;
   }

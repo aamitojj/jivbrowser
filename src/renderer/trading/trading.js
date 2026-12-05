@@ -639,7 +639,7 @@
   const skeleton = () => h('div', { class: 'skel-view', 'aria-hidden': 'true' }, h('div', { class: 'sk h' }), h('div', { class: 'row3' }, [1, 2, 3, 4].map(() => h('div', { class: 'sk skc' }))), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }));
   async function render1() {
     const seq = ++renderSeq; const tab = S.tab; const view = $('#view'); view.dataset.view = tab; clearInterval(viewTimer); viewTimer = null; destroyCharts();
-    for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].refresh = null; V[k].current = null; }
+    for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].onPlan = null; V[k].refresh = null; V[k].current = null; }
     // v0.12: a skeleton instead of a blank flash (only visible if the view takes >120 ms) and a short fade on tab change
     const entering = lastView !== S.tab; lastView = S.tab;
     // v0.13 QA round 2: Quick scalp keeps its form for the whole session. A background re-render while a field of it is focused must not
@@ -694,7 +694,7 @@
   T.on('trd:proposal', (p) => { pendingProposals++; renderTabs(); toast(`New trade proposal: ${p.side} ${p.qty} ${p.tradingsymbol} – review in More ▸ AI Proposals.`); });
   T.on('trd:news', (n) => toast(`${n.symbol}: ${n.item.title}`));
   T.on('trd:tomorrow', (t) => { const first = !tomorrow; tomorrow = t; renderTabs(); if (first) toast(`Tomorrow's list is ready (${t.rows.length} symbols, ${t.counts.plans} plans).`); if (S.tab === 'tomorrow' && !isTypingTarget(document.activeElement)) render(); });
-  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, () => { if (['rules', 'planner'].includes(S.tab) && !hasModal() && !isTypingTarget(document.activeElement)) render(); });
+  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, (data) => { if (ch === 'trd:plan' && S.tab === 'planner' && V.planner.onPlan) { V.planner.onPlan(data); return; } if (['rules', 'planner'].includes(S.tab) && !hasModal() && !isTypingTarget(document.activeElement)) render(); });
   // v0.11 QA (#7): background re-renders wait until the pointer is idle – a view rebuilt between mousedown and mouseup
   // swallows that click (e.g. the second Cancel right after the first).
   let ptrDown = false; let ptrAt = 0;

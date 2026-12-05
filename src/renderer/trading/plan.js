@@ -26,6 +26,7 @@
       keep(); run(false);
     } }, 'Plan suggested stock');
     const scan = h('input', { type: 'checkbox', checked: pr.includeScanner !== false }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']], pr.universe);
+    const fastEntry = h('input', { type: 'checkbox' });
     const status = h('div', { class: 'mut pp-status' }); const out = h('div', { class: 'pp-out' }); curStatus = status;
     const keep = () => { form = { profit: profit.value, capital: capital.value, maxRiskTrade: rTrade.value, maxRiskDay: rDay.value, minRR: rr.value, product: prod.value, symbols: syms.value, includeScanner: scan.checked, universe: uni.value }; };
     for (const el of [profit, capital, rTrade, rDay, rr, prod, syms, scan, uni]) { el.addEventListener('input', keep); el.addEventListener('change', keep); }
@@ -40,7 +41,7 @@
     async function place(e, symbols, all, queue, replace = false) {
       const b = e.currentTarget; b.disabled = true;
       try {
-        const r = await T.invoke('profitPlace', { symbols, all, queue, replace, reviewId: last?.reviewId, isTrusted: e.isTrusted });
+        const r = await T.invoke('profitPlace', { symbols, all, queue, replace, reviewId: last?.reviewId, isTrusted: e.isTrusted, ...(fastEntry.checked ? { fastEntry: true } : {}) });
         const ok = r.filter((x) => x.ok); const dup = r.filter((x) => x.dup); const bad = r.filter((x) => !x.ok && !x.dup);
         for (const x of [...ok, ...dup]) if (x.key && x.sent) sentMap[x.key] = x.sent;
         if (ok.length) toast(`${queue ? '⏰ Queued for 09:15' : 'Placed'}: ${ok.map((x) => x.symbol).join(', ')} as bracket plan(s) – track them in Orders / Planner.`);
@@ -99,6 +100,7 @@
     return card(['🎯 Plan tomorrow', h('span', { class: 'grow' }), h('span', { class: 'advice' }, 'Not guaranteed · not investment advice')],
       h('div', { class: 'row pp-in' }, h('label', {}, 'Profit ₹', profit), h('label', {}, 'Capital ₹', capital), h('label', {}, 'Max risk/trade ₹', rTrade), h('label', {}, 'Max risk/day ₹', rDay), h('label', {}, 'Min R:R 1 :', rr), prod),
       riskWarn,
+      h('label', {}, fastEntry, ' Fast IOC limit entry · 0.35% spread cap · unmatched shares cancel'),
       h('div', { class: 'row pp-in' }, h('label', {}, 'Stocks', syms), usePick, h('label', { title: 'Also scan the post-close ideas of this index (watchlist + holdings + positions are always included)' }, scan, 'add', uni, 'ideas'), h('span', { class: 'grow' }), h('button', { class: 'link', title: 'Re-read prices and rebuild the next-day list', onclick: () => run(true) }, '↻ fresh data'), go),
       status, out);
   };
