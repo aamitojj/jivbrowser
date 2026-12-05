@@ -95,10 +95,16 @@ async function ingest({ name, bytes, filePath }, onProgress) {
   return summary(d);
 }
 
+function attachPage(title, text) {
+  const d = { id: `f${nextId++}`, name: title, kind: 'page', text, warnings: [], heuristic: { proposals: [] }, addedAt: Date.now() };
+  docs.set(d.id, d);
+  return summary(d);
+}
+
 function list() { return [...docs.values()].map(summary); }
 function get(id) { return docs.get(id) || null; }
 function remove(id) { return docs.delete(id); }
 function clear() { docs.clear(); }
 function shutdown() { try { worker && worker.kill(); } catch { /* ignore */ } }
 
-module.exports = { configure, langPath, ocrScannedPdf, ingest, list, get, remove, clear, shutdown, summary, extractInWorker };
+module.exports = { configure, langPath, ocrScannedPdf, ingest, attachPage, list, get, remove, clear, shutdown, summary, extractInWorker };

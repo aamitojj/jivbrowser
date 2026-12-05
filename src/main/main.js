@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { Store, IncognitoStore, migrateLegacy } = require('./store');
 const files = require('./files');
+const jivHelp = require('../shared/jivHelp');
 const { rasterize } = require('./pdfRaster');
 const { normLangs } = require('../shared/fileExtract');
 const { Updater } = require('./updater');
@@ -665,6 +666,54 @@ async function openReader() {
   await wc.loadURL(`jiv://reader/?id=${r.id}`).catch(() => {});
   return { ok: true, id: r.id };
 }
+const pageExport = require('./pageExport');
+let pageCapture = null;
+let pageCaptureId = 0;
+
+async function captureForExport() {
+  const wc = activeTab()?.view.webContents;
+  const url = wc?.getURL();
+  if (!url || !/^https?:\/\//i.test(url) || gacctLib.isNoActHost(url)) throw new Error('Open a regular web page to scan it.');
+  const id = ++pageCaptureId;
+  const title = (wc.getTitle() || 'Web page').slice(0, 250);
+  const source = new URL(url);
+  source.username = ''; source.password = ''; source.search = ''; source.hash = '';
+  const data = await wc.executeJavaScriptInIsolatedWorld(1010, [{ code: '(' + pageExport.readPage.toString() + ')()' }]);
+  if (wc.isDestroyed() || wc.getURL() !== url || id !== pageCaptureId) throw new Error('The page changed during the scan. Scan it again.');
+  if (!data.blocks.length && !data.tables.length) throw new Error('No readable text or tables were found.');
+  pageCapture = { ...data, title, url: source.href.slice(0, 2000), id };
+  return { id, title, blocks: data.blocks.length, tables: data.tables.length, truncated: data.truncated };
+}
+
+async function exportPageCapture(page, format) {
+  const name = { docx: 'Word', pdf: 'PDF', xlsx: 'Excel' }[format];
+  if (!['docx', 'pdf', 'xlsx'].includes(format)) throw new Error('Choose Word, PDF or Excel.');
+  const base = netutil.safeFileName(page.title.slice(0, 80)) || 'page';
+  const result = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(bset().downloads.dir || app.getPath('downloads'), base + '.' + format),
+    filters: [{ name, extensions: [format] }],
+  });
+  if (result.canceled || !result.filePath) return null;
+  let bytes;
+  if (format === 'pdf') {
+    const dir = await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'jiv-page-'));
+    let printer;
+    try {
+      const file = path.join(dir, 'page.html');
+      await fs.promises.writeFile(file, pageExport.pdfHtml(page), 'utf8');
+      printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, nodeIntegration: false } });
+      await printer.loadFile(file);
+      bytes = await printer.webContents.printToPDF({ printBackground: true });
+    } finally {
+      if (printer && !printer.isDestroyed()) printer.destroy();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  } else bytes = await pageExport.pageOffice(page, format);
+  const target = result.filePath.toLowerCase().endsWith('.' + format) ? result.filePath : result.filePath + '.' + format;
+  await fs.promises.writeFile(target, bytes, { flag: target === result.filePath ? 'w' : 'wx' });
+  return path.basename(target);
+}
+
 async function savePage(kind = 'html') {
   const t = activeTab(); if (!t) return null;
   const wc = t.view.webContents;
@@ -1085,9 +1134,11 @@ async function testProvider(p) {
   const t0 = Date.now();
   try {
     p = await ensureModel(p);
-    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 10, timeoutMs: 60000 }));
+    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000 }));
+    const reply = String(r.text || '').trim();
+    if (!reply) throw new Error('The model returned no text. Try a different chat model.');
     router().markOk(p.id);
-    return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
+    return { ok: true, ms: Date.now() - t0, reply: reply.slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
   } catch (e) { router().markFailure(p, e); return { ok: false, message: aiConnect.explainError(e, p) }; }
 }
 function activeProvider(feature) {
@@ -1229,24 +1280,27 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     try { const r = await trading.dock.message({ text, parent: win }); if (r) return { text: r.text, trade: r.trade || null }; } catch { /* fall through to normal chat */ }
   }
   const prov = activeProvider();
+  const docs = fileContext(fileIds);
   let page = null;
   const t = activeTab();
-  if (t && /^https?:|^file:/.test(t.view.webContents.getURL())) { try { page = await scan(); } catch { page = null; } }
+  if (!docs.some((d) => d.kind === 'page') && t && /^https?:|^file:/.test(t.view.webContents.getURL())) { try { page = await scan(); } catch { page = null; } }
   const guide = page && page.guide ? page.guide : kb.guessGuide({ text });
   const kbHits = kb.search(text, 6);
   const profile = store.getProfile();
   const filled = Object.keys(profile).filter((k) => profile[k]);
-  const docs = fileContext(fileIds);
   const rem = reminders.parseReminderText(text);
   if (!prov) {
     if (docs.length) {
-      const lines = docs.map((d) => { const h = files.get(fileIds[docs.indexOf(d)]).heuristic; return `• **${d.name}** (${d.kind}${d.docType !== 'details' ? ', looks like a ' + d.docType.replace('_', ' ') : ''}): ${d.text.length} characters extracted; ${h.proposals.length} profile value(s) found.${d.warnings.length ? ' ' + d.warnings.join(' ') : ''}\n  > ${d.text.trim().slice(0, 240).replace(/\s+/g, ' ')}…`; });
-      return { text: `No AI is connected, but I read the file(s) locally:\n\n${lines.join('\n')}\n\nI can put the values into your profile (you review them first). Connect an AI in Settings for summaries and questions about the content.`, actions: [{ type: 'import_files' }] };
+      const lines = docs.map((d) => { const h = d.kind === 'page' ? { proposals: [] } : files.get(fileIds[docs.indexOf(d)]).heuristic; return `• **${d.name}** (${d.kind}${d.docType !== 'details' ? ', looks like a ' + d.docType.replace('_', ' ') : ''}): ${d.text.length} characters extracted; ${h.proposals.length} profile value(s) found.${d.warnings.length ? ' ' + d.warnings.join(' ') : ''}\n  > ${d.text.trim().slice(0, 240).replace(/\s+/g, ' ')}…`; });
+      return { needsProvider: true, text: `No AI is connected, but I read the file(s) locally:\n\n${lines.join('\n')}\n\nI can put the values into your profile (you review them first). Connect an AI in Settings for summaries and questions about the content.`, actions: docs.some((d) => d.kind !== 'page') ? [{ type: 'import_files' }] : [] };
     }
     if (rem) return { text: `I can add a reminder: **${rem.title}** on ${rem.date}.`, actions: [{ type: 'add_reminder', ...rem }] };
     if (/\b(update|upgrade|new version)\b/i.test(text)) return { text: `Update status: ${updateStatusLine().split('\n')[0]}`, actions: [{ type: 'check_update' }, { type: 'open_updates' }] };
     const lines = kbHits.length ? kbHits.map((h) => `• **${h.title}**: ${h.text.slice(0, 400)}`).join('\n') : 'No matching entries in the knowledge base.';
-    return { text: `No AI is connected yet, so here is what the built-in knowledge base says:\n\n${lines}\n\nOpen **Settings → AI providers** (or press *Detect AI on this PC*) to connect a local or cloud model.`, actions: page && page.fields.length ? [{ type: 'fill_form' }] : [] };
+    return { needsProvider: true, text: kbHits.length
+      ? `**From Jiv’s offline knowledge base**\n\n${lines}\n\nConnect an AI provider for a fuller answer.`
+      : 'General questions need a connected AI provider. Use AI settings to connect and test one, or open Guides for help using Jiv.',
+      actions: page && page.fields.length ? [{ type: 'fill_form' }] : [] };
   }
   const local = providers.isLocalProvider(prov);
   if ((docs.length || screenshot) && !local && !allowCloudFiles) {
@@ -1265,8 +1319,9 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     // F6: field values are masked/redacted unless the provider is local or the user shares profile data with cloud AIs
     profile: profile || {}, shareValues: !!(local || store.getSettings().shareProfileWithCloud),
   });
-  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, timeoutMs: 180000, onToken: () => {} }); // streamed inside main: if a key hits its limit mid-answer the next AI continues it (aiFailover resume)
+  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, ...((docs.length || screenshot) && !allowCloudFiles ? { localOnly: true } : {}), timeoutMs: 42000, signal: AbortSignal.timeout(65000), onToken: () => {} }); // streamed inside main: if a key hits its limit mid-answer the next AI continues it (aiFailover resume)
   const parsed = agent.parseChatActions(res.text);
+  if (!parsed.text.trim() && !parsed.actions.length) throw new Error('The provider returned an empty reply.');
   // Drop click proposals for final buttons; they are never allowed.
   parsed.actions = parsed.actions.filter((a) => a.type !== 'click' || (page && page.buttons.some((b) => b.bid === a.bid && b.cls !== 'final')));
   if (rem && !parsed.actions.some((a) => a.type === 'add_reminder')) parsed.actions.push({ type: 'add_reminder', ...rem });
@@ -1807,6 +1862,7 @@ function registerIpc() {
   handle('agent:clear', async () => { const t = activeTab(); if (t) await bridge.clearHighlights(t.view.webContents); });
   handle('agent:click', ({ bid, confirmed }) => click(bid, confirmed));
   handle('agent:focus', async (fid) => { const t = activeTab(); if (t) await bridge.focusField(t.view.webContents, fid); });
+  handle('help:guide', ({ query, previousId, previousStep } = {}) => query == null ? jivHelp.guideDirectory() : jivHelp.findGuide(query, previousId, previousStep));
   handle('chat:send', (o) => chatSend(o));
   // chat order tickets: only the dock renderer (sender-checked) with a real click (isTrusted + recent input event on win)
   handle('trading:chatConfirm', (o) => trading.dock.confirm({ id: o && o.id, nonce: o && o.nonce, isTrusted: !!(o && o.isTrusted), parent: win }));
@@ -1823,6 +1879,12 @@ function registerIpc() {
     const out = [];
     for (const fp of r.filePaths.slice(0, 10)) { try { out.push(await files.ingest({ name: path.basename(fp), bytes: fs.readFileSync(fp), filePath: fp }, fileProgress('pick:' + path.basename(fp), path.basename(fp)))); } catch (e) { out.push({ name: path.basename(fp), error: e.message }); } }
     return out;
+  });
+  handle('pageExport:scan', captureForExport);
+  handle('pageExport:use', ({ id, format }) => {
+    if (!pageCapture || pageCapture.id !== id) throw new Error('Scan the page again.');
+    const page = pageCapture;
+    return format === 'chat' ? files.attachPage(page.title, pageExport.plainText(page)) : exportPageCapture(page, format);
   });
   handle('files:list', () => files.list());
   handle('files:remove', (id) => files.remove(id));

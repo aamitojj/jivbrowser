@@ -15,6 +15,7 @@ class Node {
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'value') this.value = String(v); }
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   addEventListener(k, f) { (this.listeners[k] = this.listeners[k] || []).push(f); }
+  focus() {}
   fire(type) { for (const f of this.listeners[type] || []) f({ target: this, type }); return this; }
   append(...k) { this.children.push(...k); }
   get nodeType() { return 1; }
@@ -136,6 +137,71 @@ test('Test in Normal mode keeps the gate, explains it and offers "Switch to AI m
   const bad = await (async () => { ctx.handlers['providers:testPlain'] = async () => { throw new Error('HTTP 401: bad key'); }; return ctx.testAi('g'); })();
   assert.strictEqual(bad.modeOff, undefined); const o2 = new Node('span'); ctx.showTestResult(o2, bad, () => {}); assert.strictEqual(o2.all((n) => n.tag === 'button').length, 0);
   // wired into the row Test button, Test all and the add-key wizard
-  assert.match(app, /el\('button', \{ text: 'Test', onclick: \(\) => testById\(p\.id\) \}\)/);
-  assert.match(app, /isModeOff\(e\)\) showTestResult\(allNote/); assert.match(app, /const r0 = await testAi\(saved\.id\)/);
+  assert.match(app, /onclick: \(\) => testById\(p\.id\)/);
+  assert.match(app, /isModeOff\(e\)\) showTestResult\(allNote/);
+});
+
+test('provider form saves a pasted key once, refreshes the discovered model and reuses the saved provider', async () => {
+  const ctx = sandbox();
+  load(ctx, `${base}
+  ${slice('function providerForm(', 'function aiChips(')}
+  ${slice('/** Normal mode refuses AI calls', 'const TIER_WORDS')}
+  state.presets = [{ id: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', needsKey: true }];
+  this.providerForm = providerForm;
+  this.state = state;`);
+  let releaseSave;
+  const pending = new Promise((resolve) => { releaseSave = resolve; });
+  ctx.handlers['providers:save'] = async ({ provider }) => { await pending; return { ...provider, id: 'g' }; };
+  ctx.handlers['providers:testPlain'] = async () => {
+    ctx.state.settings.providers = [{ id: 'g', model: 'mock-selected-model' }];
+    return { ok: true, message: 'Connected' };
+  };
+  let redraws = 0;
+  const form = ctx.providerForm(null, { presetId: 'groq' }, { wizard: true, onSaved: () => { redraws++; } });
+  const control = form.all((n) => n.tag === 'select')[0];
+  control.value = 'groq';
+  const key = form.all((n) => n.attrs.type === 'password')[0];
+  const model = form.all((n) => n.attrs.list === 'models-dl')[0];
+  const click = form.all((n) => n.tag === 'button' && n.textContent === 'Save & test')[0].listeners.click[0];
+  await click();
+  assert.equal(ctx.calls.length, 0, 'a required empty key should not be saved');
+  key.value = 'gsk_synthetic_key';
+  key.fire('input');
+  assert.equal(ctx.calls.length, 0, 'typing does not start a model lookup');
+  const saving = click();
+  await click();
+  assert.equal(ctx.calls.length, 1);
+  releaseSave();
+  await saving;
+  assert.equal(model.value, 'mock-selected-model');
+  assert.equal(key.value, '');
+  assert.equal(redraws, 1);
+  await click();
+  const saves = ctx.calls.filter(([channel]) => channel === 'providers:save');
+  assert.equal(saves.length, 2);
+  assert.equal(saves[1][1].provider.id, 'g');
+  assert.equal(saves[1][1].apiKey, '__keep__');
+});
+
+test('connection test only marks a provider healthy after a text reply', async () => {
+  const marks = [];
+  let reply = ' ';
+  const ctx = sandbox({
+    ensureModel: async (p) => p,
+    providers: { chat: async (_p, _key, _messages, opts) => { assert.ok(opts.maxTokens >= 128); return { text: reply }; } },
+    store: { getKey: () => '' },
+    router: () => ({ markOk: () => marks.push('ok'), markFailure: () => marks.push('failure') }),
+    aiConnect: { explainError: (e) => e.message },
+    smokeFetch: (opts) => opts,
+  });
+  load(ctx, main.slice(main.indexOf('async function testProvider('), main.indexOf('function activeProvider(')) + '\nthis.testProvider = testProvider;');
+  const provider = { id: 'g', name: 'Groq', model: 'mock-model' };
+  const failed = await ctx.testProvider(provider);
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /no text/);
+  reply = ' OK ';
+  const good = await ctx.testProvider(provider);
+  assert.equal(good.ok, true);
+  assert.equal(good.reply, 'OK');
+  assert.deepStrictEqual(marks, ['failure', 'ok']);
 });

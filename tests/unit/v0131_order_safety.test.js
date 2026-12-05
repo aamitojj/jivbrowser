@@ -211,12 +211,15 @@ test('M3/M4/M5: each backup risks ≤ the primary\'s stop (incl. cushion); no li
   const h = read('src/main/trading/host.js'); assert.doesNotMatch(h, /same ₹ risk\)/); assert.match(h, /each backup risks ≤ the primary's stop/);
 });
 
-test('M6/M11 host: one pre-open AI call per phase + armed set; board marked provisional before 09:08', () => {
+test('M6/M11 host applies local pre-open rules during the discovery window', () => {
   const h = read('src/main/trading/host.js');
-  assert.match(h, /if \(reason !== 'manual' && preopenAiMemo && preopenAiMemo\.key === key\) board\.ai = \{ \.\.\.board\.ai, \.\.\.preopenAiMemo\.ai, cached: true \};/);
-  assert.match(h, /const key = `\$\{market\.ist\(now\(\)\)\.date\}\|\$\{clock\.phase\}\|/); assert.match(h, /if \(clock\.phase === 'order-entry'\) board\.provisional/);
+  const pre = h.slice(h.indexOf('async function preopenRun('), h.indexOf('function preopenLoop('));
+  assert.doesNotMatch(pre, /aiAsk|by: 'ai'/);
+  assert.match(pre, /if \(clock\.phase === 'order-entry'\) board\.provisional/);
+  assert.match(pre, /current\.phase === clock\.phase/);
+  assert.match(pre, /a\.gapPct == null/);
 });
-
+ 
 test('M7: the rate-limit pattern is anchored – prices like ₹1429.50 are not "429"', () => {
   assert.equal(F.classify('Too many requests').kind, 'rate'); assert.equal(F.classify('HTTP 429').kind, 'rate'); assert.equal(F.classify('status: 429').kind, 'rate');
   for (const t of ['Order price 1429.50 is outside the circuit band', 'Your order price is 429.5', 'Quantity 4290 exceeds']) assert.notEqual(F.classify(t).kind, 'rate', t);

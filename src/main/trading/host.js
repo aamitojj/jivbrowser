@@ -20,6 +20,8 @@ const { NseClient, ddmmyyyy } = require('./nse');
 const timesync = require('./timesync');
 const market = require('../../shared/trading/market');
 const ind = require('../../shared/trading/indicators');
+const { createReadSnapshots } = require('../../shared/trading/readSnapshots');
+const { marketBrief, BRIEF_PROMPT, briefCommentary } = require('../../shared/trading/marketBrief');
 const depth = require('../../shared/trading/depth');
 const charges = require('../../shared/trading/charges');
 const { RiskGuard, DEFAULTS: LIMIT_DEFAULTS, HARD } = require('../../shared/trading/riskGuard');
@@ -249,15 +251,22 @@ function createTrading(deps) {
     console.warn(`[jiv-trade] QA seed: watchlist INFY/SBIN/TCS · ${seeded ? 'added ' + added.join(', ') : 'PAPER positions + SBIN stop already present'}`);
     return { seeded, added };
   }
-  async function loadInstruments(force) {
+  let instrumentsBusy = null; let instrumentsDay = null;
+  function loadInstruments(force) {
+    if (instrumentsBusy) return instrumentsBusy;
+    instrumentsBusy = readInstruments(force).finally(() => { instrumentsBusy = null; });
+    return instrumentsBusy;
+  }
+  async function readInstruments(force) {
     const day = market.ist(now()).date; const file = path.join(userData, 'trading-instruments.json'); let cached = null;
     try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { cached = null; }
-    if (!force && cached && cached.day === day) instruments = cached.list;
+    if (!force && cached && cached.day === day) { instruments = cached.list; instrumentsDay = cached.day; }
     else if (kite) {
       const out = [];
       for (const ex of ['NSE', 'BSE', 'NFO']) { try { for (const i of parseInstruments(await kite.instrumentsCsv(ex))) out.push({ instrument_token: i.instrument_token, exchange: i.exchange, tradingsymbol: i.tradingsymbol, name: i.name, instrument_type: i.instrument_type, segment: i.segment, exchange_token: i.exchange_token, expiry: i.expiry, strike: i.strike, lot_size: i.lot_size, tick_size: i.tick_size }); } catch (e) { audit({ kind: 'instruments', error: e.message, exchange: ex }); } }
-      if (out.length) { instruments = out; fs.writeFileSync(file, JSON.stringify({ day, list: out })); }
-    } else if (cached) instruments = cached.list;
+      if (out.length) { instruments = out; instrumentsDay = day; fs.writeFileSync(file, JSON.stringify({ day, list: out })); }
+      else if (cached && !instruments.length) { instruments = cached.list; instrumentsDay = cached.day; }
+    } else if (cached) { instruments = cached.list; instrumentsDay = cached.day; }
     for (const i of instruments) tokenMap.set(i.instrument_token, i);
     instCache.load(instruments);
     try { qaSeed(); } catch (e) { audit({ kind: 'qa', action: 'seed', error: e.message }); }
@@ -371,6 +380,41 @@ function createTrading(deps) {
     }
     if ((acts || []).length) save();
   }
+  async function reviewSession({ explain = false, snapshotId } = {}) {
+    const mode = S.mode;
+    const connection = kite;
+    const date = market.ist(now()).date;
+    if (explain) {
+      const review = readSnapshots.get(snapshotId, 'execution', { mode, connection, date });
+      if (!review) return { note: 'This snapshot is no longer available. Refresh orders and try again.' };
+      const provider = tradeAi().level !== 'off' && activeProvider();
+      if (!provider) return { note: 'Enable Trade AI and connect a provider to get an explanation.' };
+      const rows = review.rows;
+      const facts = {
+        adverseSlippage: rows.some((x) => x.slip > 0), favourableSlippage: rows.some((x) => x.slip < 0),
+        partialFills: rows.some((x) => x.qty < x.requested), missingReference: rows.some((x) => x.slip == null),
+        estimatedFeesAvailable: rows.some((x) => x.fees != null),
+      };
+      try {
+        const reply = await providers.chat(provider, null, [
+          { role: 'system', content: 'Explain the observed execution conditions in two plain sentences. Discuss only true flags. No numbers, orders, predictions or claims about causes.' },
+          { role: 'user', content: JSON.stringify(facts) },
+        ], { temperature: 0.1, maxTokens: 160, timeoutMs: 8000, signal: AbortSignal.timeout(12000) });
+        if (mode !== S.mode || connection !== kite || date !== market.ist(now()).date) return { note: 'The trading session changed. Refresh orders and try again.' };
+        return { note: briefCommentary(reply.text) || 'No usable AI explanation returned.' };
+      } catch { return { note: 'AI explanation unavailable. You can still review the orders above.' }; }
+    }
+    if (mode === 'live' && !connection) throw new Error('Connect Kite to review live executions.');
+    const orders = mode === 'live' ? await connection.orders() : paperOrderList();
+    if (mode !== S.mode || connection !== kite || date !== market.ist(now()).date) throw new Error('The trading session changed. Reload the review.');
+    const refs = new Map(S.journal.filter((e) => e.mode === mode && e.source !== 'manual' && e.expected > 0).map((e) => [String(e.order_id), e.expected]));
+    for (const [id, tracked] of exec.tracked) {
+      if (!!tracked.live === (mode === 'live') && tracked.expected > 0) refs.set(String(id), tracked.expected);
+    }
+    const rows = require('../../shared/trading/executionReview').executionReview(orders, refs, date);
+    const review = { rows, mode, date, at: now() };
+    return { ...review, snapshotId: readSnapshots.save('execution', { mode, connection, date }, review) };
+  }
   function addJournal(e) { S.journal.push(e); if (S.journal.length > 5000) S.journal.shift(); save(); }
 
   // ---------- kill switch ----------
@@ -407,7 +451,74 @@ function createTrading(deps) {
     const rows = await kite.historical(token, interval, f(now() - days * 86400e3), f(now()));
     return parseCandles(rows);
   }
+  // Offline candle data is available only to charts and backtests.
+  const savedHistoryFile = 'trade-history.json';
+  let savedHistory = store.readJson(savedHistoryFile, {}) || {};
+  async function viewHistory(token, interval, days) {
+    const inst = tokenMap.get(Number(token));
+    if (!inst || Number(token) >= 9000000) return { candles: await history(token, interval, days), savedAt: null };
+    const key = JSON.stringify([Number(token), inst.exchange, inst.tradingsymbol, interval, Number(days)]);
+    try {
+      const candles = await history(token, interval, days);
+      if (candles.length && candles.length <= 3000) {
+        const entries = [[key, { candles, at: now() }], ...Object.entries(savedHistory).filter(([k]) => k !== key)];
+        savedHistory = Object.fromEntries(entries.slice(0, 12));
+        try { store.writeJson(savedHistoryFile, savedHistory); } catch { /* data is still available in this session */ }
+      }
+      if (candles.length || !savedHistory[key]?.candles?.length) return { candles, savedAt: null };
+    } catch (e) {
+      if (!savedHistory[key]?.candles?.length) throw e;
+    }
+    const saved = savedHistory[key];
+    return { candles: saved.candles, savedAt: saved.at };
+  }
+
   async function quotes(list) { if (!kite) throw new Error('Log in to Kite first.'); const out = {}; for (let i = 0; i < list.length; i += 500) Object.assign(out, await kite.quote(list.slice(i, i + 500))); return out; }
+
+  // REST snapshots display the last reported quote, including when the market is closed.
+  // Keep them out of onTicks so a refresh cannot feed offline or delayed prices into orders.
+  let marketRefreshBusy = null; let instrumentRetryAt = -Infinity;
+  function marketRefresh() {
+    if (marketRefreshBusy) return marketRefreshBusy;
+    const connection = kite;
+    if (!connection) return { status: 'login', quotes: [] };
+    const start = now();
+    const day = market.ist(start).date;
+    if (day !== instrumentsDay && start - instrumentRetryAt >= 5 * 60e3) {
+      instrumentRetryAt = start;
+      loadInstruments(false).then(pushState).catch(() => {});
+    }
+    const symbols = new Map();
+    for (const w of S.watchlists) for (const item of w.items) {
+      const id = Number(item.instrument_token);
+      if (id > 0 && !sim.isDemoToken(id) && item.exchange && item.tradingsymbol) symbols.set(symOf(item), id);
+    }
+    if (!symbols.size) return { status: 'idle', quotes: [] };
+    marketRefreshBusy = (async () => {
+      const received = [];
+      const keys = [...symbols.keys()];
+      for (let i = 0; i < keys.length; i += 500) {
+        try {
+          const rows = await connection.quote(keys.slice(i, i + 500));
+          if (connection !== kite) return { status: 'changed', quotes: [] };
+          for (const key of keys.slice(i, i + 500)) {
+            const q = rows[key]; const token = symbols.get(key);
+            if (!q || Number(q.instrument_token) !== token || !(Number(q.last_price) > 0)) continue;
+            const price = Number(q.last_price); const close = Number(q.ohlc?.close);
+            received.push({ instrument_token: token, last_price: price, change_pct: close > 0 ? (price - close) * 100 / close : null, timestamp: q.timestamp || q.last_trade_time || null, fetchedAt: now() });
+          }
+        } catch { break; }
+      }
+      if (connection !== kite) return { status: 'changed', quotes: [] };
+      if (received.length && !SMOKE && !tomorrowFresh() && start - lastMarketPlanAt >= 10 * 60e3) {
+        lastMarketPlanAt = start;
+        kickTomorrow('market-refresh');
+      }
+      return { status: received.length === symbols.size ? 'updated' : received.length ? 'partial' : 'unavailable', quotes: received };
+    })().finally(() => { marketRefreshBusy = null; });
+    return marketRefreshBusy;
+  }
+  let lastMarketPlanAt = -Infinity;
 
   async function loadUniverse(name, { refresh = false } = {}) {
     const key = name === 'midcap150' ? 'midcap150' : 'smallcap250';
@@ -459,12 +570,68 @@ function createTrading(deps) {
     audit({ kind: 'ai', action: kind.slice(0, 40), provider: used, bytes: JSON.stringify(payload).length });
     return { text: r.text, provider: used };
   }
-  async function analyse(token) {
-    const inst = tokenMap.get(Number(token)); if (!inst) throw new Error('Unknown instrument');
-    const c = await history(token, 'day', 250).catch(() => []); const m = await history(token, '5minute', 5).catch(() => []);
-    const closes = c.map((x) => x.close); const t = lastTick.get(Number(token));
-    const data = { symbol: inst.tradingsymbol, exchange: inst.exchange, ltp: t && t.last_price, changePct: t && t.change_pct, daily: { last5: c.slice(-5), sma20: ind.last(ind.sma(closes, 20)), sma50: ind.last(ind.sma(closes, 50)), ema200: ind.last(ind.ema(closes, 200)), rsi14: ind.last(ind.rsi(closes)), macdHist: ind.last(ind.macd(closes).hist), atr14: ind.last(ind.atr(c)), supertrendDir: ind.last(ind.supertrend(c).dir), high52: Math.max(...c.map((x) => x.high)), low52: Math.min(...c.map((x) => x.low)) }, intraday5m: { rsi: ind.last(ind.rsi(m.map((x) => x.close))), vwap: ind.last(ind.vwap(m)) }, depth: t && t.depth ? depth.analyse(t) : null };
-    return { ...(await aiAsk(`Analyse ${inst.tradingsymbol}`, data)), data };
+  const readSnapshots = createReadSnapshots(now);
+  const briefHistory = new Map();
+  const pendingHistory = new Map();
+  async function refreshBriefHistory(token, context) {
+    const pending = pendingHistory.get(token);
+    if (pending && pending.connection === context.connection && pending.date === context.date) return pending.task;
+    const task = Promise.all([
+      history(token, 'day', 45).catch(() => []),
+      history(token, '5minute', 7).catch(() => []),
+    ]).then(([daily, intraday]) => {
+      if (context.connection !== kite || context.date !== market.ist(now()).date) throw new Error('The market data session changed. Reopen the brief.');
+      if (briefHistory.size >= 24) briefHistory.delete(briefHistory.keys().next().value);
+      const entry = { ...context, daily, intraday, at: now() };
+      briefHistory.set(token, entry);
+      return entry;
+    }).finally(() => {
+      if (pendingHistory.get(token)?.task === task) pendingHistory.delete(token);
+    });
+    pendingHistory.set(token, { ...context, task });
+    return task;
+  }
+
+  async function analyse({ token, refresh = false, snapshotId } = {}) {
+    const key = Number(token);
+    const inst = tokenMap.get(key);
+    if (!inst) throw new Error('Unknown instrument');
+    const context = { connection: kite, date: market.ist(now()).date, token: key };
+    if (snapshotId != null) {
+      const data = readSnapshots.get(snapshotId, 'market', context);
+      if (!data) return { note: 'This snapshot is no longer available. Reopen the brief and try again.' };
+      const prov = aiOn() && activeProvider();
+      if (!prov) return { note: 'Turn on AI mode and connect a provider for an explanation.' };
+      try {
+        const reply = await providers.chat(prov, null, [
+          { role: 'system', content: BRIEF_PROMPT },
+          { role: 'user', content: JSON.stringify(data) },
+        ], { temperature: 0.2, maxTokens: 240, timeoutMs: 8000, signal: AbortSignal.timeout(12000), public: true });
+        if (context.connection !== kite || context.date !== market.ist(now()).date) return { note: 'The market data session changed. Reopen the brief.' };
+        const provider = (reply.via && reply.via.name) || prov.name;
+        const text = briefCommentary(reply.text);
+        audit({ kind: 'ai', action: 'market brief', provider, accepted: !!text });
+        return text ? { text, provider } : { note: 'The AI did not return an explanation suitable for this brief.' };
+      } catch {
+        return { note: 'AI commentary is unavailable. You can still review the figures above.' };
+      }
+    }
+
+    const cached = briefHistory.get(key);
+    const current = cached && cached.connection === context.connection && cached.date === context.date ? cached : null;
+    const needsHistory = !current || now() - current.at > 30000;
+    const historyEntry = refresh && needsHistory ? await refreshBriefHistory(key, context) : current;
+    const at = now();
+    const data = marketBrief({
+      instrument: inst, at, session: market.status(at, inst.exchange),
+      daily: historyEntry?.daily || [], intraday: historyEntry?.intraday || [],
+      tick: lastTick.get(key), simulated: key >= 9000000,
+    });
+    const hasData = data.quote || data.daily || data.intraday;
+    return {
+      data, historyAt: historyEntry?.at ?? null, needsHistory: !refresh && needsHistory,
+      snapshotId: hasData ? readSnapshots.save('market', context, data) : null,
+    };
   }
 
   // ---------- proposals (AI may only propose) ----------
@@ -806,14 +973,11 @@ function createTrading(deps) {
     }
     const p = profitPlan.plan(rows, { ...prefs, limits: guard.limits }); if (!p.ok) return p;
     p.forDate = t.forDate || null; p.at = now(); p.mode = S.mode; p.marketOpen = market.status(now()).session === 'open';
-    if (inp.ai !== false && aiOn() && activeProvider()) {
-      try { const r = await aiAsk(profitPlan.AI_PROMPT, profitPlan.aiPayload(p)); Object.assign(p, profitPlan.applyAi(p, r.text, { isSafe: aiTextIsSafe }), { aiProvider: r.provider }); } catch (e) { p.aiError = `AI ranking failed (${e.message}) – showing the rule-based ranking.`; }
-    } else p.aiError = !aiOn() ? 'AI is off (Normal mode): calculator and rule-based ranking only.' : 'No AI connected: rule-based ranking.';
     audit({ kind: 'profitPlan', action: 'build', profit: prefs.profit, maxRiskTrade: prefs.maxRiskTrade, candidates: p.candidates.length, ranking: p.ranking });
     // v0.13: the closing analysis feeds the plan – each candidate shows its closing read; the ones outside the day plan are
     // ranked as backups (closing direction agreeing with the trade first, high gap risk last)
     const cm = new Map(((closingCache && closingCache.rows) || []).map((r) => [r.symbol, r]));
-    for (const c of p.candidates) { const r = cm.get(c.symbol); if (r) c.closing = { score: r.score, side: r.side, closeLoc: r.closeLoc, gapRisk: r.gapRisk, why: r.why.slice(0, 3), aiNote: r.aiNote || null }; }
+    for (const c of p.candidates) { const r = cm.get(c.symbol); if (r) c.closing = { score: r.score, side: r.side, closeLoc: r.closeLoc, gapRisk: r.gapRisk, why: r.why.slice(0, 3) }; }
     const agree = (c) => (c.closing ? (c.closing.side === c.side ? Math.abs(c.closing.score) : -Math.abs(c.closing.score) / 2) * (c.closing.gapRisk === 'high' ? 0.5 : 1) : 0);
     p.backups = p.candidates.filter((c) => !c.inDayPlan && c.qty > 0).sort((a, b) => agree(b) - agree(a)).map((c) => c.symbol).slice(0, 8);
     p.nextOpen = nextSessionDate(); annotateSent(p); lastProfitPlan = p; return p;
@@ -864,7 +1028,7 @@ function createTrading(deps) {
   }
   function scalpState() {
     const wl = (S.watchlists[0] && S.watchlists[0].items) || [];
-    return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), ai: closingCache.ai || null, reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), liveBeta: !!S.scalpLiveBeta, watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
+    return { tradeAi: tradeAi(), clock: market.preopenClock(now()), preopen: preopenCache, closing: closingCache ? { at: closingCache.at, primaries: closingCache.primaries, backups: closingCache.backups, rows: closingCache.rows.slice(0, 12), reason: closingCache.reason } : null, switchStats: scalper.switchStats(), foDefaults: scalpMod.failover.DEFAULTS, foLimits: scalpMod.failover.LIMITS, autoBackups: rankedOpeningSymbols().slice(0, 8), list: scalper.list(), prefs: scalpPrefs(), liveBeta: !!S.scalpLiveBeta, watchlist: wl.slice(0, 20).map((x) => x.tradingsymbol), limits: { maxQty: guard.limits.maxQty, maxOrderValue: guard.limits.maxOrderValue, maxOrdersPerDay: guard.limits.maxOrdersPerDay, maxOps: guard.limits.maxOps, hardOps: HARD.maxOps }, max: scalpMod.LIMITS, mode: S.mode, killed: !!guard.killed, halted: guard.halted ? guard.halted.reason : null, market: market.status(now(), 'NSE'), nextOpen: desk.queue.defaultAt(), algoNote: SCALP_ALGO, latency: scalper.latencyStats() };
   }
   const backupsLib = require('../../shared/trading/backups');
   const scalpSyms = (txt, max = scalpMod.LIMITS.maxList) => [...new Set(String(txt || '').toUpperCase().split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))].slice(0, max);
@@ -892,12 +1056,12 @@ function createTrading(deps) {
       return { side, profit, sl, cushionTicks: cush, riskPerTrade: Math.round(pq * (scalpMod.snapSl(sl, tick) + cush * tick) * 100) / 100, notional, minQty: foCfg.minQty || 0, capQty: notional > 0 ? Infinity : pq }; };
     const planFor = (sym) => (foCfg.enabled ? scalpBackupList(backups, { primaries: syms, auto: autoBackups !== false, sizing: slotSizing(sym) }) : { list: [], dropped: [], source: 'none' });
     const bl = syms.flatMap((x) => planFor(x).list); // any slot with backups ⇒ automated trading
-    if (S.mode === 'live' && !algoAck && (rep > 0 || bl.length || scalpAiAssist())) throw new Error('Auto-repeat, backup trades and AI Assist are automated trading: tick "I understand" under Automation first.');
+    if (S.mode === 'live' && !algoAck && (rep > 0 || bl.length)) throw new Error('Auto-repeat and backup trades are automated trading: tick "I understand" under Automation first.');
     S.scalpPrefs = normScalpPrefs({ profit, sl, side, entryHow, preTarget: !!preTarget, repeat: rep, dailyTarget, maxLoss, entryTimeoutS, qty, capital, symbols: syms.join(', '), backups: String(backups || ''), autoBackups: autoBackups !== false, failover: foCfg }); save();
     const mst = market.status(now(), 'NSE'); const open = mst.session === 'open';
     if (when === 'now' && !open) throw new Error(`${mst.label} – use "Arm for 09:15".`);
     const p0 = scalpMod.snapProfit(profit, 0.05);
-    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts; each backup risks ≤ the primary's stop ₹${(Number(sl) * (Number(qty) || 0)).toFixed(0) || '–'}${Number(maxLoss) > 0 ? `, all trades together ≤ stop-at-loss ₹${Number(maxLoss).toFixed(0)}` : ', all trades together ≤ one stop'})` : ''}${scalpAiAssist() ? ' · AI Assist may adjust direction/backups in pre-open (logged)' : ''}. LIVE Quick scalp is beta. Real orders at Zerodha.`))) throw new Error('Cancelled.');
+    if (S.mode === 'live' && !(await confirmLive(when === 'now' ? 'Start LIVE quick scalp now?' : 'Arm LIVE quick scalp for 09:15?', `${syms.join(', ')} · ${side} · ₹${p0.toFixed(2)}/share target · SL ₹${Number(sl).toFixed(2)} · MIS${rep ? ` · auto-repeat ${rep}×` : ''}${bl.length ? ` · ${bl.length} backup trade${bl.length > 1 ? 's' : ''} (automatic failover, max ${foCfg.maxAttempts} attempts; each backup risks ≤ the primary's stop ₹${(Number(sl) * (Number(qty) || 0)).toFixed(0) || '–'}${Number(maxLoss) > 0 ? `, all trades together ≤ stop-at-loss ₹${Number(maxLoss).toFixed(0)}` : ', all trades together ≤ one stop'})` : ''}. LIVE Quick scalp is beta. Real orders at Zerodha.`))) throw new Error('Cancelled.');
     const made = [];
     for (const sym of syms) {
       const i = findSym('NSE', sym); if (!i) throw new Error(`${sym} is not in the instrument list.`);
@@ -921,11 +1085,13 @@ function createTrading(deps) {
     if (S.mode === 'live') startWarm();
     return { ...scalpState(), made };
   }
-  // ---------- v0.13 AI in trades: Off / Suggest / Assist (effective only in AI mode with an AI connected) ----------
   const tradeAiLib = require('../../shared/trading/tradeAi');
   const sessionsLib = require('../../shared/trading/sessions');
-  function tradeAi() { const e = tradeAiLib.effective(S.tradeAi || 'suggest', { aiMode: aiOn(), provider: !!(activeProvider && activeProvider()) }); return { ...e, labels: tradeAiLib.LABELS, levels: tradeAiLib.LEVELS }; }
-  const scalpAiAssist = () => tradeAi().level === 'assist';
+  const tradeAiLevel = (level) => level === 'off' ? 'off' : 'suggest';
+  function tradeAi() {
+    const e = tradeAiLib.effective(tradeAiLevel(S.tradeAi), { aiMode: aiOn(), provider: !!(activeProvider && activeProvider()) });
+    return { ...e, labels: { off: 'Off', suggest: 'Optional AI explanations' }, levels: ['off', 'suggest'] };
+  }
   /** LIVE Quick scalp is beta: off unless the user ticks it (real click only). PAPER is always available. */
   function setScalpLiveBeta({ on, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Changing this needs a real click.');
@@ -933,21 +1099,27 @@ function createTrading(deps) {
   }
   function setTradeAi({ level, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Changing the AI level needs a real click.');
-    S.tradeAi = tradeAiLib.normLevel(level); save(); audit({ kind: 'tradeAi', level: S.tradeAi, effective: tradeAi().level }); return tradeAi();
+    S.tradeAi = tradeAiLevel(level); save(); audit({ kind: 'tradeAi', level: S.tradeAi, effective: tradeAi().level }); return tradeAi();
   }
   // ---------- v0.13 closing analysis (15:00–15:30 and after the close) ----------
   let closingCache = S.closing || null; let closingBusy = null;
+  if (closingCache && closingCache.ai) {
+    const { ai, aiProvider, ...saved } = closingCache;
+    const rows = (saved.rows || []).map(({ aiNote, ...row }) => row);
+    closingCache = { ...saved, ...sessionsLib.rankClosing(rows) };
+  }
   function closingSymbols() {
     const set = new Set(); for (const w of S.watchlists) for (const it of w.items) if ((it.exchange || 'NSE') === 'NSE') set.add(it.tradingsymbol);
     for (const x of scalpSyms(scalpPrefs().symbols, 10)) set.add(x); for (const x of scalpSyms(scalpPrefs().backups, 10)) set.add(x);
     return [...set].filter((x) => { const i = findSym('NSE', x); return i && (i.instrument_type || 'EQ') === 'EQ'; }).slice(0, 40);
   }
-  async function closingScan({ reason = 'manual', ai = true } = {}) {
+  async function closingScan({ reason = 'manual' } = {}) {
     if (closingBusy) return closingBusy;
+    if (!kite && closingCache && closingCache.rows.length) return closingCache;
     closingBusy = (async () => {
       const t0 = Date.now(); const syms = closingSymbols(); const rows = []; const prof = Number(scalpPrefs().profit) || 0.5;
       // delivery % from today's NSE bhavcopy – published after ~18:00 IST; before that (or in smoke runs) it is simply left out
-      let bhav = null; const tn = market.ist(now()); if (!SMOKE && tn.min >= 18 * 60 && tn.dow !== 0 && tn.dow !== 6 && !market.isHoliday(tn.date)) { try { bhav = await bhavFor(tn.date); } catch { bhav = null; } }
+      let bhav = null; const tn = market.ist(now()); if (kite && !SMOKE && tn.min >= 18 * 60 && tn.dow !== 0 && tn.dow !== 6 && !market.isHoliday(tn.date)) { try { bhav = await bhavFor(tn.date); } catch { bhav = null; } }
       await pool(syms, TOMORROW_CONCURRENCY, async (sym) => {
         const i = findSym('NSE', sym); let intraday = []; let daily = [];
         try { daily = await history(i.instrument_token, 'day', 60); } catch { daily = []; }
@@ -956,12 +1128,10 @@ function createTrading(deps) {
         const bh = bhav && bhav.get(sym);
         rows.push(sessionsLib.closingRow({ symbol: sym, intraday, daily, deliveryPct: bh && bh.delivPct != null ? bh.delivPct : null, eventRisk: tr ? tr.eventRisk : null, profit: prof }));
       });
-      let rank = sessionsLib.rankClosing(rows);
-      const ta = tradeAi();
-      if (ai && ta.level !== 'off') { try { const r = await aiAsk(tradeAiLib.CLOSING_PROMPT, tradeAiLib.closingPayload(rank)); rank = { ...tradeAiLib.applyClosing(rank, r.text, { isSafe: aiTextIsSafe }), aiProvider: r.provider }; } catch (e) { rank.ai = { ok: false, why: `AI ranking failed (${String(e.message).slice(0, 80)}) – rule ranking.` }; } }
-      else rank.ai = { ok: false, why: ta.why };
+      const rank = sessionsLib.rankClosing(rows);
+      if (!rank.rows.length && closingCache && closingCache.rows.length) return closingCache;
       const out = { ...rank, at: now(), reason, session: market.status(now(), 'NSE').session, buildMs: Date.now() - t0, label: 'Ideas, not investment advice.' };
-      closingCache = out; S.closing = out; save(); push('trd:closing', out); audit({ kind: 'closing', reason, symbols: syms.length, primaries: out.primaries, ai: !!(out.ai && out.ai.ok) });
+      closingCache = out; S.closing = out; save(); push('trd:closing', out); audit({ kind: 'closing', reason, symbols: syms.length, primaries: out.primaries });
       return out;
     })();
     try { return await closingBusy; } finally { closingBusy = null; }
@@ -976,16 +1146,17 @@ function createTrading(deps) {
   }
   function backupWhy(sym) {
     const p = preopenCache && preopenCache.rows.find((r) => r.symbol === sym); const c = closingCache && closingCache.rows && closingCache.rows.find((r) => r.symbol === sym);
-    const w = []; if (p && p.gapPct != null) w.push(`pre-open ${p.gapPct >= 0 ? '+' : ''}${p.gapPct}%`); if (c) w.push(`closing score ${c.score > 0 ? '+' : ''}${c.score}`); if (c && c.aiNote) w.push('AI: ' + c.aiNote);
+    const w = []; if (p && p.gapPct != null) w.push(`pre-open ${p.gapPct >= 0 ? '+' : ''}${p.gapPct}%`); if (c) w.push(`closing score ${c.score > 0 ? '+' : ''}${c.score}`);
     return w.join(' · ') || 'watchlist order';
   }
   // ---------- v0.13 pre-open board (09:00–09:08 order entry, 09:08–09:12 discovery, 09:12–09:15 buffer) ----------
-  let preopenCache = null; let preopenBusy = null; let preTimer = null; let preopenAiMemo = null; // M6: one AI call per pre-open phase + armed set
+  let preopenCache = null; let preopenBusy = null; let preTimer = null;
   async function preopenRows(syms) {
     if (kite) { try { const q = await quotes(syms.map((s) => 'NSE:' + s)); const rows = preopen.fromKite(q); if (rows.length) return rows; } catch { /* fall back to ticks */ } }
-    return syms.map((sym) => { const i = findSym('NSE', sym); const t = i && lastTick.get(Number(i.instrument_token)); if (!t || !t.ohlc || !t.ohlc.close) return null; return preopen.row(sym, t.ohlc.open || t.last_price, t.ohlc.close, t.total_buy_quantity || 0, t.total_sell_quantity || 0, t.volume_traded || 0, { source: 'ticks' }); }).filter(Boolean);
+    const at = now();
+    return syms.map((sym) => { const i = findSym('NSE', sym); const t = i && lastTick.get(Number(i.instrument_token)); if (!t || !t.ohlc || !t.ohlc.close || !(at - t.recv_ts >= 0 && at - t.recv_ts <= 30000)) return null; return preopen.row(sym, t.ohlc.open || t.last_price, t.ohlc.close, t.total_buy_quantity || 0, t.total_sell_quantity || 0, t.volume_traded || 0, { source: 'ticks' }); }).filter(Boolean);
   }
-  async function preopenRun({ apply = true, reason = 'timer' } = {}) {
+  async function preopenRun({ apply = true } = {}) {
     if (preopenBusy) return preopenBusy;
     preopenBusy = (async () => {
       const clock = market.preopenClock(now());
@@ -995,41 +1166,34 @@ function createTrading(deps) {
       const rows = await preopenRows(syms);
       const closingMap = new Map(((closingCache && closingCache.rows) || []).map((r) => [r.symbol, r]));
       const board = sessionsLib.preopenBoard({ rows, armed, closing: closingMap, gapMaxPct: scalpPrefs().failover.gapMaxPct, clock, cues: tomorrowCache ? tomorrowCache.cues : null });
-      const ta = tradeAi(); board.ai = { level: ta.level, why: ta.why };
-      if (clock.phase === 'order-entry') board.provisional = 'Indicative until 09:08 – the pre-open price (IEP) is not final; gaps are not acted on yet.'; // M11
-      const adjustWindow = (clock.phase === 'discovery' || clock.phase === 'buffer') && clock.msToOpen >= 2000;
-      if (ta.level !== 'off' && armed.length && (adjustWindow || reason === 'manual')) {
-        const key = `${market.ist(now()).date}|${clock.phase}|${armed.map((a) => `${a.id}:${a.symbol}`).sort().join(',')}`;
-        if (reason !== 'manual' && preopenAiMemo && preopenAiMemo.key === key) board.ai = { ...board.ai, ...preopenAiMemo.ai, cached: true };
-        else {
-          try {
-            const r = await aiAsk(tradeAiLib.PREOPEN_PROMPT, tradeAiLib.preopenPayload(board, armed));
-            const v = tradeAiLib.validatePreopen(r.text, { board, armed, isSafe: aiTextIsSafe }); board.ai = { ...board.ai, provider: r.provider, ...v };
-            preopenAiMemo = { key, ai: { provider: r.provider, ...v } };
-          } catch (e) { board.ai.error = `AI unavailable (${String(e.message).slice(0, 80)}) – rules apply.`; preopenAiMemo = { key, ai: { error: board.ai.error } }; }
-        }
-      }
+      board.at = now();
+      if (clock.phase === 'order-entry') board.provisional = 'Indicative until 09:08. Gap rules run during price discovery.';
+      const current = market.preopenClock(board.at);
+      const adjustWindow = current.phase === clock.phase && (current.phase === 'discovery' || current.phase === 'buffer') && current.msToOpen >= 2000;
       if (apply && adjustWindow) {
-        const phase = clock.phase; const aiDec = board.ai && board.ai.ok && ta.level === 'assist' ? new Map(board.ai.decisions.map((d) => [d.id, d])) : null;
         for (const a of board.actions) {
-          const d = aiDec && aiDec.get(a.id); const use = d ? { action: d.action, side: d.side, why: d.overridden ? a.why : [...a.why], backups: d.backups, by: 'ai', reason: d.reason } : { action: a.action, side: a.side, why: a.why, backups: a.backups, by: 'rules' };
-          const v = scalper.preopenApply(a.id, { ...use, phase });
+          if (a.gapPct == null || scalper.get(a.id)?.tradingsymbol !== a.symbol) continue;
+          const v = scalper.preopenApply(a.id, { action: a.action, side: a.side, why: a.why, backups: a.backups, by: 'rules', phase: current.phase });
           if (v && v.state === 'stopped') { const s = scalper.get(a.id); if (s && s.queueId) desk.queue.remove(s.queueId); }
-          if (v) audit({ kind: 'preopen', id: a.id, symbol: a.symbol, action: use.action, side: use.side, by: use.by, phase, live: S.mode === 'live' });
+          if (v) audit({ kind: 'preopen', id: a.id, symbol: a.symbol, action: a.action, side: a.side, by: 'rules', phase: current.phase, live: S.mode === 'live' });
         }
       }
       preopenCache = board; push('trd:preopen', board); return board;
     })();
     try { return await preopenBusy; } finally { preopenBusy = null; }
   }
-  /** Suggest level: the user clicks "Apply" on one AI/rule suggestion. */
   function preopenApplyOne({ id, isTrusted } = {}) {
     if (!isTrusted || !recentInput('trading')) throw new Error('Applying a suggestion needs a real click.');
     const b = preopenCache; if (!b) throw new Error('No pre-open board yet.');
-    const d = (b.ai && b.ai.decisions || []).find((x) => x.id === id); const a = b.actions.find((x) => x.id === id); const use = d || a; if (!use) throw new Error('No suggestion for that trade.');
-    const v = scalper.preopenApply(id, { action: use.action, side: use.side, why: use.why || a.why, backups: use.backups, by: d ? 'ai' : 'rules', reason: d ? d.reason : null, phase: 'manual-' + now() });
+    const clock = market.preopenClock(now());
+    if (b.provisional || b.phase !== clock.phase || clock.msToOpen < 2000 || !['discovery', 'buffer'].includes(clock.phase) || now() - b.at > 30000) {
+      throw new Error('Refresh the board during pre-open price discovery to apply a current rule.');
+    }
+    const a = b.actions.find((x) => x.id === id);
+    if (!a || a.gapPct == null || scalper.get(id)?.tradingsymbol !== a.symbol) throw new Error('No current suggestion for that trade.');
+    const v = scalper.preopenApply(id, { action: a.action, side: a.side, why: a.why, backups: a.backups, by: 'rules', phase: clock.phase });
     if (v && v.state === 'stopped') { const s = scalper.get(id); if (s && s.queueId) desk.queue.remove(s.queueId); }
-    audit({ kind: 'preopen', id, action: use.action, by: d ? 'ai-suggest-click' : 'rules-click' }); return scalpState();
+    audit({ kind: 'preopen', id, action: a.action, by: 'rules-click' }); return scalpState();
   }
   function preopenLoop() {
     const clock = market.preopenClock(now()); const active = ['order-entry', 'discovery', 'buffer'].includes(clock.phase);
@@ -1043,13 +1207,10 @@ function createTrading(deps) {
     }
   }
   function startPreopenLoop() { if (preTimer) return; preTimer = setInterval(preopenLoop, market.qaState().openAt ? 5000 : 15000); if (preTimer.unref) preTimer.unref(); }
-  // ---------- v0.13 AI review after the close ----------
-  async function scalpReview() {
-    const items = scalper.list(); const rules = tradeAiLib.ruleReview(items); const ta = tradeAi(); let ai = null;
-    if (ta.level !== 'off' && items.some((s) => s.rounds.length || s.switches.length)) {
-      try { const r = await aiAsk(tradeAiLib.REVIEW_PROMPT, tradeAiLib.reviewPayload(items)); const lines = String(r.text || '').split(/\n+/).map((x) => x.replace(/^[-*•\s]+/, '').trim()).filter(Boolean).slice(0, 8); const okLines = lines.filter((x) => aiTextIsSafe(x.length < 20 ? x + ' – review note line' : x, tradeAiLib.reviewNumbers(items)).ok); ai = { provider: r.provider, lines: okLines, hidden: lines.length - okLines.length }; } catch (e) { ai = { error: `AI review failed (${String(e.message).slice(0, 80)}).` }; }
-    }
-    audit({ kind: 'scalpReview', rounds: rules.wins + rules.losses, net: rules.net, ai: !!(ai && ai.lines) }); return { rules, ai, aiLevel: ta };
+  function scalpReview() {
+    const rules = tradeAiLib.ruleReview(scalper.list());
+    audit({ kind: 'scalpReview', rounds: rules.wins + rules.losses, net: rules.net });
+    return { rules };
   }
   // ---------- v0.13 Plan-tomorrow failover: a rejected queued plan entry → the next backup candidate (same or lower risk) ----------
   async function planFailover(u) {
@@ -1097,11 +1258,11 @@ function createTrading(deps) {
     }
     return out;
   }
-  async function profitCalc(o = {}) {
+  function profitCalc(o = {}) {
     const inst = findSym(o.exchange || 'NSE', o.tradingsymbol); const pr = ppPrefs(); let atr = null;
-    if (inst) {
-      const c = atrCache.get(Number(inst.instrument_token)); if (c && now() - c.at < 12 * 3600e3) atr = c.atr;
-      else { try { const candles = await Promise.race([history(inst.instrument_token, 'day', 60), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 1500))]); const lv = profitPlan.levels(candles); if (lv) { atr = lv.atr; atrCache.set(Number(inst.instrument_token), { atr, at: now() }); } } catch { atr = null; } }
+    if (inst && !(Number(o.stop) > 0)) {
+      const cached = atrCache.get(Number(inst.instrument_token));
+      if (cached && now() - cached.at < 12 * 3600e3) atr = cached.atr;
     }
     const meta = inst ? instCache.get(inst.exchange, inst.tradingsymbol) : null;
     return profitPlan.calc({ ...o, atr, tick: (meta && meta.tick) || (inst && inst.tick_size) || 0.05, lot: (meta && meta.lot) || (inst && inst.lot_size) || 1, capital: o.capital ?? pr.capital, maxRisk: o.maxRisk ?? pr.maxRiskTrade, rr: o.rr ?? pr.minRR, limits: guard.limits });
@@ -1225,6 +1386,7 @@ function createTrading(deps) {
     saveWatchlists: (w) => { S.watchlists = (w || []).slice(0, 20).map((x) => ({ name: String(x.name || 'List').slice(0, 40), items: (x.items || []).slice(0, 100).map((i) => ({ exchange: i.exchange, tradingsymbol: i.tradingsymbol, instrument_token: Number(i.instrument_token) })) })); for (const w2 of S.watchlists) for (const i of w2.items) if (!tokenMap.has(i.instrument_token)) tokenMap.set(i.instrument_token, i); save(); resubscribe(); return S.watchlists; },
     history: ({ token, interval, days }) => history(token, interval, days),
     quote: ({ list }) => quotes(list),
+    marketRefresh: () => marketRefresh(),
     saveRule: (r) => { const inst = findSym(r.exchange, r.tradingsymbol); const rule = engine.upsert({ ...r, id: r.id || 'rule' + now(), instrument_token: inst ? inst.instrument_token : r.instrument_token, enabled: false, liveConfirmed: false }); save(); resubscribe(); return rule; },
     removeRule: ({ id }) => { engine.remove(id); save(); return true; },
     enableRule: async ({ id, on }) => { const r = engine.get(id); if (!r) throw new Error('No such rule'); if (on) { if (guard.killed) throw new Error('Kill switch is ON. Resume first.'); if (S.mode === 'live') { if (!(await confirmLive('Arm rule LIVE?', `${r.name || r.id}: ${r.side} ${r.qty} ${r.tradingsymbol} ${r.orderType} when ${r.logic} of ${r.conditions.length} condition(s). Orders go to Zerodha automatically within your limits.`))) throw new Error('Cancelled.'); r.liveConfirmed = true; startWarm(); } } const x = engine.setEnabled(id, on); audit({ kind: 'rule', action: on ? 'arm' : 'disarm', id, live: S.mode === 'live' }); save(); return x; },
@@ -1288,8 +1450,12 @@ function createTrading(deps) {
       save(); pushState(); return fastStatus();
     },
     fastStatus: () => fastStatus(),
-    orders: async () => (S.mode === 'live' && kite ? kite.orders() : paperOrderList()),
-    positions: async () => { if (!(S.mode === 'live' && kite)) { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
+    orders: async () => {
+      if (S.mode !== 'live') return paperOrderList();
+      if (!kite) throw new Error('Connect Kite to refresh live orders.');
+      return kite.orders();
+    },
+    positions: async () => { if (S.mode !== 'live') { const net = paperPositions(); return { net, day: net, dayPnl: paper.dayPnl() }; } if (!kite) throw new Error('Connect Kite to refresh live positions.'); const p = await kite.positions(); let added = false; for (const x of (p && p.net) || []) { const t = Number(x.instrument_token); if (t && !posSubs.has(t)) { posSubs.add(t); added = true; } } if (added) resubscribe(); return p; },
     holdings: async () => (kite ? kite.holdings() : []),
     margins: async () => (kite ? kite.margins() : null),
     gtts: async () => (S.mode === 'live' && kite ? kite.gtts() : exec.gttList()),
@@ -1297,14 +1463,14 @@ function createTrading(deps) {
     resetPaper: () => { paper.reset(); exec.paperAmo.length = 0; exec.paperGtt.clear(); save(); return true; },
     saveAlerts: (a) => { S.alerts = (a || []).slice(0, 200).map((x) => ({ id: x.id || 'al' + now() + Math.random().toString(36).slice(2, 6), instrument_token: Number(x.instrument_token), tradingsymbol: x.tradingsymbol, op: ['>=', '<=', 'chg>=', 'chg<='].includes(x.op) ? x.op : '>=', price: Number(x.price), fired: x.fired || null })); save(); resubscribe(); return S.alerts; },
     charges: (o) => charges.calc(o), positionSize: (o) => charges.positionSize(o), thinCap: (o) => universe.thinCap(o),
-    backtest: async ({ rule, interval, days, slippagePct }) => { const inst = findSym(rule.exchange, rule.tradingsymbol); if (!inst) throw new Error('Pick a symbol'); const c = await history(inst.instrument_token, interval || 'day', days || 365); return backtest.run(c, rule, { slippagePct, exchange: inst.exchange }); },
+    backtest: async ({ rule, interval, days, slippagePct }) => { const inst = findSym(rule.exchange, rule.tradingsymbol); if (!inst) throw new Error('Pick a symbol'); const { candles, savedAt } = await viewHistory(inst.instrument_token, interval || 'day', days || 365); return { ...backtest.run(candles, rule, { slippagePct, exchange: inst.exchange }), savedAt }; },
     optionChain: async ({ name, expiry }) => { const ch = options.chainInstruments(instruments, String(name || '').toUpperCase(), expiry); if (!ch.list.length) throw new Error('No options found (log in so the instrument list loads).'); const strikes = ch.list; const q = await quotes(strikes.map((i) => `${i.exchange}:${i.tradingsymbol}`)); let spot = null; try { const sq = await kite.ltp([name === 'NIFTY' ? 'NSE:NIFTY 50' : name === 'BANKNIFTY' ? 'NSE:NIFTY BANK' : 'NSE:' + name]); spot = Object.values(sq)[0].last_price; } catch { spot = null; } return { ...options.build(strikes, q, spot), expiries: ch.expiries, expiry: ch.expiry, spot }; },
-    journal: () => ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
+    journal: (options = {}) => options.executionReview ? reviewSession(options) : ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
     journalAdd: (e) => { addJournal({ ts: now(), mode: S.mode, ...e, source: 'manual' }); return true; },
     journalExport: async () => { const r = await dialog.showSaveDialog(twin, { title: 'Export trade journal', defaultPath: `jiv-journal-${market.ist(now()).date}.csv`, filters: [{ name: 'CSV', extensions: ['csv'] }] }); if (r.canceled || !r.filePath) return { canceled: true }; fs.writeFileSync(r.filePath, journal.toCsv(S.journal)); return { file: r.filePath }; },
     preopenScan: (o) => preopenScan(o || {}), eodScan: (o) => eodScan(o || {}),
     universe: async ({ name, refresh }) => { const U = await loadUniverse(name, { refresh }); const f = universe.applyFilters(U.stocks, { secList: U.secList, surv: U.surv }, S.filters); return { name: U.name, count: U.stocks.length, pass: f.pass.length, rejected: f.rejected.slice(0, 300), warn: U.warn }; },
-    analyse: ({ token }) => analyse(token),
+    analyse,
     brief: async ({ kind, data }) => aiAsk(kind === 'eod' ? 'Write a short next-day brief for these post-close scanner results (small/midcap)' : 'Write a short pre-open brief for these gap/imbalance results', { buys: (data.buys || data.gapUps || []).slice(0, 15).map(slimIdea), sells: (data.sells || data.gapDowns || []).slice(0, 15).map(slimIdea) }),
     proposals: () => S.proposals, propose: (a) => propose(a, 'user'), approve: ({ id }) => approve(id), reject: ({ id }) => { const p = S.proposals.find((x) => x.id === id); if (p) { p.status = 'rejected'; save(); } return true; },
     ideaToRule: ({ idea, qty }) => { const inst = findSym('NSE', idea.symbol); if (!inst) throw new Error('Symbol not in the instrument list (log in or refresh instruments).'); const side = idea.side; const rule = engine.upsert({ id: 'rule' + now(), name: `Idea ${side} ${idea.symbol}`, exchange: 'NSE', tradingsymbol: idea.symbol, instrument_token: inst.instrument_token, side, qty: Math.max(1, Math.floor(qty || idea.qty || 1)), product: side === 'SELL' ? 'MIS' : 'CNC', orderType: 'LIMIT', limitPrice: idea.levels.entry, logic: 'AND', conditions: [{ type: 'price', op: side === 'BUY' ? '>=' : '<=', value: idea.levels.entry }], exit: { mode: 'local', stop: idea.levels.stop, target: idea.levels.target }, enabled: false, liveConfirmed: false }); save(); resubscribe(); return rule; },
@@ -1315,10 +1481,10 @@ function createTrading(deps) {
     timeSync: async () => { timeSync = await timesync.measure(); return timeSync; },
     audit: () => store.getAudit().filter((e) => e.area === 'trading').slice(-300).reverse(),
     chart: async ({ token, interval = 'day', days }) => {
-      const c = await history(Number(token), interval, days || (interval === 'day' ? 365 : 5)); const cl = c.map((x) => x.close); const T = c.map((x) => x.time);
+      const { candles: c, savedAt } = await viewHistory(Number(token), interval, days || (interval === 'day' ? 365 : 5)); const cl = c.map((x) => x.close); const T = c.map((x) => x.time);
       const ser = (arr) => arr.map((v, i) => (v == null || !Number.isFinite(v) ? null : { time: T[i], value: +v.toFixed(2) })).filter(Boolean);
       const bb = ind.bollinger(cl); const m = ind.macd(cl); const st = ind.supertrend(c);
-      return { candles: c, sma20: ser(ind.sma(cl, 20)), sma50: ser(ind.sma(cl, 50)), ema20: ser(ind.ema(cl, 20)), ema50: ser(ind.ema(cl, 50)), bbU: ser(bb.upper), bbL: ser(bb.lower), vwap: interval === 'day' ? [] : ser(ind.vwap(c)), st: ser(st.line || st.value || []), rsi: ser(ind.rsi(cl)), macd: ser(m.macd), signal: ser(m.signal), hist: ser(m.hist) };
+      return { candles: c, savedAt, sma20: ser(ind.sma(cl, 20)), sma50: ser(ind.sma(cl, 50)), ema20: ser(ind.ema(cl, 20)), ema50: ser(ind.ema(cl, 50)), bbU: ser(bb.upper), bbL: ser(bb.lower), vwap: interval === 'day' ? [] : ser(ind.vwap(c)), st: ser(st.line || st.value || []), rsi: ser(ind.rsi(cl)), macd: ser(m.macd), signal: ser(m.signal), hist: ser(m.hist) };
     },
     news: (o) => newsFor(o), newsAi: (o) => newsAi(o), setup: (o) => makeSetup(o), setupCreate: (o) => setupCreate(o),
     newsPrefs: ({ sources, alerts, riskPct }) => { if (sources) { S.newsSources = { ...S.newsSources, ...sources }; newsSvc = new NewsService({ nse, now, sources: S.newsSources }); } if (alerts != null) S.newsAlerts = !!alerts; if (riskPct) S.riskPct = Math.max(0.1, Math.min(5, Number(riskPct))); save(); return { sources: S.newsSources, alerts: S.newsAlerts, riskPct: S.riskPct }; },
@@ -1326,7 +1492,7 @@ function createTrading(deps) {
     pendingLegs: () => require('../../shared/trading/planner').pendingLegs(planner.list()),
     profitSent: () => { const o = {}; for (const k of Object.keys(S.ppPlaced || {})) { const v = ppSent(k); if (v) o[k] = v; } return o; },
     tradeAi: () => tradeAi(), setTradeAi: (o) => setTradeAi(o || {}), closing: ({ rebuild } = {}) => (rebuild || !closingCache ? closingScan({ reason: 'manual' }) : closingCache),
-    preopen: () => preopenRun({ apply: false, reason: 'manual' }), preopenApply: (o) => preopenApplyOne(o || {}), scalpReview: () => scalpReview(),
+    preopen: () => preopenRun({ apply: false }), preopenApply: (o) => preopenApplyOne(o || {}), scalpReview: () => scalpReview(),
     scalpState: () => scalpState(), scalpMath: (o) => scalpMath(o || {}), scalpGo: (o) => scalpGo(o || {}), setScalpLiveBeta: (o) => setScalpLiveBeta(o || {}), scalpStop: ({ id } = {}) => { if (id) scalper.stop(String(id), 'Stopped by you'); else scalper.stopAll('Stopped by you'); return scalpState(); },
     scalpRemove: ({ id } = {}) => { const s = scalper.get(String(id)); if (s && s.queueId) desk.queue.remove(s.queueId); if (s && s.state === 'queued') s.state = 'stopped'; scalper.remove(String(id)); return scalpState(); },
     profitPrefs: () => ppPrefs(), profitPlan: (o) => profitPlanRun(o || {}), profitPlace: (o) => profitPlace(o || {}), profitCalc: (o) => profitCalc(o || {}), adjustExit: (o) => adjustExit(o || {}), addExit: (o) => addExit(o || {}), exitLegs: () => exitLegs(), aiMode: () => ({ assisted: aiOn(), provider: !!activeProvider() }),
@@ -1386,7 +1552,7 @@ function createTrading(deps) {
     if (!SMOKE) { tomTimer = setInterval(() => { try { autoTomorrow(); } catch { /* ignore */ } }, 5 * 60e3); if (tomTimer.unref) tomTimer.unref(); }
     if (!SMOKE) { setTimeout(() => watchNews(true).catch(() => {}), 15000); newsTimer = setInterval(() => watchNews(false).catch(() => {}), 10 * 60e3); if (newsTimer.unref) newsTimer.unref(); }
   }
-  function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); try { saveNow(); } catch { /* ignore */ } started = false; }
+  function stop() { desk.stopWarm(); desk.queue.stop(); if (preTimer) clearInterval(preTimer); preTimer = null; for (const t of [demoTimer, pollTimer, warmTimer, statusTimer, newsTimer, tomTimer]) if (t) clearInterval(t); demoTimer = pollTimer = warmTimer = statusTimer = newsTimer = tomTimer = null; stopTicker(); if (pro) pro.stop(); if (goal) goal.stop(); clearTimeout(saveTimer); saveTimer = null; try { saveNow(); } catch { /* ignore */ } started = false; }
   const dock = {
     track: (wc) => trackInput(wc, 'dock'),
     message: ({ text, parent }) => chatMessage({ text, surface: 'dock', userInput: recentInput('dock'), parent }),

@@ -113,7 +113,9 @@ test('IPC allowlist: new Connect AI channels are listed in the main-window prelo
   // main window: Connect AI card is the FIRST Settings section (above Zerodha); chat dock + menu entry open it
   const app = read('src/renderer/app.js'); const set = app.slice(app.indexOf('async function openSettings()'));
   assert.ok(set.indexOf("id: 'connect-ai-h'") > 0 && set.indexOf("id: 'connect-ai-h'") < set.indexOf("id: 'kite-h'"));
-  assert.match(app, /id: 'chat-connect-ai'/); assert.match(read('src/renderer/index.html'), /data-m="connectAI"/);
+  assert.match(app, /\$\('#btn-connect-ai'\)\.onclick/);
+  assert.match(read('src/renderer/index.html'), /id="btn-connect-ai"/);
+  assert.match(read('src/renderer/index.html'), /data-m="connectAI"/);
   assert.match(app, /ROUTES\.connectAI = /);
 });
 

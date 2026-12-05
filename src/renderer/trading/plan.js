@@ -1,6 +1,6 @@
 'use strict';
 /* Jiv Trade v0.12 – "Plan tomorrow for a profit target" card (Tomorrow tab). Numbers come from the main process
-   (src/shared/trading/profitPlan.js); the AI, when on, only orders and explains them. Ideas, not investment advice. */
+   (src/shared/trading/profitPlan.js); Jiv ranks them locally. Ideas, not investment advice. */
 (function () {
   const J = window.J; const { T, h, card, sel, toast, safe, errText } = J;
   const n = (v, w, tip) => h('input', { type: 'number', step: 'any', min: '0', value: v, style: `width:${w || 100}px`, title: tip || '' });
@@ -57,12 +57,12 @@
       if (p.ok === false) { out.replaceChildren(h('div', { class: 'dn' }, (p.errs || []).join(' '))); return; }
       const closed = !p.marketOpen; const live = p.mode === 'live';
       const head = h('div', { class: 'row pp-meta' },
-        h('span', { class: 'tag' }, p.ranking === 'ai' ? `ranked by AI${p.aiProvider ? ' · ' + p.aiProvider : ''}` : 'rule-based ranking'),
+        h('span', { class: 'tag' }, 'Calculated on this PC'),
         p.forDate ? h('span', { class: 'mut' }, `for ${p.forDate}`) : null, h('span', { class: 'grow' }),
         p.day.picked.length ? [h('span', { class: 'mut' }, `Day plan: ${p.day.picked.length} trade(s), loss at all stops ≈ ${J.rupee(p.day.riskUsed)}`),
           closed ? null : h('button', { class: 'pri', title: 'Place every ✓ trade now as entry + stop-loss + target', onclick: (e) => place(e, null, true, false) }, `Place day plan${live ? ' (LIVE)' : ' (paper)'}`),
           h('button', { class: closed ? 'pri' : '', title: `Hold every ✓ entry until 09:15 on ${p.nextOpen || 'the next trading day'}, then stop-loss + target as OCO`, onclick: (e) => place(e, null, true, true) }, '⏰ Queue day plan for 09:15')] : null);
-      const notes = [...(p.notes || []), p.aiError || null].filter(Boolean);
+      const notes = p.notes || [];
       const rows = p.candidates.map((c, i) => h('tr', { class: (c.inDayPlan ? 'pick' : '') + (c.qty > 0 ? '' : ' off') },
         h('td', { class: 'mut n' }, String(i + 1)),
         h('td', {}, h('b', {}, c.symbol), c.inDayPlan ? h('span', { class: 'tag ok', title: 'Fits your daily risk' }, '✓') : null, c.belowMinRR ? h('span', { class: 'tag warn', title: 'Even with a wider target this trade cannot reach your min R:R after charges – left out of the day plan' }, 'below your min R:R') : null),
@@ -72,10 +72,10 @@
         h('td', { class: 'n up' }, c.qty ? J.rupee(c.profitAtTarget) : '–'), h('td', { class: 'n dn' }, c.qty ? J.rupee(c.lossAtStop) : '–'),
         h('td', { class: 'n', title: `Price R:R 1:${c.rr} (before charges)` }, c.qty && c.rrNet != null ? `1:${Number(c.rrNet).toFixed(1)} net` : `1:${c.rr}`), h('td', { class: 'n' }, c.qty ? J.rupee(c.margin) : '–'),
         h('td', { class: 'n' }, h('span', { class: 'conf', style: `--c:${c.confidence}` }, String(c.confidence))),
-        h('td', { class: 'why' }, h('div', { class: c.meetsGoal ? '' : 'warn' }, c.sizing), c.sizingWhy ? h('details', { class: 'sm' }, h('summary', {}, 'why?'), c.sizingWhy) : null, c.aiNote ? h('div', { class: 'ai' }, '🤖 ' + c.aiNote) : null, h('div', { class: 'mut sm' }, [...c.why, ...c.warns].join(' · '))),
+        h('td', { class: 'why' }, h('div', { class: c.meetsGoal ? '' : 'warn' }, c.sizing), c.sizingWhy ? h('details', { class: 'sm' }, h('summary', {}, 'why?'), c.sizingWhy) : null, h('div', { class: 'mut sm' }, [...c.why, ...c.warns].join(' · '))),
         h('td', { class: 'acts' }, rowActs(c, closed),
           h('button', { title: 'Open the order window with these numbers to edit them', disabled: !(c.qty > 0), onclick: () => editInOrder(c) }, 'Edit'))));
-      out.replaceChildren(head, notes.length ? h('div', { class: 'pp-notes' }, notes.map((x) => h('div', {}, x))) : null, p.aiSummary ? h('div', { class: 'ai pp-ai' }, '🤖 ' + p.aiSummary) : null,
+      out.replaceChildren(head, notes.length ? h('div', { class: 'pp-notes' }, notes.map((x) => h('div', {}, x))) : null,
         p.candidates.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'pp' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Side', 'Entry', 'Stop-loss', 'Target', 'Qty', 'Profit @ target', 'Loss @ SL', 'R:R', 'Margin', 'Conf.', 'Why', ''].map((x, k) => h('th', { class: k >= 3 && k <= 11 ? 'n' : '' }, x)))), h('tbody', {}, rows)))
           : h('div', { class: 'empty' }, 'No symbol has a clear direction right now.'),
         (p.skipped || []).length ? h('details', { class: 'mut sm' }, h('summary', {}, `${p.skipped.length} skipped`), p.skipped.map((x) => h('div', {}, `${x.symbol}: ${x.reason}`))) : null,

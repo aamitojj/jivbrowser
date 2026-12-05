@@ -84,11 +84,13 @@ test('shortcuts: Alt+J is a menu accelerator (works with the address bar or a pa
   assert.match(read('src/shared/shortcuts.js'), /'Show \/ hide Jiv panel', 'Alt\+J'/);
 });
 
-test('polish: grey mascot in Normal, plain AI-off chat note, wrapping quick chips in the side panel', () => {
+test('polish: grey mascot in Normal, plain AI-off chat note, chat tools kept behind a single composer button', () => {
   assert.match(read('src/renderer/mascot.js'), /wrap\.className = st \+ \(off \? ' ai-off' : ''\)/);
   assert.match(read('src/renderer/mascot.html'), /\.ai-off svg\{filter:grayscale\(1\)\}/);
-  assert.match(read('src/renderer/app.js'), /\/\^AI is off \\\(Normal mode\\\)\/\.test\(m\)\) sys\(m\)/);
-  assert.match(read('src/renderer/styles.css'), /body\.dock-side #quick \{ flex-wrap: wrap;/);
+  assert.match(read('src/renderer/app.js'), /chatHelpActions\(\{ enable: true, retry \}\)/);
+  assert.match(read('src/renderer/index.html'), /id="chat-tools"/);
+  assert.doesNotMatch(read('src/renderer/index.html'), /id="quick"/);
+  assert.match(read('src/renderer/app.js'), /openModal\('Chat tools', menu\)/);
 });
 
 test('focus: overlay views never take focus on load; Ctrl+L / new tab focus the UI webContents natively first', () => {

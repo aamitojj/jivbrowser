@@ -134,10 +134,13 @@
   const charts = new Set();
   function destroyCharts() { for (const c of charts) { try { c.remove(); } catch { /* ignore */ } } charts.clear(); }
   /** Draws candles + volume + chosen overlays. Returns { series, update(tick) } so live ticks can move the last candle. */
+  function savedHistoryLabel(at) {
+    return at ? h('div', { class: 'tag warn' }, 'Saved history · ' + new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) + ' IST') : null;
+  }
   async function drawChart(el, rsiEl, inst, interval = 'day', ind = {}) {
     if (!window.LightweightCharts) { el.textContent = 'Chart library missing.'; return null; }
     const LC = window.LightweightCharts; el.replaceChildren(); if (rsiEl) rsiEl.replaceChildren();
-    const d = await safe(T.invoke('chart', { token: inst.instrument_token, interval })); if (!d || !d.candles || !d.candles.length) { el.replaceChildren(h('div', { class: 'empty' }, 'No history (Kite Connect historical data needs the paid plan; demo symbols always work).')); return null; }
+    const d = await safe(T.invoke('chart', { token: inst.instrument_token, interval })); if (!d || !d.candles || !d.candles.length) { el.replaceChildren(h('div', { class: 'empty' }, 'No history available for this chart. Connect Kite or open a previously saved chart.')); return null; }
     const th = chartTheme(); const chart = LC.createChart(el, { ...th, timeScale: { ...th.timeScale, timeVisible: interval !== 'day' }, autoSize: true }); charts.add(chart);
     const cs = chart.addSeries(LC.CandlestickSeries, { upColor: UP, downColor: DN, borderVisible: false, wickUpColor: UP, wickDownColor: DN });
     const data = d.candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })); cs.setData(data);
@@ -154,8 +157,14 @@
       rc.timeScale().fitContent();
       chart.timeScale().subscribeVisibleLogicalRangeChange((r) => { if (r) rc.timeScale().setVisibleLogicalRange(r); });
     }
+    if (d.savedAt) {
+      el.style.position = 'relative';
+      const label = savedHistoryLabel(d.savedAt);
+      label.style.cssText = 'position:absolute;top:8px;left:8px;z-index:2;pointer-events:none';
+      el.append(label);
+    }
     const last = { ...data[data.length - 1] };
-    return { chart, series: cs, update: (t) => { if (!t || !Number.isFinite(t.last_price) || interval !== 'day') return; last.close = t.last_price; last.high = Math.max(last.high, t.last_price); last.low = Math.min(last.low, t.last_price); cs.update({ ...last }); } };
+    return { chart, series: cs, update: (t) => { if (d.savedAt || !t || !Number.isFinite(t.last_price) || interval !== 'day') return; last.close = t.last_price; last.high = Math.max(last.high, t.last_price); last.low = Math.min(last.low, t.last_price); cs.update({ ...last }); } };
   }
 
   // ---------- depth ----------
@@ -226,5 +235,5 @@
     if (!(q > 0) || !(px > 0)) return null; const value = Math.round(q * px * 100) / 100; const pct = o.product === 'MIS' ? 0.2 : 1;
     return { value, required: Math.round(value * pct * 100) / 100, leverage: 1 / pct };
   }
-  window.J = { entryText, rupee, fmtPx, priceInput, marginEstimate, orderTime, isTypingTarget, acInput, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
+  window.J = { entryText, rupee, fmtPx, priceInput, marginEstimate, orderTime, isTypingTarget, acInput, T, $, inr, pct, cls, tm, crore, compact, h, card, table, num, sel, kv, toast, call, safe, errText, S, isLive, modeBadge, onFrame, flash, openModal, closeModal, hasModal, showModal, symbolPicker, savedHistoryLabel, drawChart, destroyCharts, depthPanel, newsList, newsItem, setupView, condEditor, V: {} };
 })();

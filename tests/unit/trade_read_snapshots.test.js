@@ -1,0 +1,187 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Store } = require('../../src/main/store');
+const { createTrading } = require('../../src/main/trading/host');
+const { createReadSnapshots } = require('../../src/shared/trading/readSnapshots');
+
+test('read snapshots are bounded, expire, and keep the session and instrument separate', () => {
+  let now = 1000;
+  const store = createReadSnapshots(() => now, { max: 2, ttlMs: 50 });
+  const first = store.save('market', { token: 10, date: 'today' }, { quote: 20 });
+  const second = store.save('market', { token: 10, date: 'today' }, { quote: 30 });
+  assert.deepEqual(store.get(first, 'market', { token: 10, date: 'today' }), { quote: 20 });
+  assert.equal(store.get(first, 'market', { token: 11, date: 'today' }), null);
+  assert.equal(store.get(first, 'market', { token: 10, date: 'tomorrow' }), null);
+  assert.equal(store.get(first, 'execution', { token: 10, date: 'today' }), null);
+  store.save('execution', { mode: 'paper' }, { rows: [] });
+  assert.equal(store.get(first, 'market', { token: 10, date: 'today' }), null);
+  now += 51;
+  assert.equal(store.get(second, 'market', { token: 10, date: 'today' }), null);
+});
+
+test('Trade host serves quotes before AI and explains the same snapshot without rereading orders', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-read-snapshot-'));
+  const store = new Store(dir, null);
+  let now = Date.parse('2026-12-04T05:00:00Z');
+  const sent = [];
+  let deliver;
+  const provider = { name: 'Test provider' };
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({
+    store, electron, userData: dir, now: () => now, activeProvider: () => provider, aiAssisted: () => true,
+    providers: { chat: (_provider, _key, messages) => new Promise((resolve) => { sent.push(messages); deliver = resolve; }) },
+  });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const token = 12345;
+  app._internals.useInstruments([{ instrument_token: token, exchange: 'NSE', tradingsymbol: 'FIXTURE', tick_size: 0.05 }]);
+  app._internals.onTicks([{ instrument_token: token, last_price: 100, exchange_timestamp: now, recv_ts: now }]);
+  const initial = await app.H.analyse({ token });
+  assert.equal(initial.data.quote.price, 100);
+  assert.equal(initial.needsHistory, true);
+  assert.equal(sent.length, 0);
+  const explanation = app.H.analyse({ token, snapshotId: initial.snapshotId });
+  app._internals.onTicks([{ instrument_token: token, last_price: 120, exchange_timestamp: now, recv_ts: now }]);
+  assert.equal((await app.H.analyse({ token })).data.quote.price, 120);
+  assert.equal(JSON.parse(sent[0][1].content).quote.price, 100);
+  deliver({ text: 'Momentum is uneven.' });
+  assert.equal((await explanation).text, 'Momentum is uneven.');
+  const refreshed = await app.H.analyse({ token, refresh: true });
+  assert.equal(refreshed.data.quote.price, 120);
+  assert.equal((await app.H.analyse({ token })).needsHistory, false);
+
+  let orderReads = 0;
+  let quantity = 2;
+  app._internals.paper.orders = () => {
+    orderReads++;
+    return [{ order_id: 'paper-test', tradingsymbol: 'FIXTURE', transaction_type: 'BUY', quantity: 4, filled_quantity: quantity,
+      average_price: 100, order_timestamp: '2026-12-04 10:00:00', exchange: 'NSE', product: 'MIS' }];
+  };
+  const review = await app.H.journal({ executionReview: true });
+  assert.equal(review.rows[0].qty, 2);
+  quantity = 4;
+  const explain = app.H.journal({ executionReview: true, explain: true, snapshotId: review.snapshotId });
+  assert.equal(orderReads, 1);
+  assert.equal(JSON.parse(sent[1][1].content).partialFills, true);
+  deliver({ text: 'Some orders filled partly.' });
+  assert.equal((await explain).note, 'Some orders filled partly.');
+  assert.equal((await app.H.journal({ executionReview: true })).rows[0].qty, 4);
+  now += 11 * 60 * 1000;
+  assert.match((await app.H.journal({ executionReview: true, explain: true, snapshotId: review.snapshotId })).note, /no longer available/);
+  assert.equal(orderReads, 2);
+});
+
+test('Trade calculates with a failing AI provider and uses saved candles only in read-only views', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-offline-trade-'));
+  const store = new Store(dir, null);
+  const at = Date.parse('2026-12-04T03:41:00Z');
+  const inst = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIXTURE', tick_size: 0.05 };
+  const savedAt = at - 86400000;
+  const candles = Array.from({ length: 60 }, (_, i) => ({
+    time: Math.floor(savedAt / 1000) - (59 - i) * 86400,
+    open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 500,
+  }));
+  const key = JSON.stringify([inst.instrument_token, inst.exchange, inst.tradingsymbol, 'day', 365]);
+  store.writeJson('trade-history.json', { [key]: { candles, at: savedAt } });
+  store.writeJson('trading.json', {
+    tradeAi: 'assist', tomorrow: { rows: [], includeEod: true }, watchlists: [{ name: 'Test', items: [inst] }],
+    closing: { at: savedAt, ai: { ok: true }, rows: [
+      { symbol: 'WEAK', score: 10, gapRisk: 'low', side: 'BUY', aiNote: 'AI note' },
+      { symbol: 'STRONG', score: 50, gapRisk: 'low', side: 'BUY' },
+    ] },
+  });
+  let aiCalls = 0;
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({
+    store, electron, userData: dir, now: () => at, aiAssisted: () => true,
+    activeProvider: () => ({ name: 'Offline test' }),
+    providers: { chat() { aiCalls++; throw new Error('AI is offline'); } },
+  });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  app._internals.useInstruments([inst]);
+  assert.equal(app.H.tradeAi().level, 'suggest');
+  assert.equal(app.H.profitCalc({ tradingsymbol: inst.tradingsymbol, entry: 100, profit: 50 }).stop, 99);
+  assert.equal((await app.H.profitPlan({})).ranking, 'rules');
+  assert.equal((await app.H.closing({ rebuild: true })).rows[0].symbol, 'STRONG');
+  assert.equal((await app.H.closing()).rows[1].aiNote, undefined);
+  assert.equal((await app.H.scalpReview()).rules.wins, 0);
+  app._internals.onTicks([{ instrument_token: inst.instrument_token, last_price: 101, ohlc: { open: 101, close: 100 }, recv_ts: at - 60000 }]);
+  assert.equal((await app.H.preopen()).rows.length, 0);
+  app._internals.onTicks([{ instrument_token: inst.instrument_token, last_price: 101, ohlc: { open: 101, close: 100 }, recv_ts: at }]);
+  assert.equal((await app.H.preopen()).rows[0].gapPct, 1);
+  const chart = await app.H.chart({ token: inst.instrument_token });
+  assert.equal(chart.savedAt, savedAt);
+  assert.equal(chart.sma20.at(-1).value, 150.5);
+  const result = await app.H.backtest({ rule: { exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, quantity: 1, conditions: [] } });
+  assert.equal(result.savedAt, savedAt);
+  await assert.rejects(app.H.chart({ token: inst.instrument_token, interval: '5minute' }), /Log in to Kite/);
+  await assert.rejects(app.H.history({ token: inst.instrument_token, interval: 'day', days: 365 }), /Log in to Kite/);
+  assert.equal(aiCalls, 0);
+  // Let the application's debounced preferences write finish before removing the profile.
+  await new Promise((resolve) => setTimeout(resolve, 450));
+});
+
+test('market refresh reads the saved watchlist and keeps REST snapshots outside the live tick path', async (t) => {
+  const { Kite } = require('../../src/main/trading/kite');
+  const { TickerConn } = require('../../src/main/trading/tickerConn');
+  const timesync = require('../../src/main/trading/timesync');
+  const time = Date.parse('2026-12-04T05:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-market-refresh-'));
+  const store = new Store(dir, null);
+  const first = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIRST' };
+  const second = { instrument_token: 54321, exchange: 'NSE', tradingsymbol: 'SECOND' };
+  const items = [first, second];
+  fs.writeFileSync(path.join(dir, 'trading-instruments.json'), JSON.stringify({ day: '2026-12-04', list: items }));
+  store.writeJson('trading.json', { watchlists: [{ name: 'Main', items }, { name: 'Duplicate', items: [first] }] });
+  store.writeSecretJson('trading-secrets.bin', { apiKey: 'key', accessToken: 'token', expiresAt: time + 3600000 });
+  t.mock.method(TickerConn.prototype, 'connect', () => {});
+  t.mock.method(timesync, 'measure', async () => ({}));
+  let requestCount = 0;
+  let pending;
+  t.mock.method(Kite.prototype, 'quote', (keys) => {
+    assert.deepEqual(keys, ['NSE:FIRST', 'NSE:SECOND']);
+    requestCount++;
+    if (requestCount === 2) return Promise.reject(new Error('Network unavailable'));
+    return new Promise((resolve) => { pending = resolve; });
+  });
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({ store, electron, userData: dir, now: () => time, SMOKE: true });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(app._internals.pro(), 'start', () => {});
+  app.start();
+  const pendingRead = app.H.marketRefresh();
+  assert.equal(app.H.marketRefresh(), pendingRead);
+  pending({
+    'NSE:FIRST': { instrument_token: 12345, last_price: 110, ohlc: { close: 100 }, timestamp: '2026-12-04 10:30:00' },
+    'NSE:SECOND': { instrument_token: 98765, last_price: 200, ohlc: { close: 100 } },
+  });
+  assert.deepEqual(await pendingRead, { status: 'partial', quotes: [
+    { instrument_token: 12345, last_price: 110, change_pct: 10, timestamp: '2026-12-04 10:30:00', fetchedAt: time },
+  ] });
+  assert.equal((await app.H.analyse({ token: 12345 })).data.quote, null);
+  assert.deepEqual(await app.H.marketRefresh(), { status: 'unavailable', quotes: [] });
+  const reconnect = app.H.marketRefresh();
+  pending({
+    'NSE:FIRST': { instrument_token: 12345, last_price: 120, ohlc: { close: 100 } },
+    'NSE:SECOND': { instrument_token: 54321, last_price: 210 },
+  });
+  const recovered = await reconnect;
+  assert.equal(recovered.status, 'updated');
+  assert.equal(recovered.quotes[0].last_price, 120);
+  assert.equal(recovered.quotes[1].change_pct, null);
+});

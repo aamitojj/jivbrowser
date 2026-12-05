@@ -91,9 +91,9 @@ jobs:
             dist/latest.yml
             dist/*.sha256
             dist/*.sig.json
-      # Manual runs (workflow_dispatch) only: the NSIS installer exe, kept for 1 day.
+      # Keep the installer for explicit builds and the same-repository combined QA branch.
       - name: Upload installer exe (manual runs only)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.head_ref == 'qa/browser-combined-checks' && github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true
         uses: actions/upload-artifact@v5
         with:

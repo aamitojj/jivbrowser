@@ -120,6 +120,14 @@ async function run(ctx) {
     // ---- UI end-to-end: press the real chrome buttons ----
     const ui = ctx.win().webContents;
     const uiEval = (js) => ui.executeJavaScript(js, true);
+    const cleanChat = await uiEval("!!document.querySelector('#chat-empty') && !document.querySelector('#quick') && !document.querySelector('#chat-model').open && !document.querySelector('#messages').textContent.includes('Set up your profile once')");
+    step('Chat starts with a compact composer and no setup cards', cleanChat);
+    await uiEval("document.querySelector('#chat-tools').click()");
+    const tools = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent");
+    step('Chat tools remain available from the composer', /Explain page/.test(tools) && /Manage profile/.test(tools) && /Ideas for tomorrow/.test(tools), tools.slice(0, 160));
+    await uiEval("document.querySelector('#modal-close').click(); document.querySelector('#ai-status').click()");
+    step('Chat provider picker opens on demand', await uiEval("document.querySelector('#chat-model').open && !!document.querySelector('#provider-select')"));
+    await uiEval("document.querySelector('#ai-status').click()");
     await uiEval("document.querySelector('#btn-fill').click()");
     let rows = 0;
     for (let i = 0; i < 20 && !rows; i++) { await sleep(250); rows = await uiEval("document.querySelector('#review').hidden ? 0 : document.querySelectorAll('#review table tr').length - 1"); }
@@ -132,9 +140,52 @@ async function run(ctx) {
     let reply = '';
     for (let i = 0; i < 20 && !/Mock AI/.test(reply); i++) { await sleep(250); reply = await uiEval("([...document.querySelectorAll('.msg.assistant')].pop() || {}).textContent || ''"); }
     step('UI: chat round-trip with mock provider', /Mock AI/.test(reply), reply.slice(0, 160));
+    await uiEval("aib.invoke('aimode:set', { mode: 'normal' })");
+    await uiEval("sendChat('How do I export this page to PDF?')");
+    const guide = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv answers product questions with a built-in guide in Normal mode', /Scan a page and save Word, Excel or PDF/.test(guide) && /save location/.test(guide));
+    await uiEval("sendChat('Could I turn this web page into a spreadsheet?')");
+    const paraphrase = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv understands a paraphrased product request in Normal mode', /Scan a page and save Word, Excel or PDF/.test(paraphrase));
+    await uiEval("sendChat('Please explain step two.')");
+    const followUp = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv keeps track of the guide for a short follow-up', /2\. Choose Word, Excel or PDF/.test(followUp) && !/1\. Open the page/.test(followUp));
+    await uiEval("sendChat('Tell me a short story about a lighthouse.')");
+    const noAI = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Chat in Normal mode explains how to enable AI and retry', /Turn on AI/.test(noAI) && /Retry/.test(noAI));
+    await uiEval("aib.invoke('aimode:set', { mode: 'assisted' })");
     const v3 = await evalPage('window.__readState()');
     step('UI flow did not submit', !v3.submitted);
     await shot('ui-chrome.png');
+    // Combined QA: real Chromium capture and file generation against an offline fixture.
+    try {
+      await evalPage(`(() => { const block = document.createElement('div'); block.id = 'qa-export-fixture';
+        block.style.marginTop = '2000px'; block.innerHTML = '<p>End-to-end export marker</p><table><tr><td>=1+2</td><td>Second cell</td></tr></table><input value="secret-export-marker">';
+        document.body.appendChild(block); })()`);
+      const capture = await uiEval("window.aib.invoke('pageExport:scan')");
+      const dialog = require('electron').dialog;
+      const original = dialog.showSaveDialog;
+      const read = async (format) => {
+        const target = path.join(outDir, 'qa-export.' + format);
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
+        try {
+          const saved = await uiEval("window.aib.invoke('pageExport:use', " + JSON.stringify({ id: capture.id, format }) + ")");
+          if (!saved) throw new Error('No file saved');
+          return fs.readFileSync(target);
+        } finally { dialog.showSaveDialog = original; }
+      };
+      const zip = require('jszip');
+      const doc = await zip.loadAsync(await read('docx'));
+      const xlsx = await zip.loadAsync(await read('xlsx'));
+      const pdf = await read('pdf');
+      const attachment = await uiEval("window.aib.invoke('pageExport:use', " + JSON.stringify({ id: capture.id, format: 'chat' }) + ")");
+      const raw = ctx.files.get(attachment.id).text;
+      step('Page export captures below-fold text and keeps input values out of AI attachment', raw.includes('End-to-end export marker') && !raw.includes('secret-export-marker'));
+      step('Page export saves Word, Excel and a native Chromium PDF', (await doc.file('word/document.xml').async('string')).includes('End-to-end export marker') && (await xlsx.file('xl/workbook.xml').async('string')).includes('Table 1') && pdf.subarray(0, 5).toString() === '%PDF-');
+      ctx.files.remove(attachment.id);
+      await evalPage("document.querySelector('#qa-export-fixture').remove()");
+    } catch (e) { step('Page export end to end', false, e.message); }
+
 
     // ================= v0.2: files, import, self-collection, updates, checklist, templates =================
     const ff = path.join(fixtures, 'files');

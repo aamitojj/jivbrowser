@@ -10,7 +10,13 @@ function setDockTab(which) {
   $('#messages').hidden = agent; $('#composer').hidden = agent; $('#agent-panel').hidden = !agent;
   if (agent) { $('#review').hidden = true; setTimeout(() => $('#ag-goal').focus(), 50); }
 }
-$('#tab-chat').onclick = () => setDockTab('chat');
+function openChat() {
+  setDockTab('chat');
+  if ($('#dock').classList.contains('collapsed')) setCollapsed(false, { focus: false });
+  $('#input').focus();
+}
+ROUTES.chat = openChat;
+$('#tab-chat').onclick = openChat;
 $('#tab-agent').onclick = () => setDockTab('agent');
 function openAgent() { if ($('#dock').classList.contains('collapsed')) setCollapsed(false); setDockTab('agent'); }
 aib.on('agent:open', openAgent);

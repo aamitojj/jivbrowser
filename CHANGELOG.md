@@ -1,3 +1,15 @@
+## 0.13.2 — 5 Dec 2026
+
+### Jiv Trade
+- Calculate position size, risk, fees, break-even, stops and targets locally. Pre-open rules, closing rankings and scalp reviews run without waiting for AI.
+- Open saved charts, indicators and backtests offline. Jiv displays the saved-data timestamp.
+- Refresh watchlist quotes and visible account data when Trade opens or reconnects. Live trading requires a valid Kite session.
+- Use timestamped market briefs and review fills, slippage and estimated charges in the execution review.
+
+### Browser
+- Scan a page and export its text and tables to Word, PDF or Excel, or send the page data to Jiv AI.
+- Simplify desktop AI settings and improve setup and in-app help.
+
 ## 0.13.1 — 4 Dec 2026
 
 ### Quick Scalp order handling

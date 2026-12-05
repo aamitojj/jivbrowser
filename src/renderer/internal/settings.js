@@ -459,7 +459,7 @@ const KEYS = [['Show / hide Jiv panel', 'Alt+J'], ['New tab', 'Ctrl+T'], ['New I
   ['View source', 'Ctrl+U'], ['Developer tools', 'F12 / Ctrl+Shift+I / Ctrl+Shift+J'], ['Bookmark this tab / all tabs', 'Ctrl+D / Ctrl+Shift+D'], ['Show bookmarks bar', 'Ctrl+Shift+B'], ['Bookmark manager', 'Ctrl+Shift+O'], ['History', 'Ctrl+H'], ['Downloads', 'Ctrl+J'],
   ['Clear browsing data', 'Ctrl+Shift+Delete'], ['Settings', 'Ctrl+,'], ['Jiv Trade', 'Ctrl+Shift+Y'], ['New window', 'Ctrl+N (opens a new tab — Jiv Browser uses one window)']];
 function shortcutsSection() {
-  const q = h('input', { type: 'search', placeholder: 'Search shortcuts', 'aria-label': 'Search shortcuts', style: 'max-width:280px' });
+  const q = h('input', { type: 'search', placeholder: 'Search shortcuts', 'aria-label': 'Search shortcuts', class: 'shortcuts-filter' });
   const box = h('div');
   const draw = () => {
     const s = q.value.trim().toLowerCase();
@@ -470,7 +470,7 @@ function shortcutsSection() {
   };
   q.addEventListener('input', draw); draw();
   return section('shortcuts', 'Keyboard shortcuts',
-    h('div', { class: 'row', style: 'margin-bottom:10px' }, q),
+    h('div', { class: 'row shortcuts-filter-row' }, q),
     box,
     h('div', { class: 'note', text: 'Shortcuts use the standard Chrome bindings. Plain keys and typing in text fields are never stolen. Custom remapping is not available yet. Jiv Trade has its own hotkeys inside the trading window.' }));
 }
@@ -478,7 +478,7 @@ function shortcutsSection() {
 // ---------------- Mouse gestures ----------------
 function gesturesSection() {
   const G = B.mouseGestures || { enabled: false, thresholdPx: 40 };
-  const thr = h('input', { type: 'number', min: '16', max: '120', step: '1', value: String(G.thresholdPx || 40), 'aria-label': 'Gesture distance in pixels', style: 'width:5em' });
+  const thr = h('input', { type: 'number', min: '16', max: '120', step: '1', value: String(G.thresholdPx || 40), 'aria-label': 'Gesture distance in pixels', class: 'gesture-distance' });
   thr.addEventListener('change', () => {
     const n = Math.max(16, Math.min(120, Math.round(Number(thr.value) || 40)));
     thr.value = String(n);

@@ -52,6 +52,93 @@ async function runBrowser(ctx, { step, shot }) {
   const del = data.searchHistory('deleteme', { limit: 5 });
   step('history: delete a URL', del.length === 0, del);
 
+
+  // ---- More tools through the actual chrome menu and popup IPC ----
+  const menuPopup = B.popup();
+  const openMenuGroup = async (group) => {
+    menuPopup.hide();
+    ctx.activate(tP.id);
+    await sleep(425);
+    await ui(ctx, "document.getElementById('btn-menu').click()");
+    if (!await until(() => menuPopup.kind() === 'appmenu' && menuPopup.view()?.getVisible(), 3500)) throw new Error('Menu did not open. Popup kind: ' + menuPopup.kind());
+    const popup = menuPopup.view().webContents;
+    const click = (text) => popup.executeJavaScript(`(() => {
+      const item = [...document.querySelectorAll('.mi .mt')].find((row) => row.textContent === ${JSON.stringify(text)});
+      if (!item) return false;
+      item.closest('.mi').click();
+      return true;
+    })()`, true);
+    if (!await until(() => click(group), 3500)) throw new Error(group + ' did not open.');
+    return { popup, click };
+  };
+  const pickTool = async (label, group = 'More tools') => {
+    const { click } = await openMenuGroup(group);
+    if (!await until(() => click(label), 3500)) throw new Error(label + ' missing from ' + group);
+    return true;
+  };
+  const checkTool = async (label, verify) => {
+    try { step('More tools: ' + label, await pickTool(label) && await verify()); }
+    catch (e) { step('More tools: ' + label, false, e.message); }
+    finally { menuPopup.hide(); }
+  };
+  await checkTool('Search tabs', async () => {
+    if (!await until(() => menuPopup.kind() === 'tabsearch' && menuPopup.view()?.getVisible())) return false;
+    return !!await until(() => menuPopup.view().webContents.executeJavaScript(
+      "!!document.querySelector('input') && /browser test page/i.test(document.body.innerText)", true));
+  });
+  await checkTool('View page source', async () => {
+    const tab = await until(() => [...B.tabs.values()].find((t) => t !== tP && t.view.webContents.getURL() === 'view-source:' + pageUrl));
+    if (!tab) return false;
+    const shown = await until(() => tab.view.webContents.executeJavaScript("/jivfind/i.test(document.body.innerText)", true).catch(() => false));
+    B.closeTab(tab.id);
+    return !!shown;
+  });
+  await checkTool('Developer tools', async () => {
+    const shown = await until(() => wcP.isDevToolsOpened());
+    if (shown) wcP.closeDevTools();
+    return !!shown;
+  });
+  const reloadIgnoringCache = wcP.reloadIgnoringCache;
+  let hardReloads = 0;
+  let finishedReload = false;
+  const markReload = () => { finishedReload = true; };
+  wcP.on('did-finish-load', markReload);
+  wcP.reloadIgnoringCache = function () {
+    hardReloads++;
+    return reloadIgnoringCache.call(this);
+  };
+  try {
+    await checkTool('Hard reload', () => until(() => hardReloads === 1 && finishedReload && wcP.getURL() === pageUrl));
+  } finally {
+    wcP.reloadIgnoringCache = reloadIgnoringCache;
+    wcP.removeListener('did-finish-load', markReload);
+  }
+
+  const menuGroups = [
+    ['Passwords and autofill', 'Password manager'], ['History', 'Reopen closed tab'],
+    ['Bookmarks and lists', 'Bookmark manager'], ['Extensions', 'Manage extensions'],
+    ['Zoom  100 %', 'Full screen'], ['Find and edit', 'Find…'], ['Cast, save and share', 'Copy link'],
+    ['Jiv AI', 'Ask Jiv (chat)'], ['Help', 'Keyboard shortcuts'],
+  ];
+  for (const [group, child] of menuGroups) {
+    try {
+      const { popup } = await openMenuGroup(group);
+      const renders = await until(() => popup.executeJavaScript(`(() => {
+        const labels = [...document.querySelectorAll('.mi .mt')].map((e) => e.textContent);
+        return labels.includes(${JSON.stringify(child)}) && !document.body.textContent.includes('[object HTMLDivElement]');
+      })()`, true), 3500);
+      step('Nested menu renders: ' + group, renders);
+    } catch (e) { step('Nested menu renders: ' + group, false, e.message); }
+    finally { menuPopup.hide(); }
+  }
+  try {
+    await ui(ctx, "setDockTab('agent'); setCollapsed(true, { save: false, focus: false })");
+    await pickTool('Ask Jiv (chat)', 'Jiv AI');
+    step('Jiv AI submenu opens collapsed dock in Chat and focuses the composer', await until(() => ui(ctx,
+      "!document.querySelector('#dock').classList.contains('collapsed') && !document.querySelector('#composer').hidden && document.activeElement?.id === 'input'"), 3500));
+  } catch (e) { step('Jiv AI submenu runs Ask Jiv', false, e.message); }
+  finally { menuPopup.hide(); }
+
   // ---- bookmarks ----
   const r = H['bookmarks:toggle']({ url: pageUrl, title: 'Jiv test page' });
   const f = H['bookmarks:op']({ op: 'addFolder', parentId: 'bar', title: 'Visa sites' });
@@ -199,6 +286,7 @@ async function runBrowser(ctx, { step, shot }) {
 
   // ---- settings page ----
   const tS = B.openInternal('settings'); await waitLoad(tS.view.webContents); await sleep(1000);
+  const hasImport = await tS.view.webContents.executeJavaScript("!!document.querySelector('[data-anchor=import]')", true);
   let sText = await tS.view.webContents.executeJavaScript('document.body.innerText', true);
   await tS.view.webContents.executeJavaScript("location.hash = '#search'", true); await sleep(600);
   sText += '\n' + await tS.view.webContents.executeJavaScript('document.body.innerText', true);
@@ -207,9 +295,10 @@ async function runBrowser(ctx, { step, shot }) {
   const tB = B.openInternal('bookmarks'); await waitLoad(tB.view.webContents); await sleep(900);
   const bText = await tB.view.webContents.executeJavaScript('document.body.innerText', true);
   step('jiv://bookmarks manager lists the bar folder and its links', /Visa sites/.test(bText) && /Travel\.State\.Gov/.test(bText), bText.slice(0, 200));
-  const sMain = /Import bookmarks/.test(sText) && /DuckDuckGo/.test(sText) && /Ecosia/.test(sText);
+  const engineNames = await tS.view.webContents.executeJavaScript("[...document.querySelectorAll('#default-engine option')].map((option) => option.textContent.toLowerCase())", true);
+  const sMain = hasImport && ['duckduckgo', 'ecosia'].every((name) => engineNames.includes(name));
   const jErrs = consoleErrs.filter((e) => e.startsWith('jiv://'));
-  step('jiv:// pages render their content with no script errors', sMain && jErrs.length === 0, jErrs);
+  step('jiv:// pages render their content with no script errors', sMain && jErrs.length === 0, { hasImport, engineNames, jErrs });
 
   // ---- incognito launcher ----
   global.__incognitoSpawn = null;

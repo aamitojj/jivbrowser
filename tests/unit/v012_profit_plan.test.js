@@ -170,7 +170,7 @@ test('host: Normal mode / no AI → rule-based plan + calculator only; prefs rem
   const lv = P.levels(candles(80, 1450, 0.6));
   const t = host({ aiAssisted: () => false, seedTomorrow: { at: 1, forDate: '2026-11-21', rows: [{ symbol: 'INFY', exchange: 'NSE', instrument_token: 408065, lv, bias: 'Bullish', confidence: 55, tick_size: 0.05, lot_size: 1 }], cues: null } });
   const p = await t.H.profitPlan({ profit: 700, capital: 300000, maxRiskTrade: 900, maxRiskDay: 900, product: 'MIS', includeScanner: false });
-  assert.equal(p.ok, true); assert.equal(p.ranking, 'rules'); assert.match(p.aiError, /Normal mode/); assert.equal(p.candidates[0].symbol, 'INFY');
+  assert.equal(p.ok, true); assert.equal(p.ranking, 'rules'); assert.equal(p.aiError, undefined); assert.equal(p.candidates[0].symbol, 'INFY');
   assert.equal(t.H.profitPrefs().profit, 700); assert.equal(t.H.profitPrefs().includeScanner, false);
 });
 

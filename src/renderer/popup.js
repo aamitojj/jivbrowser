@@ -90,9 +90,9 @@ function renderAppMenu(d) {
       onclick: () => { if (it.enabled === false) return; if (has) { if (open.has(it.id)) open.delete(it.id); else open.add(it.id); draw(); return; } jp.action({ type: 'pick', id: it.id }); } },
     h('span', { class: 'mt' }, (it.checked ? '✓ ' : '') + it.label), it.accel ? h('span', { class: 'ma' }, it.accel) : null, has ? h('span', { class: 'mc' }, isOpen ? '▾' : '▸') : null);
     r.style.paddingLeft = (14 + 16 * depth) + 'px';
-    return [r, ...(isOpen ? it.children.map((c) => row(c, depth + 1)) : [])];
+    return [r, ...(isOpen ? it.children.flatMap((c) => row(c, depth + 1)) : [])];
   };
-  function draw() { box.replaceChildren(...(d.items || []).map((it) => row(it, 0)).flat()); if (cursor >= 0) { const f = flat(); if (f[cursor]) f[cursor].classList.add('sel'); } fit(); }
+  function draw() { box.replaceChildren(...(d.items || []).flatMap((it) => row(it, 0))); if (cursor >= 0) { const f = flat(); if (f[cursor]) f[cursor].classList.add('sel'); } fit(); }
   box.addEventListener('mousemove', (e) => { const r = e.target.closest && e.target.closest('.mi'); if (!r) return; const f = flat(); cursor = f.indexOf(r); for (const x of f) x.classList.toggle('sel', x === r); });
   document.onkeydown = (e) => {
     if (e.key === 'Escape') { jp.action({ type: 'close' }); return; }
