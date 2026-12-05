@@ -132,8 +132,10 @@ async function runBrowser(ctx, { step, shot }) {
     finally { menuPopup.hide(); }
   }
   try {
+    await ui(ctx, "setDockTab('agent'); setCollapsed(true, { save: false, focus: false })");
     await pickTool('Ask Jiv (chat)', 'Jiv AI');
-    step('Jiv AI submenu runs Ask Jiv', await until(() => ui(ctx, "document.activeElement?.id === 'input'"), 3500));
+    step('Jiv AI submenu opens collapsed dock in Chat and focuses the composer', await until(() => ui(ctx,
+      "!document.querySelector('#dock').classList.contains('collapsed') && !document.querySelector('#composer').hidden && document.activeElement?.id === 'input'"), 3500));
   } catch (e) { step('Jiv AI submenu runs Ask Jiv', false, e.message); }
   finally { menuPopup.hide(); }
 
