@@ -339,15 +339,38 @@
     const box = (k, l) => h('label', {}, h('input', { type: 'checkbox', checked: !!IND[k], onchange: async (e) => { IND[k] = e.target.checked; if (k === 'pivots' && IND.pivots && !V.chart.levels) { const d = await safe(T.invoke('stock', { exchange: i.exchange, tradingsymbol: i.tradingsymbol })); const p = d && d.pivots; V.chart.levels = p ? [['R2', p.R2, '#14a06b'], ['R1', p.R1, '#14a06b'], ['P', p.P, '#868e96'], ['S1', p.S1, '#e5484d'], ['S2', p.S2, '#e5484d']].map(([title, price, color]) => ({ title, price, color })) : []; } redraw(); } }), l);
     const osc = sel([['rsi', 'RSI 14'], ['macd', 'MACD']], IND.osc); osc.addEventListener('change', () => { IND.osc = osc.value; redraw(); });
     V.chart.levels = null;
-    root.append(symHeader([h('button', { onclick: () => analyseAI(i) }, 'AI: analyse'), h('button', { onclick: () => go('intel') }, 'Trade setup →')]),
+    root.append(symHeader([h('button', { onclick: () => analyseAI(i) }, 'Market brief'), h('button', { onclick: () => go('intel') }, 'Trade setup →')]),
       card(null, h('div', { class: 'row', style: 'margin-top:0' }, iv, box('ema20', 'EMA 20'), box('ema50', 'EMA 50'), box('sma20', 'SMA 20'), box('sma50', 'SMA 50'), box('bb', 'Bollinger'), box('vwap', 'VWAP'), box('st', 'Supertrend'), box('pivots', 'Pivot levels'), osc), chartEl, rsiEl));
     await redraw();
     V.chart.onTicks = () => { updHdr(); if (ch) ch.update(S.ticks.get(i.instrument_token)); };
     V.chart.onSelect = () => render();
   };
   async function analyseAI(i) {
-    const d = h('pre', {}, 'Asking your AI provider (market data only – no keys, no account data)…'); showModal(`AI analysis – ${i.tradingsymbol}`, d);
-    try { const r = await T.invoke('analyse', { token: i.instrument_token }); d.textContent = `${r.text}\n\n(${r.provider}) Ideas, not investment advice.`; } catch (e) { d.textContent = errText(e); }
+    const body = h('div', { role: 'status' }, 'Loading market snapshot…');
+    showModal(`Market brief – ${i.tradingsymbol}`, body);
+    try {
+      const { data, text, provider, note } = await T.invoke('analyse', { token: i.instrument_token });
+      const time = (ts) => ts == null ? 'Unavailable' : new Date(ts).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }) + ' IST';
+      const money = (n) => n == null ? 'Unavailable' : inr(n);
+      const { quote, daily, intraday } = data;
+      put(body,
+        h('p', { class: 'mut' }, `${data.exchange} · ${data.session} · ${data.source} · Snapshot ${time(data.at)}`),
+        card('Latest quote', quote
+          ? h('div', {}, h('b', {}, money(quote.price)), ` · ${quote.status}`,
+            h('div', {}, `Exchange time ${time(quote.timestamp)} · Last trade ${time(quote.lastTrade)}`))
+          : h('div', {}, 'No quote available.')),
+        card('Daily chart', daily
+          ? h('div', {}, `Latest candle ${daily.date} · Close ${money(daily.close)} · SMA 20 ${money(daily.sma20)}`,
+            h('div', {}, `Range across ${daily.count} daily candles ${money(daily.rangeLow)} to ${money(daily.rangeHigh)}`))
+          : h('div', {}, 'No daily history available.')),
+        card('Five-minute chart', intraday
+          ? h('div', {}, `${intraday.count} completed bars · ${time(intraday.firstBar)} to ${time(intraday.through)}`,
+            h('div', {}, `RSI 14 ${intraday.rsi14 ?? 'Unavailable'} · VWAP for the available bars ${money(intraday.vwap)}`))
+          : h('div', {}, 'No completed intraday bars available.')),
+        text ? card('AI explanation', h('p', {}, text), h('div', { class: 'mut' }, provider)) : h('p', { class: 'mut' }, note));
+    } catch (e) { body.textContent = errText(e); }
   }
 
   V.depth = async (root) => {
