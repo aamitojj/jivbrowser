@@ -55,7 +55,7 @@
       const sent = sentOf(c); const off = !(c.qty > 0);
       if (sent) return [h('span', { class: 'tag ok sent', title: `Plan ${sent.planId} · ${sent.planState}` }, sent.queued ? '⏰ Queued' : '✓ Sent'), h('button', { class: 'link', title: 'You already sent this plan – this places a SECOND one', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, sent.queued, true) }, 'Place again')];
       return [closed ? null : h('button', { class: c.side === 'BUY' ? 'buy' : 'sell', disabled: off, title: 'Entry now, then stop-loss + target as OCO', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, false) }, 'Place'),
-        h('button', { class: closed ? (c.side === 'BUY' ? 'buy' : 'sell') : '', disabled: off, title: 'Hold the entry until 09:15 on the next trading day, then stop-loss + target as OCO', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, true) }, '⏰ Queue for 09:15')];
+        h('button', { class: closed ? (c.side === 'BUY' ? 'buy' : 'sell') : '', disabled: off, title: 'Recheck news before submitting at 09:15. Keep Jiv running.', onclick: (e) => place(e, [last?.reviewId ? c.key : c.symbol], false, true) }, '⏰ Queue for 09:15')];
     }
     function draw() {
       const p = last; if (!p) { out.replaceChildren(); return; }
@@ -86,7 +86,7 @@
         p.candidates.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'pp' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Side', 'Entry', 'Stop-loss', 'Target', 'Qty', 'Profit @ target', 'Loss @ SL', 'R:R', 'Margin', 'Conf.', 'Why', ''].map((x, k) => h('th', { class: k >= 3 && k <= 11 ? 'n' : '' }, x)))), h('tbody', {}, rows)))
           : h('div', { class: 'empty' }, 'No symbol has a clear direction right now.'),
         (p.skipped || []).length ? h('details', { class: 'mut sm' }, h('summary', {}, `${p.skipped.length} skipped`), p.skipped.map((x) => h('div', {}, `${x.symbol}: ${x.reason}`))) : null,
-        h('div', { class: 'advice pp-disc' }, p.disclaimer + ' MIS plans: Jiv places the stop-loss and target after the entry fills and cancels the other when one fills (keep Jiv running). CNC plans: a GTT OCO at Zerodha after the fill. PAPER stays the default; LIVE asks first; all limits, the kill switch and Discipline Lock apply.'));
+        h('div', { class: 'advice pp-disc' }, p.disclaimer + ' Queued orders recheck news in the last two minutes before the open. Keep Jiv running for submission and local stop-loss and target management. A CNC plan sent directly uses a GTT OCO at Zerodha after the fill. PAPER stays the default; LIVE asks first; all limits, the kill switch and Discipline Lock apply.'));
     }
     async function editInOrder(c) {
       const l = (await safe(T.invoke('search', { q: c.symbol }))) || []; const inst = l.find((x) => x.tradingsymbol === c.symbol && x.exchange === c.exchange) || { exchange: c.exchange, tradingsymbol: c.symbol, instrument_token: c.instrument_token };

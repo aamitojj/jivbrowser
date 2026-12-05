@@ -359,11 +359,48 @@ function createTrading(deps) {
     pushState();
   }
   const pick = (o) => ({ exchange: o.exchange, tradingsymbol: o.tradingsymbol, side: o.transaction_type, product: o.product, order_type: o.order_type });
+  const openingNewsChecks = new WeakMap();
+  const OPENING_NEWS_WINDOW = 120000;
+  const OPENING_ENTRY_WINDOW = 60000;
+  function openingNewsHold(p) {
+    const at = now();
+    const check = openingNewsChecks.get(p);
+    if (p.armedLive !== (S.mode === 'live')) return 'Trading mode changed after the plan was armed.';
+    if (at < p.notBefore || at >= p.notBefore + OPENING_ENTRY_WINDOW) return 'The opening order window expired.';
+    if (check?.service !== newsSvc || !Number.isFinite(check.at) || check.at > p.notBefore || check.at < p.notBefore - OPENING_NEWS_WINDOW)
+      return 'The final news check did not finish before the open.';
+    return check.hold;
+  }
+  function refreshOpeningNews() {
+    const at = now();
+    for (const p of planner.list()) {
+      if (!p.checkOpeningNews || p.state !== 'armed' || at < p.notBefore - OPENING_NEWS_WINDOW || at >= p.notBefore) continue;
+      const existing = openingNewsChecks.get(p);
+      if (existing?.service === newsSvc) continue;
+      const result = { service: newsSvc, at: null, hold: 'The final news check is pending.' };
+      openingNewsChecks.set(p, result);
+      const session = market.ist(p.notBefore).date;
+      reviewPlanNews(p.exchange, p.tradingsymbol, session).then((review) => {
+        result.at = at;
+        result.hold = now() >= p.notBefore ? 'The final news check did not finish before the open.' : review.hold;
+        if (p.state === 'armed' && openingNewsChecks.get(p) === result) {
+          push('trd:plan', p);
+        }
+      });
+    }
+  }
   async function doActions(acts) {
     for (const a of acts || []) {
       const p = a.plan && planner.get(a.plan);
       try {
         if (a.op === 'place') {
+          const hold = a.role === 'entry' && p?.checkOpeningNews && openingNewsHold(p);
+          if (hold) {
+            await doActions(planner.onPlaceFailed(a.plan, a.role, hold));
+            push('trd:plan', p);
+            push('trd:notice', { level: 'warn', text: p.tradingsymbol + ': opening order held. ' + hold });
+            continue;
+          }
           const lt = a.tick || (p && lastTick.get(Number(p.instrument_token)));
           const body = S.mode === 'live' && p && p.prebuiltBody && a.order === p.prebuilt[a.role] ? p.prebuiltBody[a.role] : undefined;
           const res = await exec.place(a.order, { variety: a.variety, source: 'plan', exit: a.role !== 'entry', ltp: lt && lt.last_price, recvTs: lt && lt.recv_ts, meta: { planId: a.plan, role: a.role, protective: a.role !== 'entry' }, body });
@@ -911,7 +948,7 @@ function createTrading(deps) {
     if (!confirmed && !(await confirmLive('Arm this plan LIVE?', `${p.side} ${p.qty} ${p.tradingsymbol} · entry ${p.entry.type}${p.entry.price ? ' ' + rupee(p.entry.price) : ''} · stop ${rupee(p.stop.trigger)} · target ${rupee(p.target.price || '-')} · ${p.mode === 'server' ? 'AMO + GTT OCO on Zerodha' : 'local OCO (keep Jiv running)'}. Fill price and queue position are not guaranteed.`))) throw new Error('Cancelled.');
     if (S.mode === 'live') { p.prebuiltBody = { entry: exec.prebuild(p.prebuilt.entry), sl: exec.prebuild(p.prebuilt.sl), target: p.prebuilt.target ? exec.prebuild(p.prebuilt.target) : null }; startWarm(); if (kite) kite.warm().catch(() => {}); }
     p.armedLive = S.mode === 'live';
-    const lt = lastTick.get(Number(p.instrument_token)); await doActions(planner.arm(id, { ltp: lt && lt.last_price })); resubscribe(); save(); return planner.get(id);
+    const lt = lastTick.get(Number(p.instrument_token)); await doActions(planner.arm(id, { ltp: lt && lt.last_price })); resubscribe(); refreshOpeningNews(); save(); return planner.get(id);
   }
 
   // ---------- Stock Intelligence (news, sentiment, trade setup) ----------
@@ -1211,6 +1248,19 @@ function createTrading(deps) {
   const ppPrefs = () => ({ ...profitPlan.DEFAULTS, includeScanner: true, universe: 'smallcap250', symbols: '', ...(S.profitPrefs || {}) });
   let lastProfitPlan = null;
   function parseSymbols(txt) { return String(txt || '').split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter(Boolean).slice(0, 30).map((x) => { const m = x.match(/^(NSE|BSE):(.+)$/); return m ? { ex: m[1], sym: m[2] } : { ex: 'NSE', sym: x }; }); }
+  async function reviewPlanNews(exchange, symbol, session) {
+    const review = { symbol, exchange, headlines: [], hold: null };
+    try {
+      const feed = await newsFor({ exchange, tradingsymbol: symbol, force: true });
+      review.headlines = sentiment.aiPayload(symbol, feed.items).headlines.slice(0, 5);
+      const risk = newsLib.eventRisk(feed.items, Date.parse(session + 'T09:00:00+05:30'));
+      if (feed.stale || feed.errors?.length || !newsSvc.sources.nse)
+        review.hold = 'News coverage incomplete. Review the sources and refresh.';
+      else if (['watch', 'high', 'today'].includes(risk.level) || risk.events.some((event) => event.daysAway === 0))
+        review.hold = risk.notes.join(' ') || 'Material event near the planned entry.';
+    } catch { review.hold = 'News check unavailable.'; }
+    return review;
+  }
   async function profitPlanRun(inp = {}) {
     const prefs = { ...ppPrefs(), ...Object.fromEntries(PP_KEYS.filter((k) => inp[k] !== undefined).map((k) => [k, inp[k]])) };
     S.profitPrefs = Object.fromEntries(PP_KEYS.map((k) => [k, prefs[k]])); save();
@@ -1229,18 +1279,9 @@ function createTrading(deps) {
     }
     const newsReview = [];
     if (inp.reviewNews) {
+      const session = t.forDate;
       await pool(rows, TOMORROW_CONCURRENCY, async (row, index) => {
-        const review = { symbol: row.symbol, exchange: row.exchange || 'NSE', headlines: [], hold: null };
-        try {
-          const feed = await newsFor({ exchange: review.exchange, tradingsymbol: row.symbol, force: true });
-          review.headlines = sentiment.aiPayload(row.symbol, feed.items).headlines.slice(0, 5);
-          const risk = newsLib.eventRisk(feed.items, Date.parse(nextSessionDate() + 'T09:00:00+05:30'));
-          if (feed.stale || feed.errors?.length || !newsSvc.sources.nse)
-            review.hold = 'News coverage incomplete. Review the sources and refresh.';
-          else if (['watch', 'high', 'today'].includes(risk.level) || risk.events.some((event) => event.daysAway === 0))
-            review.hold = risk.notes.join(' ') || 'Material event near the planned entry.';
-        } catch { review.hold = 'News check unavailable.'; }
-        newsReview[index] = review;
+        newsReview[index] = await reviewPlanNews(row.exchange || 'NSE', row.symbol, session);
       });
       rows = rows.filter((_row, index) => !newsReview[index].hold);
     }
@@ -1273,7 +1314,7 @@ function createTrading(deps) {
     for (const p of planner.list()) {
       const e = p.prebuilt && p.prebuilt.entry; if (!e) continue;
       const base = { id: p.id, symbol: p.tradingsymbol, exchange: p.exchange, side: p.side, qty: p.qty, product: p.product, entry: { order_type: e.order_type, price: e.price || null, trigger_price: e.trigger_price || null, auto: !!(p.entry && p.entry.auto) }, stop: p.stop && p.stop.trigger, target: p.target && p.target.price };
-      if (p.state === 'armed' && p.mode === 'local') out.push({ ...base, kind: 'local', at: Number(p.notBefore) > now() ? Number(p.notBefore) : nextOpenAt(), state: 'waits for 09:15', how: 'Jiv sends the entry at the open (keep Jiv running)' });
+      if (p.state === 'armed' && p.mode === 'local') out.push({ ...base, kind: 'local', at: Number(p.notBefore) > now() ? Number(p.notBefore) : nextOpenAt(), state: 'waits for 09:15', how: p.checkOpeningNews ? 'Jiv rechecks news just before the open (keep Jiv running)' : 'Jiv sends the entry at the open (keep Jiv running)' });
       else if (['entry_pending', 'entry_open'].includes(p.state) && p.variety === 'amo') { const sl = /^SL/.test(e.order_type); const d = nextSessionDate(); out.push({ ...base, kind: 'amo', orderId: p.orders && p.orders.entry ? String(p.orders.entry) : null, at: d ? Date.parse(`${d}T${sl ? '09:15' : '09:00'}:00+05:30`) : null, state: 'AMO at Zerodha', how: `Zerodha sends it to the exchange at ${sl ? '09:15 (stop-limit AMOs skip the pre-open)' : '09:00 (pre-open)'}` }); }
     }
     return out.sort((a, b) => (a.at || 0) - (b.at || 0));
@@ -1470,6 +1511,7 @@ function createTrading(deps) {
     audit({ kind: 'preopen', id, action: a.action, by: 'rules-click' }); return scalpState();
   }
   function preopenLoop() {
+    refreshOpeningNews();
     const clock = market.preopenClock(now()); const active = ['order-entry', 'discovery', 'buffer'].includes(clock.phase);
     if (active) preopenRun({ apply: true }).catch((e) => audit({ kind: 'preopen', error: e.message }));
     // closing window: refresh the closing analysis every 10 min 15:00–15:30 and once after the close
@@ -1523,7 +1565,7 @@ function createTrading(deps) {
         const input = profitPlan.toPlannerInput(c, { source: 'Profit plan ' + (p.forDate || '') }); input.ppKey = key;
         // queue: MIS (and CNC while the market is open – no AMO then) wait locally for the next 09:15; CNC outside hours → AMO
         const mktOpen = market.status(now(), c.exchange || 'NSE').session === 'open';
-        if (queue && (c.product === 'MIS' || mktOpen)) { input.mode = 'local'; input.notBefore = openAt; input.when = { type: 'open' }; }
+        if (queue && (p.reviewId || c.product === 'MIS' || mktOpen)) { input.checkOpeningNews = !!p.reviewId; input.mode = 'local'; input.notBefore = openAt; input.when = { type: 'open' }; }
         const pl = await planCreate(input); const armed = await planArm(pl.id, { confirmed: true });
         S.ppPlaced = { ...(S.ppPlaced || {}), [key]: { planId: pl.id, queued: !!queue, at: now(), symbol: c.symbol } };
         // v0.13: queued opening plans get the plan's ranked backups (rejected at the open → next backup inside the same risk)
@@ -1866,6 +1908,6 @@ function createTrading(deps) {
     confirm: ({ id, nonce, isTrusted, parent }) => chatConfirm({ id, nonce, isTrusted, surface: 'dock', userInput: recentInput('dock'), parent }),
     cancel: ({ id }) => ({ ok: tradeChat.cancelTicket_(id) }),
   };
-  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, win: () => twin, _internals: { desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
+  return { open, start, stop, propose, state, kill, H, dock, aiSwitched, win: () => twin, _internals: { refreshOpeningNews, doActions, desk, scalper, ocoOnUpdate, setProfitPlan: (p) => { lastProfitPlan = p; }, paperOrderList, engine, planner, guard, paper, exec, onTicks, S, tradeChat, lastInput, pro: () => pro, goal: () => goal, QA, qaSeed, useInstruments: (list) => { instruments = list; for (const i of list) tokenMap.set(i.instrument_token, i); instCache.load(list); try { qaSeed(); } catch { /* ignore */ } } } };
 }
 module.exports = { parseCandles, createTrading, LIVE_PHRASE, DISCLAIMER, migrateDemoWatchlists };

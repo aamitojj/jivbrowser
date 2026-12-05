@@ -343,3 +343,45 @@ test('pre-market manual preview holds a stock on an announced results day', asyn
   assert.ok(preview.reviewId);
   assert.deepEqual(preview.candidates, []);
 });
+
+test('queued opening orders use the final news review before reaching execution', async (t) => {
+  const { NewsService } = require('../../src/main/trading/newsHost');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-opening-review-'));
+  const store = new Store(dir, null);
+  const day = '2026-12-04';
+  const open = Date.parse(day + 'T09:15:00+05:30');
+  let at = open - 100000;
+  const cases = {
+    CLEAR: { items: [], errors: [] },
+    EVENT: { items: [{ title: 'Results announced', category: 'results', eventDate: day }], errors: [] },
+    OUTAGE: { items: [], errors: [{ source: 'NSE announcements' }] },
+  };
+  const pull = t.mock.method(NewsService.prototype, 'forSymbol', async ({ symbol }, options) => {
+    assert.equal(options.force, true);
+    return cases[symbol];
+  });
+  const app = createTrading({ store, electron: { ipcMain: {}, session: {}, screen: {} }, userData: dir, now: () => at });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { planner, exec, refreshOpeningNews, doActions } = app._internals;
+  const sent = t.mock.method(exec, 'place', async () => ({ ok: true, order_id: 'paper-1' }));
+  function arm(symbol, token) {
+    const p = planner.create({ mode: 'local', exchange: 'NSE', tradingsymbol: symbol, instrument_token: token,
+      side: 'BUY', product: 'MIS', qty: 1, checkOpeningNews: true, armedLive: false, notBefore: open,
+      entry: { type: 'LIMIT', price: 100 }, stop: { trigger: 99 }, target: { price: 103 } });
+    planner.arm(p.id);
+    return p;
+  }
+  const plans = [arm('CLEAR', 1001), arm('EVENT', 1002), arm('OUTAGE', 1003)];
+  refreshOpeningNews();
+  refreshOpeningNews();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pull.mock.callCount(), 3);
+  plans.push(arm('UNCHECKED', 1004));
+  at = open;
+  for (const p of plans) await doActions(planner.onTick({ instrument_token: p.instrument_token, last_price: 100 }));
+  assert.equal(sent.mock.callCount(), 1);
+  assert.equal(plans[0].state, 'entry_open');
+  assert.match(plans[1].error, /results|event/i);
+  assert.match(plans[2].error, /coverage incomplete/i);
+  assert.match(plans[3].error, /did not finish/i);
+});
