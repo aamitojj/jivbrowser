@@ -199,6 +199,7 @@ async function runBrowser(ctx, { step, shot }) {
 
   // ---- settings page ----
   const tS = B.openInternal('settings'); await waitLoad(tS.view.webContents); await sleep(1000);
+  const hasImport = await tS.view.webContents.executeJavaScript("!!document.querySelector('[data-anchor=import]')", true);
   let sText = await tS.view.webContents.executeJavaScript('document.body.innerText', true);
   await tS.view.webContents.executeJavaScript("location.hash = '#search'", true); await sleep(600);
   sText += '\n' + await tS.view.webContents.executeJavaScript('document.body.innerText', true);
@@ -207,9 +208,10 @@ async function runBrowser(ctx, { step, shot }) {
   const tB = B.openInternal('bookmarks'); await waitLoad(tB.view.webContents); await sleep(900);
   const bText = await tB.view.webContents.executeJavaScript('document.body.innerText', true);
   step('jiv://bookmarks manager lists the bar folder and its links', /Visa sites/.test(bText) && /Travel\.State\.Gov/.test(bText), bText.slice(0, 200));
-  const sMain = /Import bookmarks/.test(sText) && /DuckDuckGo/.test(sText) && /Ecosia/.test(sText);
+  const engineNames = await tS.view.webContents.executeJavaScript("[...document.querySelectorAll('#default-engine option')].map((option) => option.textContent.toLowerCase())", true);
+  const sMain = hasImport && ['duckduckgo', 'ecosia'].every((name) => engineNames.includes(name));
   const jErrs = consoleErrs.filter((e) => e.startsWith('jiv://'));
-  step('jiv:// pages render their content with no script errors', sMain && jErrs.length === 0, jErrs);
+  step('jiv:// pages render their content with no script errors', sMain && jErrs.length === 0, { hasImport, engineNames, jErrs });
 
   // ---- incognito launcher ----
   global.__incognitoSpawn = null;
