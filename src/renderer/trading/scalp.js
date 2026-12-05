@@ -101,10 +101,10 @@
   }
   function aiBox(st) {
     const a = st.tradeAi || { level: 'off', want: 'off', why: '' };
-    const seg = h('div', { class: 'qs-seg qs-ai', role: 'radiogroup', 'aria-label': 'AI in trades' }, (a.levels || ['off', 'suggest', 'assist']).map((v) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(a.want === v), class: 'qs-sb' + (a.want === v ? ' on' : ''), title: (a.labels || {})[v] || v,
-      onclick: async (e) => { try { const r = await T.invoke('setTradeAi', { level: v, isTrusted: e.isTrusted }); last.tradeAi = r; const n = aiBox(last); live.ai.replaceWith(n); live.ai = n; } catch (err) { toast(errText(err), 'err'); } } }, v === 'off' ? 'Off' : v === 'suggest' ? 'Suggest' : 'Assist')));
+    const seg = h('div', { class: 'qs-seg qs-ai', role: 'radiogroup', 'aria-label': 'AI in trades' }, (a.levels || ['off', 'suggest']).map((v) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(a.want === v), class: 'qs-sb' + (a.want === v ? ' on' : ''), title: (a.labels || {})[v] || v,
+      onclick: async (e) => { try { const r = await T.invoke('setTradeAi', { level: v, isTrusted: e.isTrusted }); last.tradeAi = r; const n = aiBox(last); live.ai.replaceWith(n); live.ai = n; } catch (err) { toast(errText(err), 'err'); } } }, v === 'off' ? 'Off' : 'Explain')));
     return h('div', { class: 'qs-aibox' }, h('span', { class: 'qs-lab' }, 'AI in trades'), seg,
-      h('span', { class: 'mut' }, a.level === a.want ? ` ${a.why}` : ` ${a.why}`), a.want === 'assist' ? h('div', { class: 'mut qs-auto' }, 'Assist = automation: during pre-open discovery (≈09:08–09:14) the AI may flip an Auto direction, skip, or swap to a ranked backup – never prices, quantity or risk. Every change is logged. The 09:15 orders are sent by the rule engine (no AI wait).') : null);
+      h('span', { class: 'mut' }, 'Optional explanations. Trade calculations run locally.'), a.level !== a.want ? h('div', { class: 'mut' }, a.why) : null);
   }
   function paintPre() {
     if (!live || !live.pre || !live.pre.isConnected || !last) return;
@@ -113,20 +113,22 @@
     const head = h('div', { class: 'qs-pre-h' }, h('b', {}, 'Pre-open board'), h('span', { class: 'mut' }, ` ${PHASE[b.phase] || 'outside pre-open'}${b.clock ? ' · ' + b.clock : ''}${b.sim ? ' (simulated)' : ''}${b.cues && b.cues.impliedGapPct != null ? ` · GIFT Nifty ${pct(b.cues.impliedGapPct)}` : ''}`));
     const rows = h('table', { class: 'qs-pre-t' }, h('thead', {}, h('tr', {}, ['Symbol', 'IEP', 'Gap', 'Buy:Sell', 'Read'].map((x) => h('th', {}, x)))),
       h('tbody', {}, (b.rows || []).slice(0, 10).map((r) => h('tr', { class: r.gapOk ? '' : 'bad' }, h('td', {}, h('b', {}, r.symbol)), h('td', {}, r.iep != null ? fmt(r.iep) : '–'), h('td', { class: r.gapPct > 0 ? 'pos' : r.gapPct < 0 ? 'neg' : '' }, (r.gapPct > 0 ? '▲ ' : r.gapPct < 0 ? '▼ ' : '') + pct(r.gapPct)), h('td', {}, r.imbalance != null ? `${r.imbalance.toFixed(2)}×` : '–'), h('td', { title: (r.why || []).join(' · ') }, r.side ? h('span', { class: 'tag ' + (r.side === 'BUY' ? 'buy' : 'sell') }, r.side) : h('span', { class: 'mut' }, r.gapOk ? 'unclear' : 'gap too big'))))));
-    const ai = b.ai || {}; const dec = new Map(((ai.decisions) || []).map((d) => [d.id, d]));
-    const acts = (b.actions || []).map((a) => { const d = dec.get(a.id); const use = d || a; const label = use.action === 'swap' ? `swap to ${(use.backups || [])[0] || 'next backup'}` : use.action === 'side' ? `trade ${use.side}` : use.action === 'skip' ? 'skip' : 'keep';
-      return h('div', { class: 'qs-act' }, h('b', {}, a.symbol), ` → ${label}`, h('span', { class: 'mut' }, ` (${d ? 'AI' : 'rules'}: ${d && d.reason ? d.reason : (a.why || []).join(', ')})`), d && d.overridden ? h('span', { class: 'mut' }, ` · ${d.overridden}`) : null,
-        use.action !== 'keep' ? h('button', { class: 'sm', onclick: async (e) => { try { paintList(await T.invoke('preopenApply', { id: a.id, isTrusted: e.isTrusted })); toast('Applied', 'ok'); } catch (err) { toast(errText(err), 'err'); } } }, 'Apply') : null); });
-    box.replaceChildren(head, rows, acts.length ? h('div', { class: 'qs-acts' }, h('div', { class: 'mut' }, ai.level === 'assist' ? 'AI Assist applies these automatically in the 09:08–09:14 window (logged).' : 'Rules apply gap swaps automatically in 09:08–09:14; other suggestions wait for your Apply.'), ...acts) : null,
-      ai.error ? h('div', { class: 'mut' }, ai.error) : null, (ai.dropped || []).length ? h('details', { class: 'sm' }, h('summary', {}, `AI output checked: ${ai.dropped.length} item(s) ignored`), h('ul', {}, ai.dropped.map((x) => h('li', {}, x)))) : null, h('div', { class: 'mut' }, b.label || ''));
+    const canApply = ['discovery', 'buffer'].includes(b.phase);
+    const acts = (b.actions || []).map((a) => {
+      const label = a.action === 'swap' ? `swap to ${(a.backups || [])[0] || 'next backup'}` : a.action === 'side' ? `trade ${a.side}` : a.action === 'skip' ? 'skip' : 'keep';
+      return h('div', { class: 'qs-act' }, h('b', {}, a.symbol), ` → ${label}`, h('span', { class: 'mut' }, ` (${(a.why || []).join(', ')})`),
+        canApply && a.action !== 'keep' ? h('button', { class: 'sm', onclick: async (e) => { try { paintList(await T.invoke('preopenApply', { id: a.id, isTrusted: e.isTrusted })); toast('Applied', 'ok'); } catch (err) { toast(errText(err), 'err'); } } }, 'Apply') : null);
+    });
+    box.replaceChildren(head, rows, acts.length ? h('div', { class: 'qs-acts' }, h('div', { class: 'mut' }, b.provisional || 'Jiv applies local rules during price discovery and the buffer.'), ...acts) : null,
+      h('div', { class: 'mut' }, b.label || ''));
   }
   function paintClosing() {
     if (!live || !live.closing || !live.closing.isConnected || !last) return;
     const c = last.closing; const box = live.closing;
     if (!c) { box.replaceChildren(h('div', { class: 'mut' }, 'Closing analysis runs 15:00–15:30 and after the close (OHLC, VWAP, close location, last-30-min volume and trend, gap risk) and ranks tomorrow\'s primaries and backups.')); return; }
-    box.replaceChildren(h('div', { class: 'qs-pre-h' }, h('b', {}, 'Closing ranking'), h('span', { class: 'mut' }, ` ${new Date(c.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST · ${c.reason || ''}${c.ai && c.ai.ok ? ' · AI re-ranked' : ''}`)),
+    box.replaceChildren(h('div', { class: 'qs-pre-h' }, h('b', {}, 'Closing ranking'), h('span', { class: 'mut' }, ` ${new Date(c.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST · ${c.reason || ''} · local ranking`)),
       h('div', {}, 'Primaries: ', h('b', {}, (c.primaries || []).join(', ') || '–'), h('span', { class: 'mut' }, ' · backups: '), (c.backups || []).join(' › ') || '–'),
-      h('table', { class: 'qs-pre-t' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Close', 'Score', 'Side', 'Gap risk'].map((x) => h('th', {}, x)))), h('tbody', {}, (c.rows || []).slice(0, 8).map((r) => h('tr', { title: [...(r.why || []), r.aiNote ? 'AI: ' + r.aiNote : null].filter(Boolean).join(' · ') }, h('td', {}, String(r.rank)), h('td', {}, h('b', {}, r.symbol)), h('td', {}, fmt(r.close)), h('td', { class: r.score > 0 ? 'pos' : r.score < 0 ? 'neg' : '' }, (r.score > 0 ? '+' : '') + r.score), h('td', {}, r.side || '–'), h('td', { class: r.gapRisk === 'high' ? 'neg' : '' }, r.gapRisk))))),
+      h('table', { class: 'qs-pre-t' }, h('thead', {}, h('tr', {}, ['#', 'Symbol', 'Close', 'Score', 'Side', 'Gap risk'].map((x) => h('th', {}, x)))), h('tbody', {}, (c.rows || []).slice(0, 8).map((r) => h('tr', { title: (r.why || []).join(' · ') }, h('td', {}, String(r.rank)), h('td', {}, h('b', {}, r.symbol)), h('td', {}, fmt(r.close)), h('td', { class: r.score > 0 ? 'pos' : r.score < 0 ? 'neg' : '' }, (r.score > 0 ? '+' : '') + r.score), h('td', {}, r.side || '–'), h('td', { class: r.gapRisk === 'high' ? 'neg' : '' }, r.gapRisk))))),
       h('div', { class: 'qs-wlrow' }, h('button', { class: 'sm ghost', onclick: () => live.useClosing && live.useClosing(c) }, 'Use as symbols + backups'), h('button', { class: 'sm ghost', onclick: async () => { const r = await safe(T.invoke('closing', { rebuild: true })); if (r) { last.closing = r; paintClosing(); } } }, 'Rebuild now'), h('span', { class: 'mut' }, ' Ideas, not investment advice.')));
   }
 
@@ -221,7 +223,7 @@
         h('div', { class: 'qs-opt' }, h('b', {}, 'Stop-loss: '), 'place ', foCush, ' ticks wider than the ₹ stop · wait ', foGrace, ' ms after the fill before sending the SL-M', h('div', { class: 'mut' }, 'Default 0 / 0 keeps the tight, immediate SL-M. A few ticks or a short grace (e.g. 400 ms) avoids a stop sitting inside the spread right after the fill; both increase risk for that moment.')),
         h('div', { class: 'qs-opt' }, h('label', {}, pre, ' Also pre-place the target with the entry'), h('div', { class: 'mut' }, 'Available in PAPER mode. LIVE waits for the confirmed entry fill before sending a target.')),
         h('div', { class: 'qs-opt' }, h('label', {}, 'Auto-repeat ', rep, ` times (max ${st.max.maxRepeat}; 0 = off)`), ' · stop at daily profit ', dTarget, ' or loss ', mLoss),
-        h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat, backup trades and AI Assist are automated trading', isLive ? ' (required in LIVE)' : ''))),
+        h('div', { class: 'qs-algo' }, h('b', {}, 'Automation / SEBI: '), st.algoNote, h('label', { class: 'qs-ack' }, ack, ' I understand auto-repeat and backup trades are automated trading', isLive ? ' (required in LIVE)' : ''))),
       h('div', { class: 'qs-foot mut' }, h('span', {}, h('kbd', {}, 'X'), ' exit this scalp now · ', h('kbd', {}, 'Shift+X'), ' exit everything'), h('span', {}, ` · limits: max ${st.limits.maxQty} shares, ${fmt(st.limits.maxOrderValue)} per order, ${st.limits.maxOrdersPerDay} orders/day (Settings ▸ Limits) · each round = 3 orders`),
         h('label', { class: 'qs-beta' }, beta, ' Enable LIVE Quick scalp (beta) – real orders; PAPER works without this'),
         isLive ? h('div', { class: 'qs-ip' }, 'LIVE: Zerodha accepts API orders only from your whitelisted static IP (from 1 Apr 2026).') : null),
@@ -237,9 +239,6 @@
         const kids = [h('b', {}, 'Review today')];
         if (empty) kids.push(h('p', { class: 'mut' }, 'Nothing to review yet. Arm or start a quick scalp first, then come back after it has run.'));
         if (rules.length) kids.push(h('ul', {}, rules.map((x) => h('li', {}, x))));
-        if (r && r.ai && r.ai.lines && r.ai.lines.length) kids.push(h('div', {}, h('span', { class: 'tag ai' }, 'AI'), h('ul', {}, r.ai.lines.map((x) => h('li', {}, x))), r.ai.hidden ? h('div', { class: 'mut' }, `${r.ai.hidden} AI line(s) hidden: numbers not in the data.`) : null));
-        else if (r && r.ai && r.ai.error) kids.push(h('div', { class: 'neg' }, r.ai.error));
-        else kids.push(h('p', { class: 'mut' }, (r && r.aiLevel && (r.aiLevel.want === 'off' || r.aiLevel.level === 'off' || !r.aiLevel.ok)) ? 'Connect an AI and set AI in trades to Suggest or Assist for a written review. The rule summary above is always shown.' : 'No AI review this time (connect an AI, or there was nothing for it to add).'));
         revOut.replaceChildren(...kids); revOut.scrollIntoView({ block: 'nearest' }); toast(empty ? 'Nothing to review yet' : 'Review ready', empty ? 'info' : 'ok');
       } catch (e) { revOut.replaceChildren(h('div', { class: 'neg' }, errText(e))); toast(errText(e), 'err'); }
       finally { revB.disabled = false; }
