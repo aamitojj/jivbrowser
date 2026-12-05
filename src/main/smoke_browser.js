@@ -52,6 +52,63 @@ async function runBrowser(ctx, { step, shot }) {
   const del = data.searchHistory('deleteme', { limit: 5 });
   step('history: delete a URL', del.length === 0, del);
 
+
+  // ---- More tools through the actual chrome menu and popup IPC ----
+  const menuPopup = B.popup();
+  const pickTool = async (label) => {
+    menuPopup.hide();
+    ctx.activate(tP.id);
+    await sleep(425);
+    await ui(ctx, "document.getElementById('btn-menu').click()");
+    if (!await until(() => menuPopup.kind() === 'appmenu' && menuPopup.view()?.getVisible())) return false;
+    const popup = menuPopup.view().webContents;
+    const click = (text) => popup.executeJavaScript(`(() => {
+      const item = [...document.querySelectorAll('.mi .mt')].find((row) => row.textContent === ${JSON.stringify(text)});
+      if (!item) return false;
+      item.closest('.mi').click();
+      return true;
+    })()`, true);
+    if (!await until(() => click('More tools'))) return false;
+    return !!await until(() => click(label));
+  };
+  const checkTool = async (label, verify) => {
+    try { step('More tools: ' + label, await pickTool(label) && await verify()); }
+    catch (e) { step('More tools: ' + label, false, e.message); }
+    finally { menuPopup.hide(); }
+  };
+  await checkTool('Search tabs', async () => {
+    if (!await until(() => menuPopup.kind() === 'tabsearch' && menuPopup.view()?.getVisible())) return false;
+    return !!await until(() => menuPopup.view().webContents.executeJavaScript(
+      "!!document.querySelector('input') && /browser test page/i.test(document.body.innerText)", true));
+  });
+  await checkTool('View page source', async () => {
+    const tab = await until(() => [...B.tabs.values()].find((t) => t !== tP && t.view.webContents.getURL() === 'view-source:' + pageUrl));
+    if (!tab) return false;
+    const shown = await until(() => tab.view.webContents.executeJavaScript("/jivfind/i.test(document.body.innerText)", true).catch(() => false));
+    B.closeTab(tab.id);
+    return !!shown;
+  });
+  await checkTool('Developer tools', async () => {
+    const shown = await until(() => wcP.isDevToolsOpened());
+    if (shown) wcP.closeDevTools();
+    return !!shown;
+  });
+  const reloadIgnoringCache = wcP.reloadIgnoringCache;
+  let hardReloads = 0;
+  let finishedReload = false;
+  const markReload = () => { finishedReload = true; };
+  wcP.on('did-finish-load', markReload);
+  wcP.reloadIgnoringCache = function () {
+    hardReloads++;
+    return reloadIgnoringCache.call(this);
+  };
+  try {
+    await checkTool('Hard reload', () => until(() => hardReloads === 1 && finishedReload && wcP.getURL() === pageUrl));
+  } finally {
+    wcP.reloadIgnoringCache = reloadIgnoringCache;
+    wcP.removeListener('did-finish-load', markReload);
+  }
+
   // ---- bookmarks ----
   const r = H['bookmarks:toggle']({ url: pageUrl, title: 'Jiv test page' });
   const f = H['bookmarks:op']({ op: 'addFolder', parentId: 'bar', title: 'Visa sites' });
