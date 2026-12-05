@@ -452,14 +452,16 @@ function createTrading(deps) {
     return parseCandles(rows);
   }
   const stockStudy = require('../../shared/trading/stockStudy');
+  const studyOutcomes = require('../../shared/trading/studyOutcomes');
   const studyFile = 'trading-stock-study.json';
   const savedStudy = store.readJson(studyFile, {}) || {};
-  const studyPrefs = { symbols: Array.isArray(savedStudy.symbols) ? savedStudy.symbols.slice(0, stockStudy.LIMIT) : [], watchlists: savedStudy.watchlists !== false, alerts: savedStudy.alerts === true };
+  const studyPrefs = { symbols: Array.isArray(savedStudy.symbols) ? savedStudy.symbols.slice(0, stockStudy.LIMIT) : [], watchlists: savedStudy.watchlists !== false, alerts: savedStudy.alerts === true, learn: savedStudy.learn !== false };
   let studies = savedStudy.studies && typeof savedStudy.studies === 'object' ? savedStudy.studies : {};
+  const outcomeLog = new Map(Object.entries(savedStudy.outcomes || {}).filter(([, rows]) => Array.isArray(rows)));
   let studyJob = null;
   let studyProgress = null;
   let studyRetryAt = 0;
-  const persistStudy = () => store.writeJson(studyFile, { ...studyPrefs, studies });
+  const persistStudy = () => store.writeJson(studyFile, { ...studyPrefs, studies, outcomes: Object.fromEntries(outcomeLog) });
   const studyEquity = (i) => i && ['NSE', 'BSE'].includes(i.exchange) && i.instrument_token > 0 && !sim.isDemoToken(i.instrument_token) && (!i.instrument_type || i.instrument_type === 'EQ');
   function studyUniverse() {
     const items = new Map();
@@ -478,18 +480,20 @@ function createTrading(deps) {
     const at = now();
     const { rows, omitted } = studyUniverse();
     return {
-      watchlists: studyPrefs.watchlists, alerts: studyPrefs.alerts, omitted, limit: stockStudy.LIMIT, expectedSession: stockStudy.lastCompletedSession(at),
+      watchlists: studyPrefs.watchlists, alerts: studyPrefs.alerts, learn: studyPrefs.learn, minSample: studyOutcomes.MIN_SAMPLE, omitted, limit: stockStudy.LIMIT, expectedSession: stockStudy.lastCompletedSession(at),
       available: !!kite, progress: studyProgress,
       rows: rows.map(({ item, manual }) => {
         const history = studies[symOf(item)] || [];
         const snapshot = history.at(-1) || null;
         const live = kite && tickerStatus.state === 'connected' ? stockStudy.observe(snapshot, lastTick.get(Number(item.instrument_token)), at) : null;
         const clean = ({ cumulative, ...v }) => v;
-        return { item, manual, snapshot: snapshot && clean(snapshot), history: history.slice(-10).reverse().map(clean), live };
+        const outcomes = outcomeLog.get(symOf(item)) || [];
+        return { item, manual, snapshot: snapshot && clean(snapshot), history: history.slice(-10).reverse().map(clean), live, evidence: studyOutcomes.summarize(outcomes) };
       }),
     };
   }
-  function studyEdit({ symbol, remove, watchlists, alerts } = {}) {
+  function studyEdit({ symbol, remove, watchlists, alerts, learn } = {}) {
+    if (typeof learn === 'boolean') studyPrefs.learn = learn;
     if (typeof alerts === 'boolean') studyPrefs.alerts = alerts;
     if (typeof watchlists === 'boolean') studyPrefs.watchlists = watchlists;
     if (symbol) {
@@ -518,7 +522,12 @@ function createTrading(deps) {
     if (!session) return null;
     const connection = kite;
     const { rows } = studyUniverse();
-    const queue = rows.filter(({ item }) => manual || (studies[symOf(item)]?.at(-1)?.session !== session || !studies[symOf(item)]?.at(-1)?.baselineSessions));
+    const queue = rows.filter(({ item }) => {
+      const key = symOf(item);
+      const latest = studies[key]?.at(-1);
+      const unsettled = outcomeLog.get(key)?.some((row) => row.status === 'pending' && row.session <= session);
+      return manual || latest?.session !== session || !latest?.baselineSessions || unsettled;
+    });
     if (!queue.length) return studyStatus();
     studyProgress = { session, done: 0, saved: 0, total: queue.length, running: true };
     studyJob = (async () => {
@@ -535,6 +544,7 @@ function createTrading(deps) {
           let intraday = [];
           try { intraday = await history(item.instrument_token, '5minute', 18); } catch { /* daily study remains available */ }
           if (kite !== connection || !started) break;
+          if (outcomeLog.has(key)) outcomeLog.set(key, studyOutcomes.review(outcomeLog.get(key), intraday, session));
           let snapshot = stockStudy.summarize(daily, intraday, session);
           const old = studies[key]?.at(-1);
           if (snapshot) {
@@ -563,18 +573,35 @@ function createTrading(deps) {
   const studyAlerts = new Set();
   function monitorStudy() {
     const at = now();
-    if (!studyPrefs.alerts || !kite || tickerStatus.state !== 'connected' || at - lastStudyAlertScan < 5000 || market.status(at, 'NSE').session !== 'open') return;
+    if ((!studyPrefs.alerts && !studyPrefs.learn) || !kite || tickerStatus.state !== 'connected' || at - lastStudyAlertScan < 5000 || market.status(at, 'NSE').session !== 'open') return;
     lastStudyAlertScan = at;
     const session = market.ist(at).date;
     if (session !== studyAlertSession) { studyAlerts.clear(); studyAlertSession = session; }
+    let changed = false;
     for (const { item } of studyUniverse().rows) {
       const id = symOf(item);
-      const signal = stockStudy.observe(studies[id]?.at(-1), lastTick.get(Number(item.instrument_token)), at);
+      const snapshot = studies[id]?.at(-1);
+      const signal = stockStudy.observe(snapshot, lastTick.get(Number(item.instrument_token)), at);
       if (!signal || signal.range === 'Inside prior range') continue;
+      if (studyPrefs.learn) {
+        const previous = outcomeLog.get(id) || [];
+        const next = studyOutcomes.append(previous, studyOutcomes.capture(snapshot, signal, item));
+        if (next !== previous) {
+          outcomeLog.delete(id);
+          outcomeLog.set(id, next);
+          if (outcomeLog.size > stockStudy.LIMIT * 3) outcomeLog.delete(outcomeLog.keys().next().value);
+          changed = true;
+        }
+      }
+      if (!studyPrefs.alerts) continue;
       const key = id + ':' + signal.range;
       if (studyAlerts.has(key)) continue;
       studyAlerts.add(key);
       notify('Stock Study · ' + item.tradingsymbol, signal.range + ' at ' + rupee(signal.price) + (signal.volumePace == null ? '' : ' · ' + signal.volumePace + '× usual volume pace'));
+    }
+    if (changed) {
+      try { persistStudy(); }
+      catch (e) { audit({ kind: 'stock-study', error: String(e.message || e) }); }
     }
   }
   function autoStudy() {
@@ -1523,6 +1550,17 @@ function createTrading(deps) {
     history: ({ token, interval, days }) => history(token, interval, days),
     quote: ({ list }) => quotes(list),
     studyStatus: () => studyStatus(),
+    studyResults: ({ symbol } = {}) => {
+      const rows = outcomeLog.get(symOf(symbol || {})) || [];
+      const groups = [];
+      for (const side of ['BUY', 'SELL']) {
+        for (const band of ['Opening', 'Midday', 'Afternoon']) {
+          const group = rows.filter((r) => r.side === side && r.band === band);
+          if (group.length) groups.push({ side, band, ...studyOutcomes.summarize(group) });
+        }
+      }
+      return { rows: rows.slice(-40).reverse(), groups, minSample: studyOutcomes.MIN_SAMPLE };
+    },
     studyEdit: (o) => studyEdit(o),
     studyRefresh: () => startStudy({ manual: true }),
     marketRefresh: () => marketRefresh(),
