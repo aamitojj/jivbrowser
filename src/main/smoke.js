@@ -120,6 +120,14 @@ async function run(ctx) {
     // ---- UI end-to-end: press the real chrome buttons ----
     const ui = ctx.win().webContents;
     const uiEval = (js) => ui.executeJavaScript(js, true);
+    const cleanChat = await uiEval("!!document.querySelector('#chat-empty') && !document.querySelector('#quick') && !document.querySelector('#chat-model').open && !document.querySelector('#messages').textContent.includes('Set up your profile once')");
+    step('Chat starts with a compact composer and no setup cards', cleanChat);
+    await uiEval("document.querySelector('#chat-tools').click()");
+    const tools = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent");
+    step('Chat tools remain available from the composer', /Explain page/.test(tools) && /Manage profile/.test(tools) && /Ideas for tomorrow/.test(tools), tools.slice(0, 160));
+    await uiEval("document.querySelector('#modal-close').click(); document.querySelector('#ai-status').click()");
+    step('Chat provider picker opens on demand', await uiEval("document.querySelector('#chat-model').open && !!document.querySelector('#provider-select')"));
+    await uiEval("document.querySelector('#ai-status').click()");
     await uiEval("document.querySelector('#btn-fill').click()");
     let rows = 0;
     for (let i = 0; i < 20 && !rows; i++) { await sleep(250); rows = await uiEval("document.querySelector('#review').hidden ? 0 : document.querySelectorAll('#review table tr').length - 1"); }
