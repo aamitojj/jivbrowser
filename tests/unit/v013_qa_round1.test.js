@@ -52,7 +52,7 @@ test('renderer: Quick scalp never rebuilds a live form, validates the symbol, re
   assert.match(r, /opened at \$\{wall\} IST/);
   assert.match(r, /Reviewing today/);
   assert.match(r, /Nothing to review yet/);
-  assert.match(r, /Connect an AI/);
+  assert.match(r, /Trade calculations run locally/);
   assert.match(r, /J\.acInput/);
   assert.doesNotMatch(r, /datalist/);
   assert.match(r, /₹ capital/);
