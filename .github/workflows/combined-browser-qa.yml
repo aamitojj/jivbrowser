@@ -20,4 +20,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm test
-      - run: npm run smoke
+      - name: Run Electron smoke tests with an ephemeral signing fixture
+        run: |
+          export JIV_SIGNING_KEY="$RUNNER_TEMP/jiv-qa-fixture.pem"
+          node -e 'const fs = require("node:fs"); const k = require("node:crypto").generateKeyPairSync("ed25519"); fs.writeFileSync(process.env.JIV_SIGNING_KEY, k.privateKey.export({type:"pkcs8",format:"pem"}), {mode:0o600}); fs.writeFileSync("src/main/update-public-keys.json", JSON.stringify({keys:[{pem:k.publicKey.export({type:"spki",format:"pem"})}]}));'
+          npm run smoke
+
