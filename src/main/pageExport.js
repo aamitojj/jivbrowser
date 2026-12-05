@@ -82,6 +82,7 @@ function readPage() {
   return { blocks, tables, truncated };
 }
 
+// eslint-disable-next-line no-control-regex -- XML 1.0 allows only tab, LF and CR among ASCII control characters.
 const xml = (value) => String(value).replace(/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 const header = '<?xml version="1.0" encoding="UTF-8"?>';
 const pkg = 'http://schemas.openxmlformats.org/package/2006';
