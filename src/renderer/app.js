@@ -1259,7 +1259,49 @@ async function jivSearchChat(q) {
     $('#messages').scrollTop = 1e9;
   } catch (e) { setText(`Jiv Search: ${cleanErr(e)}`); m.classList.add('warn'); }
 }
+const chatState = { pending: false };
+
+async function openChatGuides() {
+  const search = el('input', { class: 'chat-guide-search', type: 'search', 'aria-label': 'Search guides', placeholder: 'Search guides' });
+  const result = el('div', { class: 'chat-guide-sections', text: 'Loading guides…' });
+  openModal('Jiv guides', el('div', {}, search, result));
+  search.focus();
+  try {
+    const guides = await aib.invoke('help:guide', {});
+    const render = () => {
+      const query = search.value.trim().toLowerCase();
+      const matches = guides.filter((g) => [g.group, g.title, ...g.steps].join(' ').toLowerCase().includes(query));
+      const groups = new Map();
+      for (const guide of matches) {
+        if (!groups.has(guide.group)) groups.set(guide.group, []);
+        groups.get(guide.group).push(el('details', {},
+          el('summary', { text: guide.title }), el('ol', {}, guide.steps.map((line) => el('li', { text: line })))));
+      }
+      result.replaceChildren(...[...groups].map(([title, items]) => el('section', {},
+        el('h3', { text: title }), items)));
+      if (!matches.length) result.textContent = 'No matching guides.';
+    };
+    search.addEventListener('input', render);
+    render();
+  } catch (err) { result.textContent = cleanErr(err); }
+}
+$('#chat-guides').onclick = openChatGuides;
+
+function chatHelpActions({ retry, enable = false, provider = false } = {}) {
+  return [
+    enable ? el('button', { text: 'Turn on AI…', onclick: () => setMode('assisted') }) : null,
+    provider ? el('button', { text: 'AI settings', onclick: () => ROUTES.connectAI() }) : null,
+    retry ? el('button', { text: 'Retry', onclick: (e) => {
+      if (chatState.pending) return;
+      e.currentTarget.closest('.msg').remove();
+      retry();
+    } }) : null,
+    el('button', { text: 'Browse guides', onclick: openChatGuides }),
+  ].filter(Boolean);
+}
+
 async function sendChat(text, opts = {}) {
+  if (chatState.pending) return;
   text = String(text || '').trim(); if (!text) return;
   if (text === '__fill') return startFill();
   if (!state.interview || !state.interview.current || opts.force) {
@@ -1268,21 +1310,51 @@ async function sendChat(text, opts = {}) {
     const js = JIV_SEARCH_RE.exec(text); if (js && !state.attached.length) return jivSearchChat(js[1].trim());
   }
   if (state.interview && state.interview.current && !opts.force) { $('#input').value = ''; return answerInterview(text); }
+  const history = opts.history || state.history.slice();
+  const fileIds = opts.fileIds || state.attached.filter((x) => x.id).map((x) => x.id);
+  const retry = () => sendChat(text, { ...opts, history, fileIds, resend: true });
   if (!opts.resend) { addMsg('user', text); state.history.push({ role: 'user', content: text }); }
   $('#input').value = ''; $('#input').style.height = '';
+  chatState.pending = true;
+  $('#send').disabled = true;
   const wait = typing();
-  const fileIds = opts.fileIds || state.attached.filter((x) => x.id).map((x) => x.id);
   try {
-    const r = await aib.invoke('chat:send', { text, history: state.history.slice(0, -1), fileIds, allowCloudFiles: !!opts.allowCloud, screenshot: !!opts.screenshot, translateTo: opts.translateTo || null });
-    wait.remove();
+    if (!fileIds.length && !opts.screenshot && !opts.translateTo) {
+      const guide = await aib.invoke('help:guide', { query: text });
+      if (guide) {
+        const answer = '**' + guide.title + '**\n\n' + guide.steps.map((line, i) => (i + 1) + '. ' + line).join('\n\n');
+        addMsg('assistant', answer, { actions: chatHelpActions() });
+        state.history.push({ role: 'assistant', content: answer });
+        return;
+      }
+    }
+    if (MODE.mode !== 'assisted') {
+      addMsg('assistant', 'General questions need AI-assisted mode. Jiv’s feature guides are available now.', { actions: chatHelpActions({ enable: true, retry }) });
+      return;
+    }
+    const r = await aib.invoke('chat:send', { text, history, fileIds, allowCloudFiles: !!opts.allowCloud, screenshot: !!opts.screenshot, translateTo: opts.translateTo || null });
     if (r.needsCloudConsent) {
-      return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => { e.target.parentElement.remove(); sendChat(text, { ...opts, fileIds, allowCloud: true, resend: true }); } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
+      return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => {
+        if (chatState.pending) return;
+        e.target.parentElement.remove();
+        sendChat(text, { ...opts, history, fileIds, allowCloud: true, resend: true });
+      } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
     }
     if (r.trade) { showTradeReply(r); state.history.push({ role: 'assistant', content: r.text || '' }); return; }
-    addMsg('assistant', r.text || '(empty reply)', { actions: actionButtons(r.actions, text) });
+    addMsg('assistant', r.text, { actions: [...actionButtons(r.actions, text), ...(r.needsProvider ? chatHelpActions({ provider: true, retry }) : [])] });
     if (r.warning) sys(r.warning, true);
-    state.history.push({ role: 'assistant', content: r.text || '' });
-  } catch (e) { wait.remove(); const m = cleanErr(e); if (/^AI is off \(Normal mode\)/.test(m)) sys(m); else sys('AI error: ' + m, true); }
+    if (!r.needsProvider) state.history.push({ role: 'assistant', content: r.text });
+  } catch (e) {
+    const changedMode = /^AI is off \(Normal mode\)/.test(cleanErr(e));
+    addMsg('assistant', changedMode
+      ? 'AI-assisted mode is off. You can turn it on or browse the built-in guides.'
+      : 'Jiv couldn’t get a reply. Retry, or open AI settings to test your provider or switch to another one.',
+    { actions: chatHelpActions({ enable: changedMode, provider: !changedMode, retry }) });
+  } finally {
+    wait.remove();
+    chatState.pending = false;
+    $('#send').disabled = false;
+  }
 }
 $('#send').onclick = () => sendChat($('#input').value);
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(e.target.value); } });
@@ -1324,6 +1396,7 @@ $('#chat-tools').onclick = () => {
     tool('Fill form', startFill),
     tool('Scan and export page', () => $('#btn-page-export').click()));
   group('Browser and profile',
+    tool('Browse guides', openChatGuides),
     tool('Jiv Search', () => { const input = $('#input'); input.value = 'search: '; input.focus(); }),
     tool('Manage profile', openProfile),
     tool('Import details file', importFromFile),
