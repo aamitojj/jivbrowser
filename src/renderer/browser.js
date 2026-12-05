@@ -457,7 +457,7 @@
   let fs = { html: false, window: false };
   aib.on('fullscreen', (p) => { fs = { ...fs, ...(p || {}) }; document.body.classList.toggle('fullscreen', !!(fs.html || fs.window)); setTimeout(() => window.dispatchEvent(new Event('resize')), 50); });
   aib.on('menu:route', ({ route, arg } = {}) => {
-    const simple = { fill: () => $('#btn-fill').click(), chat: () => { const i = $('#input'); if (i) i.focus(); }, profile: () => $('#btn-profile').click() };
+    const simple = { fill: () => $('#btn-fill').click(), profile: () => $('#btn-profile').click() };
     const fn = simple[route] || ROUTES[route]; if (fn) fn(arg);
   });
   aib.on('zoom:changed', () => { /* tab update carries the factor */ });
