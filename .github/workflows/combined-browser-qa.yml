@@ -1,14 +1,14 @@
 name: Combined browser QA
 
 on:
-  push:
-    branches: [qa/browser-combined-checks]
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   browser:
+    if: github.head_ref == 'qa/browser-combined-checks'
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
