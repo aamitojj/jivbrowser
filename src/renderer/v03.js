@@ -1,5 +1,5 @@
 'use strict';
-/* global aib, el, $, openModal, closeModal, sys, addMsg, navigate, showReview, setCollapsed, cleanErr, ROUTES, check */
+/* global aib, el, $, openModal, closeModal, sys, addMsg, navigate, showReview, setCollapsed, cleanErr, ROUTES, check, localAiPanel */
 // Jiv Browser v0.3 UI: US & Canada home, slot finder, page capture & analysis, Jiv Agent panel, security & lock.
 // Everything coming from pages/AI is inserted as text.
 
@@ -22,15 +22,15 @@ function openAgent() { if ($('#dock').classList.contains('collapsed')) setCollap
 aib.on('agent:open', openAgent);
 
 // ---------- Jiv Agent panel ----------
-const AG = { info: { state: 'idle', steps: [] } };
+const AG = { info: { state: 'idle', steps: [] }, starting: false };
 const ICON = { running: '⏳', done: '✓', failed: '✗', blocked: '⛔', 'needs-you': '✋', error: '✗' };
 const STATE_TEXT = { idle: 'Ready', thinking: 'Thinking…', working: 'Working…', 'needs-you': 'Needs you', done: 'Done', paused: 'Paused', stopped: 'Stopped', error: 'Error' };
 function renderAgent(info) {
   AG.info = info || AG.info; const i = AG.info;
   const chip = $('#ag-state'); chip.textContent = STATE_TEXT[i.state] || i.state; chip.className = `ag-chip s-${i.state}`;
-  $('#ag-brain').textContent = i.brain ? `Brain: ${i.brain}` : '';
+  const brain = $('#ag-brain'); brain.hidden = !i.brain; brain.textContent = i.brain ? `Started with ${i.brain}` : '';
   const running = ['thinking', 'working', 'needs-you', 'paused'].includes(i.state);
-  $('#ag-run').disabled = running; $('#ag-stop').disabled = !running; $('#ag-pause').disabled = !running;
+  $('#ag-run').disabled = running || AG.starting; $('#ag-stop').disabled = !running; $('#ag-pause').disabled = !running;
   $('#ag-pause').textContent = i.state === 'paused' ? '▶ Resume' : '⏸ Pause';
   const plan = $('#ag-plan'); plan.textContent = '';
   if (i.plan && i.plan.length) plan.append(el('div', { class: 'note', text: 'Plan:' }), el('ol', {}, i.plan.map((s) => el('li', { text: s }))));
@@ -44,18 +44,36 @@ function renderAgent(info) {
   if (i.answer && !running) ans.append(el('div', { class: `msg assistant${i.result === 'error' ? ' warn' : ''}` }, i.answer));
 }
 aib.on('agent:update', renderAgent);
-// AI backup list: show in the agent panel when Jiv switched to another AI
-window.agentSwitchNotice = (n) => {
-  const b = $('#ag-brain'); if (!b) return;
-  let tag = document.getElementById('ag-switch');
-  if (!tag) { tag = el('span', { id: 'ag-switch', class: 'ag-switch' }); b.after(tag); }
-  tag.textContent = '🔁 ' + n.text; tag.title = 'Jiv switched AI by itself because the previous one is busy or reached its limit. Manage the order in Settings → Connect AI.';
-  if (n.to && n.to.name && AG.info && AG.info.brain && !/^Built-in|^Mock/.test(AG.info.brain)) b.textContent = `Brain: ${n.to.name}${n.to.model ? ' / ' + n.to.model : ''}`;
+window.agentSwitchNotice = (notice) => {
+  const tag = $('#ag-switch');
+  tag.textContent = notice.text || '';
+  tag.hidden = !tag.textContent;
+};
+function showAgentModelHelp(message) {
+  const note = $('#ag-model-needed');
+  note.textContent = message || '';
+  note.hidden = !message;
+}
+$('#ag-local-ai').onclick = () => {
+  const box = el('div');
+  openModal('Local AI setup', box);
+  localAiPanel(box, () => showAgentModelHelp('Model ready. Choose Start to run your task.'), { agent: true });
 };
 async function runAgent(goal) {
+  if (AG.starting || AG.info.running) return;
   goal = String(goal || $('#ag-goal').value).trim(); if (!goal) return;
   openAgent(); $('#ag-prompt').textContent = '';
-  try { await aib.invoke('agent:start', { goal }); } catch (e) { sys('Jiv Agent: ' + cleanErr(e), true); }
+  showAgentModelHelp('');
+  AG.starting = true;
+  $('#ag-run').disabled = true;
+  try {
+    const result = await aib.invoke('agent:start', { goal });
+    if (result?.needsModel) showAgentModelHelp(result.message);
+  } catch (e) { showAgentModelHelp(cleanErr(e)); }
+  finally {
+    AG.starting = false;
+    $('#ag-run').disabled = !!AG.info.running;
+  }
 }
 $('#ag-run').onclick = () => runAgent();
 $('#ag-goal').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runAgent(); } });
