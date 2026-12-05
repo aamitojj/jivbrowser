@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { Store, IncognitoStore, migrateLegacy } = require('./store');
 const files = require('./files');
+const jivHelp = require('../shared/jivHelp');
 const { rasterize } = require('./pdfRaster');
 const { normLangs } = require('../shared/fileExtract');
 const { Updater } = require('./updater');
@@ -1291,12 +1292,15 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
   if (!prov) {
     if (docs.length) {
       const lines = docs.map((d) => { const h = d.kind === 'page' ? { proposals: [] } : files.get(fileIds[docs.indexOf(d)]).heuristic; return `• **${d.name}** (${d.kind}${d.docType !== 'details' ? ', looks like a ' + d.docType.replace('_', ' ') : ''}): ${d.text.length} characters extracted; ${h.proposals.length} profile value(s) found.${d.warnings.length ? ' ' + d.warnings.join(' ') : ''}\n  > ${d.text.trim().slice(0, 240).replace(/\s+/g, ' ')}…`; });
-      return { text: `No AI is connected, but I read the file(s) locally:\n\n${lines.join('\n')}\n\nI can put the values into your profile (you review them first). Connect an AI in Settings for summaries and questions about the content.`, actions: docs.some((d) => d.kind !== 'page') ? [{ type: 'import_files' }] : [] };
+      return { needsProvider: true, text: `No AI is connected, but I read the file(s) locally:\n\n${lines.join('\n')}\n\nI can put the values into your profile (you review them first). Connect an AI in Settings for summaries and questions about the content.`, actions: docs.some((d) => d.kind !== 'page') ? [{ type: 'import_files' }] : [] };
     }
     if (rem) return { text: `I can add a reminder: **${rem.title}** on ${rem.date}.`, actions: [{ type: 'add_reminder', ...rem }] };
     if (/\b(update|upgrade|new version)\b/i.test(text)) return { text: `Update status: ${updateStatusLine().split('\n')[0]}`, actions: [{ type: 'check_update' }, { type: 'open_updates' }] };
     const lines = kbHits.length ? kbHits.map((h) => `• **${h.title}**: ${h.text.slice(0, 400)}`).join('\n') : 'No matching entries in the knowledge base.';
-    return { text: `No AI is connected yet, so here is what the built-in knowledge base says:\n\n${lines}\n\nOpen **Settings → AI providers** (or press *Detect AI on this PC*) to connect a local or cloud model.`, actions: page && page.fields.length ? [{ type: 'fill_form' }] : [] };
+    return { needsProvider: true, text: kbHits.length
+      ? `**From Jiv’s offline knowledge base**\n\n${lines}\n\nConnect an AI provider for a fuller answer.`
+      : 'General questions need a connected AI provider. Use AI settings to connect and test one, or open Guides for help using Jiv.',
+      actions: page && page.fields.length ? [{ type: 'fill_form' }] : [] };
   }
   const local = providers.isLocalProvider(prov);
   if ((docs.length || screenshot) && !local && !allowCloudFiles) {
@@ -1315,8 +1319,9 @@ async function chatSend({ text, history, fileIds = [], allowCloudFiles = false, 
     // F6: field values are masked/redacted unless the provider is local or the user shares profile data with cloud AIs
     profile: profile || {}, shareValues: !!(local || store.getSettings().shareProfileWithCloud),
   });
-  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, ...((docs.length || screenshot) && !allowCloudFiles ? { localOnly: true } : {}), timeoutMs: 180000, onToken: () => {} }); // streamed inside main: if a key hits its limit mid-answer the next AI continues it (aiFailover resume)
+  const res = await aiChat(prov, null, messages, { temperature: 0.3, maxTokens: translateTo ? 3000 : 1500, ...((docs.length || screenshot) && !allowCloudFiles ? { localOnly: true } : {}), timeoutMs: 42000, signal: AbortSignal.timeout(65000), onToken: () => {} }); // streamed inside main: if a key hits its limit mid-answer the next AI continues it (aiFailover resume)
   const parsed = agent.parseChatActions(res.text);
+  if (!parsed.text.trim() && !parsed.actions.length) throw new Error('The provider returned an empty reply.');
   // Drop click proposals for final buttons; they are never allowed.
   parsed.actions = parsed.actions.filter((a) => a.type !== 'click' || (page && page.buttons.some((b) => b.bid === a.bid && b.cls !== 'final')));
   if (rem && !parsed.actions.some((a) => a.type === 'add_reminder')) parsed.actions.push({ type: 'add_reminder', ...rem });
@@ -1857,6 +1862,7 @@ function registerIpc() {
   handle('agent:clear', async () => { const t = activeTab(); if (t) await bridge.clearHighlights(t.view.webContents); });
   handle('agent:click', ({ bid, confirmed }) => click(bid, confirmed));
   handle('agent:focus', async (fid) => { const t = activeTab(); if (t) await bridge.focusField(t.view.webContents, fid); });
+  handle('help:guide', ({ query } = {}) => query == null ? jivHelp.guideDirectory() : jivHelp.findGuide(query));
   handle('chat:send', (o) => chatSend(o));
   // chat order tickets: only the dock renderer (sender-checked) with a real click (isTrusted + recent input event on win)
   handle('trading:chatConfirm', (o) => trading.dock.confirm({ id: o && o.id, nonce: o && o.nonce, isTrusted: !!(o && o.isTrusted), parent: win }));
