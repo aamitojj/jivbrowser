@@ -114,12 +114,18 @@
 </main>
 <div id="resizer" title="Drag to resize"></div>
 <section id="dock" role="complementary" aria-label="Jiv chat and agent">
-  <div id="ai-off" hidden><b>AI is off (Normal mode).</b> Jiv is working as an ordinary browser: nothing is read, scanned, filled or sent to an AI. Your chat history and keys are kept. <button id="ai-off-enable" class="primary sm">Turn on AI-assisted…</button></div>
+  <div id="ai-off" hidden><span>AI is off</span><button id="ai-off-enable" class="sm">Turn on AI…</button></div>
   <div id="dock-head">
-    <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">&#129302; Agent</button></div>
-    <span id="ai-status" class="pill-s" role="button" tabindex="0" title="Connect or switch AI">AI: none</span>
-    <button id="btn-connect-ai" class="primary sm" hidden title="Connect an AI (API key or free local AI)">&#129302; Connect AI</button>
-    <select id="provider-select" title="Active AI"></select>
+    <div class="dtabs"><button id="tab-chat" class="on">Chat</button><button id="tab-agent">Agent</button></div>
+    <details id="chat-model">
+      <summary id="ai-status" class="pill-s" title="Connect or switch AI">AI: none</summary>
+      <div class="chat-model-panel">
+        <label for="provider-select">Active AI</label>
+        <select id="provider-select"></select>
+        <button id="btn-connect-ai" class="sm" hidden>Connect AI</button>
+        <button id="chat-ai-settings" class="sm">AI settings</button>
+      </div>
+    </details>
     <span id="page-info"></span>
     <span class="spacer"></span>
     <button id="btn-dockpos" class="icon sm" title="Move panel to the bottom" aria-label="Move panel to the bottom">&#8615;</button>
@@ -127,7 +133,7 @@
   </div>
   <div id="lockbar" hidden></div>
   <div id="dock-body">
-    <div id="messages" aria-live="polite"></div>
+    <div id="messages" aria-live="polite"><div id="chat-empty">How can Jiv help?</div></div>
     <div id="agent-panel" hidden>
       <div class="ag-head"><span id="ag-state" class="ag-chip s-idle">Ready</span><span class="shield" title="Guard on: never submits, pays, signs or books; never types passwords, OTPs or card numbers">&#128737; Guard on</span><span id="ag-brain" class="muted"></span><span class="spacer"></span>
         <button id="ag-pause" disabled>&#9208; Pause</button><button id="ag-stop" class="danger" disabled title="Stop (Esc)">&#9632; Stop</button><button id="ag-audit">Audit log</button></div>
@@ -147,11 +153,11 @@
     <div id="review" hidden></div>
   </div>
   <div id="composer">
-    <div id="quick"></div>
     <div id="attachments"></div>
     <div id="inputrow">
       <button id="attach" class="icon" title="Attach files (PDF, DOCX, images, TXT, CSV, JSON, YAML)" aria-label="Attach">&#128206;</button>
-      <textarea id="input" rows="1" placeholder="Ask Jiv about this page or your files… (Enter to send)"></textarea>
+      <button id="chat-tools" class="sm" aria-haspopup="dialog">Tools</button>
+      <textarea id="input" rows="1" aria-label="Message Jiv" placeholder="Message Jiv"></textarea>
       <button id="send" class="send" title="Send" aria-label="Send">&#10148;</button>
     </div>
   </div>
