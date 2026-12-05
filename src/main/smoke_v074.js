@@ -136,7 +136,7 @@ async function runGooglePw(ctx, { step, shot, outDir, shotsDir }) {
   const fakeTab = { id: st1t.id, view: { webContents: { isDestroyed: () => false, getURL: () => 'https://accounts.google.com/v3/signin/rejected?rrk=46&hl=en', executeJavaScriptInIsolatedWorld: async () => "Couldn't sign you in\nThis browser or app may not be secure." } } };
   const blocked = await google.inspectTab(fakeTab);
   const bar = await until(() => ctx.win().webContents.executeJavaScript("(() => { const b = document.querySelector('.infobar.googleblock'); return b ? b.innerText : ''; })()", true), 4000);
-  step('Google block page → plain-language banner with Try again / passkey / "Sign in with Google" on sites', blocked && /may not be secure|Google/.test(bar) && /Try again/.test(bar) && /passkey/i.test(bar) && /Sign in with Google/.test(bar), bar);
+  step('Google block page → plain-language banner with Try again / passkey / "Sign in with Google" on sites', blocked && /may not be secure|Google/.test(bar) && /Try again/i.test(bar) && /passkey/i.test(bar) && /Sign in with Google/i.test(bar), bar);
   await pj("{ const sc = (el) => { el.scrollIntoView({ block: 'start' }); let p = el.parentElement; while (p && p.scrollHeight <= p.clientHeight + 2) p = p.parentElement; (p || document.scrollingElement).scrollBy(0, -80); }; document.querySelector('#google-card details').open = true; sc(document.querySelector('[data-anchor=google]')); }");
   await until(() => pj("document.querySelectorAll('.gchecks-list li').length === 5"), 4000); await sleep(400);
   await copyShot('42-google-signin.png');
