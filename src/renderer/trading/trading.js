@@ -368,6 +368,24 @@
     // v0.12 QA round 2 (#6): Price = the order's limit / trigger; Avg. price only once something is filled
     const orderPx = (o) => { const lim = Number(o.price) > 0 ? J.rupee(o.price) : null; const trg = Number(o.trigger_price) > 0 ? 'trg ' + J.rupee(o.trigger_price) : null; return o.order_type === 'MARKET' ? 'MKT' : o.order_type === 'SL-M' ? (trg || '–') : [lim, trg].filter(Boolean).join(' · ') || '–'; };
     const oRow = (o, canCancel) => h('tr', {}, h('td', { class: 'mut' }, orderTime(o)), h('td', {}, h('span', { class: 'tag ' + (o.transaction_type === 'BUY' ? 'off' : 'hi') }, o.transaction_type)), h('td', {}, o.tradingsymbol, h('small', { class: 'mut' }, ' ' + (o.exchange || ''))), h('td', {}, o.product), h('td', { class: 'n' }, `${o.filled_quantity || 0} / ${o.quantity}`), h('td', { title: /^SL/.test(o.order_type) ? J.entryText(o, o.transaction_type) : null }, o.order_type + (o.variety === 'amo' ? ' · AMO' : ''), o.order_type === 'SL' ? h('div', { class: 'mut sm otx' }, J.entryText(o, o.transaction_type) + (o.variety === 'amo' ? ' · AMO: Zerodha sends it at 09:15' : '')) : null), h('td', { class: 'n' }, orderPx(o)), h('td', { class: 'n' }, Number(o.filled_quantity) > 0 && Number(o.average_price) > 0 ? J.rupee(o.average_price) : '–'), h('td', {}, h('span', { class: 'tag ost ' + (o.status === 'COMPLETE' ? 'pos' : o.status === 'REJECTED' || o.status === 'CANCELLED' ? 'neg' : ''), 'data-oid': o.order_id }, o.status), o.status_message ? h('div', { class: 'mut', style: 'font-size:11px' }, o.status_message) : null), h('td', { class: 'mut' }, o.tag || ''), h('td', { class: 'acts' }, canCancel ? [h('button', { title: 'Change price / trigger / qty', onclick: () => J.modifyOrder(o) }, 'Modify'), h('button', { onclick: async (e) => { const b = e.currentTarget; const st = b.closest('tr').querySelector('.tag.ost'); b.disabled = true; if (st) st.textContent = 'cancelling…'; const c0 = performance.now(); try { await T.invoke('cancelOrder', { id: o.order_id, variety: o.variety }); if (st) { st.textContent = `CANCELLED · ${Math.round(performance.now() - c0)} ms`; st.className = 'tag ost neg'; } } catch (er) { b.disabled = false; if (st) st.textContent = o.status; toast(errText(er), 'err'); } } }, 'Cancel')] : null));
+    root.append(h('button', { onclick: async () => {
+      const body = h('div', { role: 'status' }, 'Loading executions…');
+      showModal('End-of-day execution review', body);
+      const draw = async (explain) => {
+        try {
+          const review = await T.invoke('journal', { executionReview: true, explain });
+          const fmt = (value) => value == null ? 'Unavailable' : inr(value);
+          const lines = review.rows.map((x) => h('p', {}, h('b', {}, x.symbol + ' · ' + x.side),
+            ` · Filled ${x.qty}/${x.requested} · Reference ${fmt(x.expected)} · Average fill ${fmt(x.actual)} · Slippage ${fmt(x.slip)} · Estimated charges ${fmt(x.fees)}`));
+          put(body, h('b', {}, review.mode.toUpperCase() + ' · ' + review.date + ' IST'),
+            h('p', {}, 'Reference is the recorded limit, trigger or placement quote. Positive slippage is an extra cost. Charges are equity estimates.'),
+            ...lines, !lines.length ? h('p', {}, 'No filled orders for this session.') : null,
+            review.note ? h('p', {}, review.note) : null,
+            lines.length && !explain ? h('button', { onclick: (e) => { e.currentTarget.disabled = true; draw(true); } }, 'Explain execution quality with AI') : null);
+        } catch (e) { body.textContent = errText(e); }
+      };
+      await draw(false);
+    } }, 'End-of-day execution review'));
     const heads = ['Time', 'Type', 'Instrument', 'Product', 'Qty', 'Order', 'Price', 'Avg. price', 'Status', 'Tag', ''];
     // v0.12 QA (#6): a plan's SL / target legs sit under their entry as pending child rows until the entry fills
     const legRows = (b) => b.legs.map((l) => h('tr', { class: 'child' }, h('td', { class: 'mut' }, '└'), h('td', {}, h('span', { class: 'tag ' + (l.transaction_type === 'BUY' ? 'off' : 'hi') }, l.transaction_type)), h('td', {}, l.label, h('small', { class: 'mut' }, ' ' + b.tradingsymbol)), h('td', {}, b.product), h('td', { class: 'n' }, `0 / ${l.quantity}`), h('td', {}, l.order_type), h('td', { class: 'n' }, l.role === 'sl' ? 'trg ' + J.rupee(l.trigger_price) : J.rupee(l.price)), h('td', { class: 'n' }, '–'), h('td', {}, h('span', { class: 'tag ost wait' }, b.status)), h('td', { class: 'mut' }, 'plan'), h('td', {})));
