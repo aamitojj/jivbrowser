@@ -77,3 +77,57 @@ test('Trade host serves quotes before AI and explains the same snapshot without 
   assert.match((await app.H.journal({ executionReview: true, explain: true, snapshotId: review.snapshotId })).note, /no longer available/);
   assert.equal(orderReads, 2);
 });
+
+test('Trade calculates with a failing AI provider and uses saved candles only in read-only views', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-offline-trade-'));
+  const store = new Store(dir, null);
+  const at = Date.parse('2026-12-04T03:41:00Z');
+  const inst = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIXTURE', tick_size: 0.05 };
+  const savedAt = at - 86400000;
+  const candles = Array.from({ length: 60 }, (_, i) => ({
+    time: Math.floor(savedAt / 1000) - (59 - i) * 86400,
+    open: 100 + i, high: 102 + i, low: 99 + i, close: 101 + i, volume: 500,
+  }));
+  const key = JSON.stringify([inst.instrument_token, inst.exchange, inst.tradingsymbol, 'day', 365]);
+  store.writeJson('trade-history.json', { [key]: { candles, at: savedAt } });
+  store.writeJson('trading.json', {
+    tradeAi: 'assist', tomorrow: { rows: [], includeEod: true }, watchlists: [{ name: 'Test', items: [inst] }],
+    closing: { at: savedAt, ai: { ok: true }, rows: [
+      { symbol: 'WEAK', score: 10, gapRisk: 'low', side: 'BUY', aiNote: 'AI note' },
+      { symbol: 'STRONG', score: 50, gapRisk: 'low', side: 'BUY' },
+    ] },
+  });
+  let aiCalls = 0;
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({
+    store, electron, userData: dir, now: () => at, aiAssisted: () => true,
+    activeProvider: () => ({ name: 'Offline test' }),
+    providers: { chat() { aiCalls++; throw new Error('AI is offline'); } },
+  });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  app._internals.useInstruments([inst]);
+  assert.equal(app.H.tradeAi().level, 'suggest');
+  assert.equal(app.H.profitCalc({ tradingsymbol: inst.tradingsymbol, entry: 100, profit: 50 }).stop, 99);
+  assert.equal((await app.H.profitPlan({})).ranking, 'rules');
+  assert.equal((await app.H.closing({ rebuild: true })).rows[0].symbol, 'STRONG');
+  assert.equal((await app.H.closing()).rows[1].aiNote, undefined);
+  assert.equal((await app.H.scalpReview()).rules.wins, 0);
+  app._internals.onTicks([{ instrument_token: inst.instrument_token, last_price: 101, ohlc: { open: 101, close: 100 }, recv_ts: at - 60000 }]);
+  assert.equal((await app.H.preopen()).rows.length, 0);
+  app._internals.onTicks([{ instrument_token: inst.instrument_token, last_price: 101, ohlc: { open: 101, close: 100 }, recv_ts: at }]);
+  assert.equal((await app.H.preopen()).rows[0].gapPct, 1);
+  const chart = await app.H.chart({ token: inst.instrument_token });
+  assert.equal(chart.savedAt, savedAt);
+  assert.equal(chart.sma20.at(-1).value, 150.5);
+  const result = await app.H.backtest({ rule: { exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, quantity: 1, conditions: [] } });
+  assert.equal(result.savedAt, savedAt);
+  await assert.rejects(app.H.chart({ token: inst.instrument_token, interval: '5minute' }), /Log in to Kite/);
+  await assert.rejects(app.H.history({ token: inst.instrument_token, interval: 'day', days: 365 }), /Log in to Kite/);
+  assert.equal(aiCalls, 0);
+  // Let the application's debounced preferences write finish before removing the profile.
+  await new Promise((resolve) => setTimeout(resolve, 450));
+});
