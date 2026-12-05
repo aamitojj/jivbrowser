@@ -300,3 +300,29 @@ test('daily CSV import persists and serves offline charts without feeding intrad
   await assert.rejects(reopened.H.studyImport(), /No completed-session candles matched/);
   assert.equal(openApp().H.studyStatus().rows[0].snapshot.close, 109);
 });
+
+test('stock research shares saved public evidence through the active AI provider and survives a feed outage', async (t) => {
+  const { NewsService } = require('../../src/main/trading/newsHost');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-research-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, null);
+  const symbol = { exchange: 'NSE', tradingsymbol: 'ABC', instrument_token: 12345 };
+  store.writeJson('trading.json', { watchlists: [{ name: 'Study', items: [symbol] }] });
+  const at = Date.parse('2026-12-04T12:00:00+05:30');
+  let offline = false;
+  t.mock.method(NewsService.prototype, 'forSymbol', async () => {
+    if (offline) throw new Error('offline');
+    return { items: [{ title: 'Results published', source: 'NSE', official: true, ts: at }], errors: [] };
+  });
+  const app = createTrading({ store, electron: { ipcMain: {}, session: {}, screen: {} }, userData: dir, now: () => at,
+    activeProvider: () => ({ name: 'test' }), providers: { chat: async (_provider, _key, messages) => {
+      assert.match(messages[1].content, /Results published/);
+      assert.match(messages[1].content, /unknown/);
+      return { text: 'Research explained' };
+    } } });
+  assert.equal((await app.H.studyResearch({ symbol })).report.event, true);
+  offline = true;
+  assert.equal((await app.H.studyResearch({ symbol })).error, 'offline');
+  assert.equal((await app.H.studyResearch({ symbol, explain: true })).ai.text, 'Research explained');
+  assert.equal(store.readJson('stock-study-research.json', {})['NSE:ABC'].at, at);
+});

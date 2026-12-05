@@ -62,6 +62,26 @@
     }
     const netR = (r) => Number.isFinite(r) ? (r > 0 ? '+' : '') + number(r) + ' R' : '–';
     const cells = (values) => h('tr', {}, values.map((v) => h('td', {}, String(v))));
+    function research(item) {
+      const pane = h('div', { role: 'status' });
+      let generation = 0;
+      async function read(options) {
+        const request = ++generation;
+        pane.textContent = options.explain ? 'Asking the selected AI provider…' : 'Loading research…';
+        try {
+          const { report, evidence, error, ai } = await T.invoke('studyResearch', { symbol: item, ...options });
+          if (request !== generation) return;
+          pane.replaceChildren(h('p', {}, 'Saved ' + tm(report.at)), h('p', {}, [error, ...report.errors].filter(Boolean).join(' · ')),
+            ...report.headlines.map((row) => h('p', {}, [row.date, row.source, row.title].filter(Boolean).join(' · '))),
+            table(['Research at signal', 'Resolved simulations', 'Average net R'], evidence.map((group) => cells([group.context, group.count, netR(group.avgR)]))),
+            ...(ai ? [h('p', {}, ai.text)] : []));
+        } catch (e) { if (request === generation) pane.textContent = window.J.errText(e); }
+      }
+      showModal(item.tradingsymbol + ' research', h('div', {}, h('div', { class: 'row' },
+        h('button', { onclick: () => read({}) }, 'Refresh online'),
+        h('button', { onclick: () => read({ explain: true }) }, 'Share report and simulated results with AI')), pane));
+      read({ saved: true });
+    }
     async function results(item) {
       try {
         const { rows, groups, minSample } = await T.invoke('studyResults', { symbol: item });
@@ -105,7 +125,7 @@
           h('td', {}, s ? compactVolume(s.volume) + ' · ' + ratio(s.relativeVolume) : '–'),
           h('td', {}, live ? h('div', {}, inr(live.price) + ' · ' + live.range, h('div', { class: 'mut' },
             (live.volumePace == null ? 'Volume pace unavailable' : ratio(live.volumePace) + ' usual pace') + ' · ' + tm(live.at))) : '–'),
-          h('td', {}, h('button', { onclick: () => results(item) }, 'Outcomes'),
+          h('td', {}, h('button', { onclick: () => research(item) }, 'Research'), h('button', { onclick: () => results(item) }, 'Outcomes'),
             h('div', { class: 'mut' }, evidence.count + ' resolved · ' + (evidence.avgR == null ? 'Need ' + state.minSample + ' to rank' : netR(evidence.avgR)))),
           h('td', {}, h('button', { onclick: () => { S.selected = item; go('chart'); } }, 'Chart'),
             h('button', { onclick: () => { S.selected = item; go('intel'); } }, 'Setup'),
