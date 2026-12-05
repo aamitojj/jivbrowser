@@ -185,3 +185,46 @@ test('market refresh reads the saved watchlist and keeps REST snapshots outside 
   assert.equal(recovered.quotes[0].last_price, 120);
   assert.equal(recovered.quotes[1].change_pct, null);
 });
+
+test('Stock Study combines watchlists and manual symbols and saves broker history without submitting orders', async (t) => {
+  const { Kite } = require('../../src/main/trading/kite');
+  const { TickerConn } = require('../../src/main/trading/tickerConn');
+  const timesync = require('../../src/main/trading/timesync');
+  const time = Date.parse('2026-12-04T16:00:00+05:30');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-stock-study-'));
+  const store = new Store(dir, null);
+  const recent = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIRST', instrument_type: 'EQ' };
+  const manual = { instrument_token: 128083204, exchange: 'BSE', tradingsymbol: 'SECOND', instrument_type: 'EQ' };
+  fs.writeFileSync(path.join(dir, 'trading-instruments.json'), JSON.stringify({ day: '2026-12-04', list: [recent, manual] }));
+  store.writeJson('trading.json', { watchlists: [{ name: 'Main', items: [recent] }] });
+  store.writeSecretJson('trading-secrets.bin', { apiKey: 'key', accessToken: 'token', expiresAt: time + 3600000 });
+  t.mock.method(TickerConn.prototype, 'connect', () => {});
+  t.mock.method(timesync, 'measure', async () => ({}));
+  const reads = [];
+  t.mock.method(Kite.prototype, 'historical', async (token, interval) => {
+    reads.push([token, interval]);
+    return interval === 'day' ? [['2026-12-04T00:00:00+05:30', 100, 108, 99, 104, 10000]] : [];
+  });
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({ store, electron, userData: dir, now: () => time, SMOKE: true });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(app._internals.pro(), 'start', () => {});
+  app.start();
+  assert.deepEqual(app.H.studyStatus().rows.map((r) => r.item.tradingsymbol), ['FIRST']);
+  assert.deepEqual(app.H.studyEdit({ symbol: manual }).rows.map((r) => r.item.tradingsymbol), ['SECOND', 'FIRST']);
+  const refreshed = app.H.studyRefresh();
+  assert.equal(refreshed.progress.running, true);
+  await app.H.studyRefresh();
+  const deadline = Date.now() + 5000;
+  while (app.H.studyStatus().progress.running && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(app.H.studyStatus().progress.running, false);
+  assert.deepEqual(reads, [[manual.instrument_token, 'day'], [manual.instrument_token, '5minute'], [recent.instrument_token, 'day'], [recent.instrument_token, '5minute']]);
+  assert.deepEqual(app.H.studyStatus().rows.map((r) => r.snapshot.close), [104, 104]);
+  assert.equal(store.readJson('trading-stock-study.json', {}).studies['BSE:SECOND'][0].session, '2026-12-04');
+  assert.deepEqual(await app.H.orders(), []);
+  assert.deepEqual(app.H.studyEdit({ watchlists: false }).rows.map((r) => r.item.tradingsymbol), ['SECOND']);
+});
