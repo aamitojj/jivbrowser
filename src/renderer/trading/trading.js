@@ -6,7 +6,7 @@
 
   // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
   const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
-  const MORE = [['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
+  const MORE = [['study', 'Stock Study'], ['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));
   let viewTimer = null; let cuesCache = null; let tomorrow = null; let pendingProposals = 0;
@@ -590,7 +590,7 @@
     if (!tomorrow) { const pk = await safe(T.invoke('tomorrow', { peek: true })); if (pk && pk.cache && pk.cache.rows) tomorrow = pk.cache; }
     const incl = h('input', { type: 'checkbox' }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']]); const status = h('span', { class: 'mut' });
     const rebuild = h('button', { class: 'pri', onclick: async () => { rebuild.disabled = true; try { await T.invoke('tomorrowBuild', { includeEod: incl.checked, universe: uni.value }); } catch (e) { status.textContent = errText(e); } finally { setTimeout(() => { rebuild.disabled = false; }, 1500); } } }, tomorrow ? 'Rebuild now' : 'Build next-day list');
-    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, rebuild), status);
+    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, h('button', { onclick: () => go('study') }, 'Stock Study'), rebuild), status);
     if (J.profitPlanCard) root.append(await J.profitPlanCard());
     if (!tomorrow || !tomorrow.rows) { root.append(card(null, h('div', { class: 'empty' }, 'The next-day list is built automatically after 15:45 IST on trading days from your watchlists, holdings and positions. Click "Build next-day list" to build it now.'))); return; }
     const c = tomorrow.cues || {};
