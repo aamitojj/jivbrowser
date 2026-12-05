@@ -59,8 +59,8 @@ async function runBrowser(ctx, { step, shot }) {
     menuPopup.hide();
     ctx.activate(tP.id);
     await sleep(425);
-    await ui(ctx, "document.getElementById('btn-menu').click()");
-    if (!await until(() => menuPopup.kind() === 'appmenu' && menuPopup.view()?.getVisible())) return false;
+    await ui(ctx, "aib.invoke('menu:app', { x: 600, y: 78 })");
+    if (!await until(() => menuPopup.kind() === 'appmenu' && menuPopup.view()?.getVisible(), 3500)) throw new Error('Menu did not open. Popup kind: ' + menuPopup.kind());
     const popup = menuPopup.view().webContents;
     const click = (text) => popup.executeJavaScript(`(() => {
       const item = [...document.querySelectorAll('.mi .mt')].find((row) => row.textContent === ${JSON.stringify(text)});
@@ -68,8 +68,9 @@ async function runBrowser(ctx, { step, shot }) {
       item.closest('.mi').click();
       return true;
     })()`, true);
-    if (!await until(() => click('More tools'))) return false;
-    return !!await until(() => click(label));
+    if (!await until(() => click('More tools'), 3500)) throw new Error('More tools missing: ' + await popup.executeJavaScript('document.body.innerText', true));
+    if (!await until(() => click(label), 3500)) throw new Error(label + ' missing: ' + await popup.executeJavaScript('document.body.innerText', true));
+    return true;
   };
   const checkTool = async (label, verify) => {
     try { step('More tools: ' + label, await pickTool(label) && await verify()); }
