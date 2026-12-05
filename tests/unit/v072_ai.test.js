@@ -152,3 +152,16 @@ test('Agent model setup checks the official model library, disk and installed mo
   assert.ok(localAi.hasModel(['qwen3:latest'], 'qwen3'));
   assert.ok(!localAi.hasModel(['qwen3:8b'], 'qwen3:4b-instruct'));
 });
+
+test('Ollama model status tolerates malformed entries and uses the selected loopback endpoint', async () => {
+  const seen = [];
+  const result = await localAi.ollamaStatus(async (url) => {
+    seen.push(url);
+    return { ok: true, json: async () => url.endsWith('/api/version') ? { version: 'test' } :
+      { models: [null, {}, { name: 123 }, { model: 'qwen3:4b-instruct' }] } };
+  }, 'http://localhost:11434');
+  assert.deepStrictEqual(seen, ['http://localhost:11434/api/version', 'http://localhost:11434/api/tags']);
+  assert.strictEqual(result.modelsKnown, true);
+  assert.deepStrictEqual(result.models, ['qwen3:4b-instruct']);
+  assert.strictEqual(localAi.hasModel([null, 123], 'qwen3'), false);
+});
