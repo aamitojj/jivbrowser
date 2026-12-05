@@ -8,6 +8,7 @@ const safety = require('../shared/safety');
 const { JivAgent } = require('../shared/jivAgent');
 const mockAgent = require('../shared/mockAgent');
 const bridge = require('./bridge');
+const localAi = require('./localAi');
 
 function createAgentHost(ctx) {
   // ctx: {store, kb, providers, files, send, activeTab(), createTab(url), scan(), plan(o), fill(items), click(bid, ok),
@@ -114,7 +115,8 @@ function createAgentHost(ctx) {
   async function llm(messages, { native, signal }) {
     if (!allowed()) throw Object.assign(new Error(OFF), { code: 'AI_MODE_OFF' });
     const prov = ctx.activeProvider();
-    if (!prov || prov.type === 'mock') return mockAgent.next(messages);
+    if (ctx.SMOKE && (!prov || prov.type === 'mock')) return mockAgent.next(messages);
+    if (!prov || prov.type === 'mock') throw new Error('No AI model is available. Open Local AI setup or switch providers.');
     const local = ctx.providers.isLocalProvider(prov);
     const share = local || ctx.store.getSettings().shareProfileWithCloud;
     const pr = profile() || {};
@@ -134,6 +136,15 @@ function createAgentHost(ctx) {
     if (!allowed()) throw new Error(OFF);
     if (agent && ['thinking', 'working', 'needs-you', 'paused'].includes(agent.state)) throw new Error('Jiv is already working. Stop it first.');
     const prov = ctx.activeProvider();
+    if (!ctx.SMOKE && (!prov || !prov.model || prov.type === 'mock')) return { needsModel: true, message: 'Choose an AI model to start the Agent.' };
+    if (!ctx.SMOKE && prov?.type === 'ollama' && /^http:\/\/(?:localhost|127\.0\.0\.1):11434\/?$/.test(prov.baseUrl || '')) {
+      const local = await localAi.ollamaStatus(fetch);
+      if (!local.running || (local.modelsKnown && !localAi.hasModel(local.models, prov.model))) {
+        return { needsModel: true, message: !local.running ? 'Ollama is not running. Open Local AI setup to reconnect.' : 'The selected Ollama model is missing. Open Local AI setup to download or choose a model.' };
+      }
+      if (!allowed()) throw new Error(OFF);
+      if (running()) throw new Error('Jiv is already working. Stop it first.');
+    }
     const nativeOk = prov && prov.type !== 'mock' && !(ctx.store.getSettings().agent || {}).noNativeTools?.includes(prov.id);
     agent = new JivAgent({ llm, exec, context, audit, parseJsonLoose: ctx.providers.parseJsonLoose, native: !!nativeOk || !prov || prov.type === 'mock',
       approve: (req) => request('approve', req), ask: (q) => request('ask', { question: q }) });
