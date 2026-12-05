@@ -162,6 +162,7 @@ test('market refresh reads the saved watchlist and keeps REST snapshots outside 
   };
   const app = createTrading({ store, electron, userData: dir, now: () => time, SMOKE: true });
   t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(app._internals.pro(), 'start', () => {});
   app.start();
   const pendingRead = app.H.marketRefresh();
   assert.equal(app.H.marketRefresh(), pendingRead);
