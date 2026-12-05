@@ -20,6 +20,7 @@ const { NseClient, ddmmyyyy } = require('./nse');
 const timesync = require('./timesync');
 const market = require('../../shared/trading/market');
 const ind = require('../../shared/trading/indicators');
+const { marketBrief, BRIEF_PROMPT, briefCommentary } = require('../../shared/trading/marketBrief');
 const depth = require('../../shared/trading/depth');
 const charges = require('../../shared/trading/charges');
 const { RiskGuard, DEFAULTS: LIMIT_DEFAULTS, HARD } = require('../../shared/trading/riskGuard');
@@ -459,12 +460,45 @@ function createTrading(deps) {
     audit({ kind: 'ai', action: kind.slice(0, 40), provider: used, bytes: JSON.stringify(payload).length });
     return { text: r.text, provider: used };
   }
-  async function analyse(token) {
-    const inst = tokenMap.get(Number(token)); if (!inst) throw new Error('Unknown instrument');
-    const c = await history(token, 'day', 250).catch(() => []); const m = await history(token, '5minute', 5).catch(() => []);
-    const closes = c.map((x) => x.close); const t = lastTick.get(Number(token));
-    const data = { symbol: inst.tradingsymbol, exchange: inst.exchange, ltp: t && t.last_price, changePct: t && t.change_pct, daily: { last5: c.slice(-5), sma20: ind.last(ind.sma(closes, 20)), sma50: ind.last(ind.sma(closes, 50)), ema200: ind.last(ind.ema(closes, 200)), rsi14: ind.last(ind.rsi(closes)), macdHist: ind.last(ind.macd(closes).hist), atr14: ind.last(ind.atr(c)), supertrendDir: ind.last(ind.supertrend(c).dir), high52: Math.max(...c.map((x) => x.high)), low52: Math.min(...c.map((x) => x.low)) }, intraday5m: { rsi: ind.last(ind.rsi(m.map((x) => x.close))), vwap: ind.last(ind.vwap(m)) }, depth: t && t.depth ? depth.analyse(t) : null };
-    return { ...(await aiAsk(`Analyse ${inst.tradingsymbol}`, data)), data };
+  const pendingBriefs = new Map();
+  function analyse(token) {
+    const key = Number(token);
+    if (pendingBriefs.has(key)) return pendingBriefs.get(key);
+    const task = buildMarketBrief(key).finally(() => pendingBriefs.delete(key));
+    pendingBriefs.set(key, task);
+    return task;
+  }
+
+  async function buildMarketBrief(token) {
+    const inst = tokenMap.get(token);
+    if (!inst) throw new Error('Unknown instrument');
+    const [daily, intraday] = await Promise.all([
+      history(token, 'day', 45).catch(() => []),
+      history(token, '5minute', 7).catch(() => []),
+    ]);
+    const at = now();
+    const data = marketBrief({
+      instrument: inst, at, session: market.status(at, inst.exchange), daily, intraday,
+      tick: lastTick.get(token), simulated: token >= 9000000,
+    });
+    const result = { data, text: '', provider: null };
+    const prov = aiOn() && activeProvider();
+    if (!data.quote && !data.daily && !data.intraday) {
+      return { ...result, note: 'No market data is available. For live symbols, check the Kite connection and historical data access.' };
+    }
+    if (!prov) return { ...result, note: 'Turn on AI mode and connect a provider for an explanation of this snapshot.' };
+    try {
+      const reply = await providers.chat(prov, null, [
+        { role: 'system', content: BRIEF_PROMPT },
+        { role: 'user', content: JSON.stringify(data) },
+      ], { temperature: 0.2, maxTokens: 400, timeoutMs: 20000, public: true });
+      const provider = (reply.via && reply.via.name) || prov.name;
+      const text = briefCommentary(reply.text);
+      audit({ kind: 'ai', action: 'market brief', provider, accepted: !!text });
+      return text ? { ...result, text, provider } : { ...result, note: 'The AI did not return an explanation suitable for this brief.' };
+    } catch {
+      return { ...result, note: 'AI commentary is unavailable for this snapshot.' };
+    }
   }
 
   // ---------- proposals (AI may only propose) ----------
