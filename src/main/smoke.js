@@ -144,6 +144,12 @@ async function run(ctx) {
     await uiEval("sendChat('How do I export this page to PDF?')");
     const guide = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
     step('Jiv answers product questions with a built-in guide in Normal mode', /Scan a page and save Word, Excel or PDF/.test(guide) && /save location/.test(guide));
+    await uiEval("sendChat('Could I turn this web page into a spreadsheet?')");
+    const paraphrase = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv understands a paraphrased product request in Normal mode', /Scan a page and save Word, Excel or PDF/.test(paraphrase));
+    await uiEval("sendChat('Please explain step two.')");
+    const followUp = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv keeps track of the guide for a short follow-up', /2\. Choose Word, Excel or PDF/.test(followUp) && !/1\. Open the page/.test(followUp));
     await uiEval("sendChat('Tell me a short story about a lighthouse.')");
     const noAI = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
     step('Chat in Normal mode explains how to enable AI and retry', /Turn on AI/.test(noAI) && /Retry/.test(noAI));
