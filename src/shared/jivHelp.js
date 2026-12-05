@@ -113,17 +113,70 @@ function guideDirectory() {
   return GUIDES.map(({ group, id, title, steps }) => ({ group, id, title, steps }));
 }
 
-function findGuide(query) {
-  const value = String(query || '').trim().toLowerCase().slice(0, 500);
-  // Product help must not intercept order chat, real tax/visa advice, or unrelated browser questions.
-  if (/^(?:buy|sell|cancel|place|execute|exit|confirm)\b|\b(?:which stocks?|should i buy|recommend (?:a )?stock)\b/.test(value)) return null;
-  const product = /\b(?:jiv(?:browser|trade)?|groq|zerodha|kite|incognito|ollama|devtools|watch\s*lists?)\b/.test(value);
+
+// Only rewrite known product vocabulary. User messages sent to models or actions stay untouched.
+const WORDS = { wathclist: 'watchlist', watclist: 'watchlist', dowloads: 'downloads', atachment: 'attachment', privte: 'private' };
+function normaliseQuery(query) {
+  return String(query || '').slice(0, 500).normalize('NFKC').toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/\bwon't\b/g, 'will not').replace(/\bcan't\b/g, 'cannot')
+    .replace(/\b(\w+)n't\b/g, '$1 not')
+    .replace(/\b(?:watch[-\s]+list|web[-\s]+page|spread[-\s]+sheet)\b/g, (word) => word.replace(/[-\s]/g, ''))
+    .replace(/\b\w+\b/g, (word) => Object.hasOwn(WORDS, word) ? WORDS[word] : word)
+    .replace(/[?!]+(?=\s|$)/g, '.')
+    .replace(/\s+/g, ' ').trim().replace(/[.,:; ]+$/, '');
+}
+
+const FEATURE_PHRASES = [
+  ['trade-ai', /\b(?:jiv trade|trade ai|trading ai)\b.{0,45}\b(?:groq|ollama|provider|ai model|ai settings)\b|\b(?:groq|ollama|provider|ai model)\b.{0,36}\b(?:for trade|in trade|jiv trade|trade ai)\b/],
+  ['ai-repair', /\b(?:jiv|chat|bot|groq|ai)\b.{0,35}\b(?:not (?:answer|reply|respond|work)|no answers?|stopped (?:answering|replying)|nothing back|keeps timing out)|\b(?:cannot get|getting no)\b.{0,28}\b(?:reply|answer|response)\b.{0,18}\b(?:jiv|chat|bot|ai)\b/],
+  ['ai-setup', /\b(?:where|how)\b.{0,45}\b(?:past[ei]|us[ei]|put|enter)\b.{0,22}\b(?:groq|api key|provider key)\b/],
+  ['export', /\b(?:page|webpage|website|current tab)\b.{0,40}\b(?:spreadsheet|word doc|docx|xlsx|download as pdf)\b|\b(?:save|export|turn|convert|copy|extract)\b.{0,28}\b(?:page|webpage|website|current tab|tables?)\b.{0,36}\b(?:spreadsheet|word|excel|docx|xlsx|pdf)\b/],
+  ['tabs', /\b(?:closed|lost) (?:a |my |the )?tab\b.{0,38}\b(?:get it back|bring it back|recover|restore)\b|\b(?:get|bring|recover)\b.{0,22}\bclosed tab\b/],
+  ['downloads', /\b(?:where did|where is|where are|where can i find)\b.{0,32}\b(?:downloaded file|file (?:i |we )?downloaded|downloads?)\b/],
+  ['watchlists', /\b(?:add|put|keep|track|save)\b.{0,25}\b(?:stocks?|symbols?)\b.{0,25}\b(?:watchlist|list in (?:jiv )?trade)\b/],
+  ['bookmarks', /\b(?:save|keep)\b.{0,25}\b(?:page|site|link)\b.{0,25}\b(?:for later|as a favourite|as a favorite)\b/],
+];
+
+const GENERAL = /\b(?:(?:write|draft|compose) (?:me )?(?:an? )?(?:short |long )?(?:story|poem|essay|email)|translate (?:this|the following) sentence|what (?:stocks?|shares?) (?:should|can) i buy|which stocks?|should i buy|recommend (?:a )?stocks?)\b|^(?:buy|sell|cancel|place|execute|exit|confirm)\b/;
+
+function matchTopic(value) {
+  const product = /\b(?:jiv(?:browser|trade)?|groq|zerodha|kite|incognito|ollama|devtools|watchlists?)\b/.test(value);
   const direct = /^(?:help|search tabs|more tools|reader mode|connect ai|bookmarks?|downloads|attachments|updates|check for updates|itr help|market brief|execution review)$/.test(value);
-  const how = /^(?:how|where|why|can (?:i|jiv)|show me|guide|help)\b/.test(value);
-  const problem = /\b(?:not answering|not working|not responding|no reply|is off)\b/.test(value);
-  if (!product && !direct && !how && !problem) return null;
-  const { id, title, steps } = GUIDES.find((g) => g.match.test(value)) || {};
-  return id ? { id, title, steps } : null;
+  const request = /^(?:(?:hi|hey) (?:jiv[,.]? )?)?(?:please\b|how\b|where\b|why\b|can (?:i|you|jiv)\b|could (?:i|you)\b|is there\b|show me\b|guide\b|help\b|i (?:want to|need to|would like|am trying)|i'm trying\b)/.test(value);
+  const problem = /\b(?:not answer|not reply|not work|not respond|no reply|is off|stopped answering)/.test(value);
+  if (!product && !direct && !request && !problem && !/\bclosed (?:a |my |the )?tab\b.*\bback\b/.test(value)) return null;
+  const phrase = FEATURE_PHRASES.find(([, match]) => match.test(value));
+  const g = phrase ? GUIDES.find(({ id }) => id === phrase[0]) : GUIDES.find(({ match }) => match.test(value));
+  return g ? { id: g.id, title: g.title, steps: g.steps } : null;
+}
+
+function findGuide(query, previousId = '', previousStep = 0) {
+  const value = normaliseQuery(query);
+  if (!value || GENERAL.test(value) || /\b(?:do not|not interested in)\b.*\b(?:instead|rather|just)\b/.test(value)) return null;
+
+  // Multiple complete questions can have different targets. Ask before choosing one.
+  const clauses = value.split(/\.\s+|;\s*|\s+and\s+(?=(?:how|where|can i|could i)\b)/);
+  if (clauses.length > 1 && clauses.length <= 4) {
+    const topics = clauses.map(matchTopic);
+    if (topics.some(Boolean) && topics.some((topic, i) => !topic && /^(?:and )?(?:how|why|where|what|can|could)\b/.test(clauses[i]))) return null;
+    if (topics.every(Boolean) && new Set(topics.map((topic) => topic.id)).size > 1) {
+      return { choices: [...new Map(topics.map((topic) => [topic.id, topic])).values()] };
+    }
+  }
+
+  const topic = matchTopic(value);
+  if (topic) return topic;
+  const previous = GUIDES.find(({ id }) => id === previousId);
+  if (!previous) return null;
+  const numbered = /^(?:please )?(?:show|explain|repeat|go to)?\s*(?:me )?step (1|2|3|one|two|three)$/.exec(value);
+  const next = /^(?:(?:and )?(?:what(?:'s| is) (?:the next step|next)|what (?:do i|should i) do next)|next step|then what)$/.test(value);
+  if (!numbered && !next) return null;
+  const names = { one: 1, two: 2, three: 3 };
+  const current = Number.isInteger(previousStep) ? Math.max(0, Math.min(previous.steps.length, previousStep)) : 0;
+  const number = numbered ? (names[numbered[1]] || Number(numbered[1])) : current + 1;
+  if (number > previous.steps.length) return { id: previous.id, title: previous.title, steps: [], step: current, finished: true };
+  return { id: previous.id, title: previous.title, steps: [previous.steps[number - 1]], step: number };
 }
 
 module.exports = { guideDirectory, findGuide };
