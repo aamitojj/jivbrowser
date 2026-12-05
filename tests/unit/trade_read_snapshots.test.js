@@ -385,3 +385,33 @@ test('queued opening orders use the final news review before reaching execution'
   assert.match(plans[2].error, /coverage incomplete/i);
   assert.match(plans[3].error, /did not finish/i);
 });
+
+test('plain-language profit goal creates a reviewed, single-use ticket without placing an order', async () => {
+  const { TradeChat } = require('../../src/shared/trading/tradeChat');
+  const { parse } = require('../../src/shared/trading/chatParse');
+  assert.deepEqual(parse('Plan for ₹3,000 profit tomorrow for NSE:INFY with max loss ₹500'),
+    { intent: 'profit_goal', profit: 3000, when: 'tomorrow', symbol: 'NSE:INFY', risk: 500 });
+  let sent = 0;
+  const chat = new TradeChat({ mode: () => 'paper', disclaimerAccepted: () => true,
+    profitGoal: async (goal) => {
+      assert.equal(goal.profit, 2000);
+      return { forDate: '2026-12-04', queue: true, inputs: { maxRiskDay: 500 }, reviewId: 'review-1', headlines: [],
+        candidate: { key: 'NSE:INFY', symbol: 'INFY', exchange: 'NSE', side: 'BUY', product: 'MIS',
+          qty: 4, entry: 100, stop: 99, target: 103, profitAtTarget: 11, lossAtStop: 5, margin: 80 } };
+    },
+    execute: async (t) => {
+      sent++;
+      assert.equal(t.meta.request.reviewId, 'review-1');
+      assert.equal(t.meta.request.queue, true);
+      return [{ ok: true, label: 'INFY', detail: 'Queued' }];
+    },
+  });
+  const preview = await chat.handle({ text: 'I want ₹2,000 profit today', surface: 'trading', userInput: true });
+  assert.equal(preview.trade.kind, 'ticket');
+  assert.match(preview.text, /does not reach your full profit goal/);
+  assert.equal(sent, 0);
+  assert.equal((await chat.handle({ text: 'confirm', surface: 'trading' })).trade.kind, 'error');
+  assert.equal((await chat.handle({ text: 'confirm', surface: 'trading', userInput: true })).trade.kind, 'result');
+  assert.equal((await chat.handle({ text: 'confirm', surface: 'trading', userInput: true })).trade.kind, 'error');
+  assert.equal(sent, 1);
+});

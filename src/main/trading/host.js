@@ -394,7 +394,10 @@ function createTrading(deps) {
       const p = a.plan && planner.get(a.plan);
       try {
         if (a.op === 'place') {
-          const hold = a.role === 'entry' && p?.checkOpeningNews && openingNewsHold(p);
+          const hold = a.role === 'entry' && p && (
+            (p.entrySession && (market.ist(now()).date !== p.entrySession || market.status(now(), p.exchange).session !== 'open') && 'The approved trading session ended.') ||
+            (p.checkOpeningNews && openingNewsHold(p))
+          );
           if (hold) {
             await doActions(planner.onPlaceFailed(a.plan, a.role, hold));
             push('trd:plan', p);
@@ -1052,6 +1055,13 @@ function createTrading(deps) {
   async function executeTicket(t, parent) {
     if (guard.killed) throw new Error('Kill switch is ON – nothing was sent.');
     if (t.mode !== S.mode) throw new Error('Trading mode changed – ask again.');
+    if (t.kind === 'profit_goal') {
+      const { key, reviewId, queue } = t.meta.request;
+      const results = await profitPlace({ symbols: [key], reviewId, queue }, { parent });
+      return results.map((r) => ({ ok: r.ok, label: r.symbol, detail: r.ok
+        ? queue ? 'Queued for 09:15 IST with the final news check. Keep Jiv running.' : 'Plan ' + r.id + ' · ' + r.state
+        : r.error }));
+    }
     if (S.mode === 'live') {
       if (t.orders.some((o) => o.demo)) throw new Error('Demo symbols cannot be traded LIVE.');
       if (!(await confirmLive('Send LIVE from chat?', `${t.summary}\\n\\nReal money. Fill price and queue position are not guaranteed.`, parent))) throw new Error('Cancelled in the LIVE confirmation dialog – nothing was sent.');
@@ -1100,6 +1110,8 @@ function createTrading(deps) {
   const chatDeps = (parent) => ({
     now, mode: () => S.mode, disclaimerAccepted: () => !!S.disclaimerAccepted, killed: () => (guard.killed ? (guard.halted && guard.halted.reason) || 'kill switch' : null), loggedIn: () => !!kite,
     resolve: async (c, ex) => resolveSym(c, ex), ltp: (i) => ltpOf(i), setup: (i, o) => setupOf(i, o),
+    profitGoal: (goal) => chatGoalPlan(goal),
+    newsReview: (inst) => reviewPlanNews(inst.exchange, inst.tradingsymbol, goalSession('next session')),
     tomorrow: () => (tomorrowCache ? tomorrowCache : buildTomorrow({})), scan: (u) => eodScan({ universe: u, top: 10 }),
     watchlist: async () => { const out = []; for (const w of S.watchlists) for (const it of w.items) { const i = findSym(it.exchange, it.tradingsymbol); if (i) out.push(i.instrument_token >= 9000000 ? { ...i, demo: true } : i); } for (const p of paper.positions()) { const i = findSym(p.exchange || 'NSE', p.tradingsymbol); if (i) out.push(i); } return out; },
     circuit: async (i) => { if (!kite || !i || Number(i.instrument_token) >= 9000000) return null; try { const q = Object.values(await quotes([`${i.exchange}:${i.tradingsymbol}`]))[0]; return q ? { upper: q.upper_circuit_limit, lower: q.lower_circuit_limit } : null; } catch { return null; } },
@@ -1260,6 +1272,82 @@ function createTrading(deps) {
         review.hold = risk.notes.join(' ') || 'Material event near the planned entry.';
     } catch { review.hold = 'News check unavailable.'; }
     return review;
+  }
+  function goalSession(when) {
+    const session = market.status(now(), 'NSE');
+    const today = market.ist(now());
+    const tradeDay = !['weekend', 'holiday'].includes(session.session);
+    const remainingToday = tradeDay && (session.session === 'open' || today.min < 9 * 60 + 15);
+    if (when === 'today' || (when === 'next session' && remainingToday))
+      return remainingToday ? today.date : null;
+    if (when === 'tomorrow' && remainingToday && today.min < 9 * 60 + 15) {
+      for (let days = 1; days <= 10; days++) {
+        const candidate = market.ist(now() + days * 86400000);
+        if (![0, 6].includes(candidate.dow) && !market.isHoliday(candidate.date)) return candidate.date;
+      }
+    }
+    return nextSessionDate();
+  }
+  async function chatGoalPlan(goal) {
+    if (!(goal.profit > 0) || (goal.risk != null && !(goal.risk > 0))) return { message: 'Enter a positive profit goal and risk budget.' };
+    const forDate = goalSession(goal.when);
+    if (!forDate) return { message: 'Today’s entry session is closed. Ask for a plan for the next session.' };
+    const mode = S.mode;
+    const queue = market.ist(now()).date !== forDate || market.status(now(), 'NSE').session !== 'open';
+    const prefs = ppPrefs();
+    if (goal.risk != null) {
+      prefs.maxRiskDay = Math.min(prefs.maxRiskDay, goal.risk);
+      prefs.maxRiskTrade = Math.min(prefs.maxRiskTrade, goal.risk);
+    }
+    let t = tomorrowCache;
+    if (!goal.symbol && t?.forDate !== forDate && nextSessionDate() === forDate)
+      t = await buildTomorrow({ includeEod: !!prefs.includeScanner, universe: prefs.universe });
+    let rows = t?.forDate === forDate ? t.rows.filter((r) => r.lv && ['NSE', 'BSE'].includes(r.exchange) && !sim.isDemoToken(r.instrument_token)) : [];
+    if (goal.symbol) {
+      const [{ ex, sym }] = parseSymbols(goal.symbol);
+      rows = rows.filter((r) => r.exchange === ex && r.symbol === sym);
+      if (!rows.length) {
+        const inst = findSym(ex, sym);
+        if (!studyEquity(inst)) return { message: 'Choose an NSE or BSE equity from Trading search.' };
+        rows = [await rowFor(inst)];
+      }
+    }
+    if (!rows.length && !goal.symbol) {
+      const universe = new Map();
+      for (const list of [studyPrefs.symbols, ...S.watchlists.map((w) => w.items)]) {
+        for (const item of list) {
+          const inst = findSym(item.exchange, item.tradingsymbol);
+          if (studyEquity(inst)) universe.set(symOf(inst), inst);
+        }
+      }
+      const collected = [];
+      await pool([...universe.values()].slice(0, stockStudy.LIMIT), TOMORROW_CONCURRENCY, async (inst, index) => {
+        try { collected[index] = await rowFor(inst); } catch { /* This symbol has no usable history. */ }
+      });
+      rows = collected.filter((r) => r?.lv);
+    }
+    if (!rows.length) return { message: 'No usable history for the selected stocks on ' + forDate + '. Check your watchlist or name a stock with available daily data.' };
+    const reviewed = [];
+    const reports = new Map();
+    await pool(rows, TOMORROW_CONCURRENCY, async (row, index) => {
+      const review = await reviewPlanNews(row.exchange, row.symbol, forDate);
+      reports.set(symOf({ exchange: row.exchange, tradingsymbol: row.symbol }), review);
+      if (!review.hold) reviewed[index] = row;
+    });
+    if (forDate !== goalSession(goal.when) || mode !== S.mode) return { message: 'The session or trading mode changed. Ask for a fresh plan.' };
+    const p = profitPlan.plan(reviewed.filter(Boolean), { ...prefs, profit: goal.profit, limits: guard.limits });
+    const candidate = p.candidates?.find((c) => c.inDayPlan && c.qty > 0);
+    if (!candidate) {
+      const holds = [...reports.values()].filter((r) => r.hold).slice(0, 4).map((r) => r.symbol + ': ' + r.hold);
+      return { message: [p.errs?.join(' ') || 'No calculated trade fits the session’s news and risk checks.', ...holds].join('\n') };
+    }
+    Object.assign(p, { forDate, at: now(), mode, goalWhen: goal.when, reviewId: require('crypto').randomUUID(), candidates: [candidate], backups: [] });
+    annotateSent(p);
+    if (candidate.sent) return { message: candidate.symbol + ' already has a plan for ' + forDate + '. Check Orders or Planner.' };
+    lastProfitPlan = p;
+    const report = reports.get(candidate.exchange + ':' + candidate.symbol);
+    const headlines = (report?.headlines || []).slice(0, 3).map((h) => [h.date, h.source, h.title].filter(Boolean).join(' · '));
+    return { candidate, forDate, queue, inputs: p.inputs, reviewId: p.reviewId, headlines };
   }
   async function profitPlanRun(inp = {}) {
     const prefs = { ...ppPrefs(), ...Object.fromEntries(PP_KEYS.filter((k) => inp[k] !== undefined).map((k) => [k, inp[k]])) };
@@ -1547,22 +1635,27 @@ function createTrading(deps) {
       log(`⤳ ${pl.tradingsymbol} plan rejected (${cls.plain}) → backup ${next.side} ${next.qty} ${next.symbol} placed (loss at stop ₹${next.lossAtStop.toFixed(2)} ≤ ₹${budget.toFixed(2)}).`, { to: next.symbol, kind: cls.kind });
     } catch (e) { log(`Backup ${next.symbol} for ${pl.tradingsymbol} not placed: ${e.message}`); }
   }
-  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted, reviewId } = {}) {
-    if (!isTrusted || !recentInput('trading')) throw new Error('Placing a plan needs a real click.');
+  async function profitPlace({ symbols, all = false, queue = false, replace = false, isTrusted, reviewId } = {}, chat = null) {
+    if (!chat && (!isTrusted || !recentInput('trading'))) throw new Error('Placing a plan needs a real click.');
     const p = lastProfitPlan; if (!p || !p.candidates) throw new Error('Build the plan first.');
-    if ((reviewId || p.reviewId) && (reviewId !== p.reviewId || p.mode !== S.mode || p.forDate !== nextSessionDate() || now() - p.at > 10 * 60000))
+    if ((reviewId || p.reviewId) && (reviewId !== p.reviewId || p.mode !== S.mode || p.forDate !== (p.goalWhen ? goalSession(p.goalWhen) : nextSessionDate()) || now() - p.at > 10 * 60000))
       throw new Error('Refresh the news and order preview before placing.');
     if (now() - p.at > 6 * 3600e3) throw new Error('This plan is more than 6 hours old – build it again.');
     const pick = all ? p.candidates.filter((c) => c.inDayPlan) : p.candidates.filter((c) => ((symbols || []).includes(c.key) || (!reviewId && (symbols || []).includes(c.symbol))));
     if (!pick.length) throw new Error(all ? 'No trade fits your daily risk.' : 'Pick a candidate.');
     for (const c of pick) if (!(c.qty > 0)) throw new Error(`${c.symbol}: not tradable within your limits.`);
-    if (S.mode === 'live' && !(await confirmLive(`Place ${pick.length} plan(s) LIVE?`, pick.map((c) => `${c.side} ${c.qty} ${c.symbol} @ ${rupee(c.entry)} · SL ${rupee(c.stop)} · target ${rupee(c.target)} (${c.product === 'MIS' ? 'local OCO' : 'GTT OCO'})`).join('\n') + `\nTotal loss at stops ≈ ₹${Math.round(pick.reduce((x, c) => x + c.lossAtStop, 0))}. ${queue ? 'Entries wait for 09:15. ' : ''}Profit is not guaranteed.`))) throw new Error('Cancelled.');
-    const out = []; const openAt = queue ? nextOpenAt() : null;
+    if (S.mode === 'live' && !(await confirmLive(`Place ${pick.length} plan(s) LIVE?`, pick.map((c) => `${c.side} ${c.qty} ${c.symbol} @ ${rupee(c.entry)} · SL ${rupee(c.stop)} · target ${rupee(c.target)} (${(queue && p.reviewId) || c.product === 'MIS' ? 'local OCO' : 'GTT OCO'})`).join('\n') + `\nTotal loss at stops ≈ ₹${Math.round(pick.reduce((x, c) => x + c.lossAtStop, 0))}. ${queue ? 'Entries wait for 09:15. ' : ''}Profit is not guaranteed.`, chat?.parent))) throw new Error('Cancelled.');
+    if (p.reviewId && (p !== lastProfitPlan || p.mode !== S.mode || p.forDate !== (p.goalWhen ? goalSession(p.goalWhen) : nextSessionDate())))
+      throw new Error('The reviewed plan changed. Build it again.');
+    const out = []; const openAt = queue ? (p.goalWhen ? Date.parse(p.forDate + 'T09:15:00+05:30') : nextOpenAt()) : null;
+    if (p.goalWhen && (queue ? now() >= openAt : market.status(now(), 'NSE').session !== 'open'))
+      throw new Error('The entry window changed. Ask for a fresh ticket.');
     for (const c of pick) {
       try {
         const key = ppKey(c, p.forDate); const prev = ppSent(key);
         if (prev && !replace) { out.push({ symbol: c.symbol, ok: false, dup: true, key, sent: prev, error: `Already ${prev.queued ? 'queued' : 'sent'} (${prev.planState}) – click "Place again" if you really want a second one.` }); continue; }
         const input = profitPlan.toPlannerInput(c, { source: 'Profit plan ' + (p.forDate || '') }); input.ppKey = key;
+        if (p.goalWhen) input.entrySession = p.forDate;
         // queue: MIS (and CNC while the market is open – no AMO then) wait locally for the next 09:15; CNC outside hours → AMO
         const mktOpen = market.status(now(), c.exchange || 'NSE').session === 'open';
         if (queue && (p.reviewId || c.product === 'MIS' || mktOpen)) { input.checkOpeningNews = !!p.reviewId; input.mode = 'local'; input.notBefore = openAt; input.when = { type: 'open' }; }
