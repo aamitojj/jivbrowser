@@ -290,3 +290,33 @@ body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 .ai-bulk-text { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 12px; margin: 6px 0; }
 .ai-bulk-out p { margin: 4px 0; } .ai-revealed { font-family: ui-monospace, monospace; user-select: all; word-break: break-all; }
 .ai-features .ai-feat-row { margin-top: 6px; } .ai-feat-name { min-width: 230px; } .ai-feat-model { width: 180px; }
+
+/* Connect AI settings */
+.connect-ai { display: grid; gap: 12px; padding: 14px; }
+.connect-ai .ai-intro, .connect-ai [role=status] { margin: 0; }
+.connect-ai [role=status]:empty { display: none; }
+.ai-disclosure { min-width: 0; padding: 8px 0; border-top: 1px solid var(--line); }
+.ai-disclosure > summary { cursor: pointer; font-weight: 600; }
+.ai-disclosure[open] > summary { margin-bottom: 8px; }
+.connect-ai .row { flex-wrap: wrap; }
+.connect-ai .ai-tiles { margin: 0 0 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr)); }
+.connect-ai .ai-tile { min-height: 0; flex-direction: row; align-items: center; gap: 8px; }
+.connect-ai .ai-provider-form { display: grid; gap: 10px; margin-top: 10px; }
+.ai-provider-form label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.ai-provider-form .ai-disclosure .row { margin: 6px 0; }
+.connect-ai input, .connect-ai select { max-width: 100%; min-width: 0; }
+.connect-ai .ai-saved-row { display: grid; gap: 6px; padding: 8px 10px; }
+.ai-provider-summary, .ai-provider-actions { align-items: center; }
+.ai-provider-name { display: grid; min-width: 110px; overflow-wrap: anywhere; }
+.ai-provider-actions .aichip { max-width: 100%; overflow-wrap: anywhere; }
+.ai-provider-actions .ai-revealed { flex-basis: 100%; }
+.ai-saved-row .ai-manage { padding-bottom: 0; }
+.connect-ai .ai-features { display: grid; gap: 8px; margin: 0; }
+.ai-features .ai-feat-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 8px; margin: 0; }
+.ai-features .ai-feat-name { min-width: 0; }
+.ai-route-options { margin-bottom: 8px; }
+.ai-route-options > b { flex-basis: 100%; }
+#ai-limit-pm { width: 70px; }
+@media (max-width: 560px) {
+  .ai-features .ai-feat-row { grid-template-columns: 1fr; }
+}

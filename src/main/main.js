@@ -1085,9 +1085,11 @@ async function testProvider(p) {
   const t0 = Date.now();
   try {
     p = await ensureModel(p);
-    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 10, timeoutMs: 60000 }));
+    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000 }));
+    const reply = String(r.text || '').trim();
+    if (!reply) throw new Error('The model returned no text. Try a different chat model.');
     router().markOk(p.id);
-    return { ok: true, ms: Date.now() - t0, reply: String(r.text || '').slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
+    return { ok: true, ms: Date.now() - t0, reply: reply.slice(0, 100), message: `Connected ✓ ${p.name}${p.model ? ' (' + p.model + ')' : ''} answered in ${((Date.now() - t0) / 1000).toFixed(1)} s.` };
   } catch (e) { router().markFailure(p, e); return { ok: false, message: aiConnect.explainError(e, p) }; }
 }
 function activeProvider(feature) {

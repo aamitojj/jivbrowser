@@ -330,8 +330,8 @@ async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
   win.webContents.send('menu:route', { route: 'connectAI' });
   let cai = false; for (let i = 0; i < 40 && !cai; i++) { await wait(250); cai = await mj("(() => { const c = document.querySelector('#modal #connect-ai'); const k = document.querySelector('#modal #kite-card'); return !!c && !!k && !!(c.compareDocumentPosition(k) & Node.DOCUMENT_POSITION_FOLLOWING) && c.querySelectorAll('.ai-tile').length >= 11; })()"); }
   step('main Settings: "Connect AI" card is the first section (above Zerodha) with one-click provider tiles', cai);
-  step('Connect AI: saved provider row has a "Use this AI" radio and status chips', await mj("(() => { const r = document.querySelector('#ai-saved .ai-saved-row'); return !!r && !!r.querySelector('input[type=radio][name=use-ai]').checked && /Use this AI/.test(r.innerText) && r.querySelectorAll('.aichip').length >= 2; })()"));
-  await mj("document.querySelector('.ai-tile[data-id=openai]').click()"); await wait(400);
+  step('Connect AI: saved provider row has a "Use this AI" radio and status chips', await mj("(() => { const r = document.querySelector('#ai-saved .ai-saved-row'); if (!r) return false; r.querySelector('.ai-manage').open = true; return !!r.querySelector('input[type=radio][name=use-ai]').checked && /Use this AI/.test(r.innerText) && r.querySelectorAll('.aichip').length >= 2; })()"));
+  await mj("document.getElementById('ai-add-provider').open = true; document.querySelector('.ai-tile[data-id=openai]').click()"); await wait(400);
   const tileOk = await mj("(() => { const f = document.querySelector('#ai-form .ai-wizard'); if (!f) return 'no form'; const l = f.querySelector('.keylink'); const k = f.querySelector('input[type=password]'); const sel = f.querySelector('select'); return [!!l && !l.hidden && l.title === 'https://platform.openai.com/api-keys', !!k && !k.disabled, sel && sel.value === 'openai', /Save & test/.test(f.innerText)].join(','); })()");
   step('Connect AI: OpenAI tile opens the prefilled form with "Get API key ↗" → platform.openai.com/api-keys and a password key box', tileOk === 'true,true,true,true', tileOk);
   const keyLinks = [];
@@ -341,7 +341,7 @@ async function runEntryPoints(ctx, { step, shot, outDir, shotsDir, wait }) {
   await mj("document.getElementById('connect-ai-h').scrollIntoView({ block: 'start' })"); await wait(400);
   const c38 = await shot('38-connect-ai.png'); const f38 = path.join(shotsDir, '38-connect-ai.png'); if (c38) fs.copyFileSync(path.join(outDir, '38-connect-ai.png'), f38);
   step('Connect AI screenshot saved', fs.existsSync(f38), { file: f38 });
-  await mj("document.querySelector('#ai-form').textContent = ''; document.getElementById('ai-recommend-btn').click()");
+  await mj("document.querySelector('#ai-form').textContent = ''; document.getElementById('ai-local-options').open = true; document.getElementById('ai-recommend-btn').click()");
   let rec = ''; for (let i = 0; i < 40 && !/gemma4:12b/.test(rec); i++) { await wait(250); rec = await mj("(document.querySelector('#ai-local-card') || {}).innerText || ''"); }
   step('Local AI: detects RAM + GPU and recommends gemma4:12b for 16 GB + RTX 3060 12 GB (smoke hardware)', /RAM 16 GB/.test(rec) && /RTX 3060 \(12 GB\)/.test(rec) && /gemma4:12b/.test(rec) && /qwen3\.5:9b/.test(rec), rec.slice(0, 300));
   await mj("document.getElementById('ai-install-btn').click()");
