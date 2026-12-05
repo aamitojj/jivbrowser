@@ -20,6 +20,7 @@ const { NseClient, ddmmyyyy } = require('./nse');
 const timesync = require('./timesync');
 const market = require('../../shared/trading/market');
 const ind = require('../../shared/trading/indicators');
+const { marketBrief, BRIEF_PROMPT, briefCommentary } = require('../../shared/trading/marketBrief');
 const depth = require('../../shared/trading/depth');
 const charges = require('../../shared/trading/charges');
 const { RiskGuard, DEFAULTS: LIMIT_DEFAULTS, HARD } = require('../../shared/trading/riskGuard');
@@ -371,6 +372,38 @@ function createTrading(deps) {
     }
     if ((acts || []).length) save();
   }
+  async function reviewSession(explain) {
+    const mode = S.mode;
+    if (mode === 'live' && !kite) throw new Error('Connect Kite to review live executions.');
+    const date = market.ist(now()).date;
+    const orders = mode === 'live' ? await kite.orders() : paperOrderList();
+    const refs = new Map(S.journal.filter((e) => e.mode === mode && e.source !== 'manual' && e.expected > 0).map((e) => [String(e.order_id), e.expected]));
+    for (const [id, tracked] of exec.tracked) {
+      if (!!tracked.live === (mode === 'live') && tracked.expected > 0) refs.set(String(id), tracked.expected);
+    }
+    const rows = require('../../shared/trading/executionReview').executionReview(orders, refs, date);
+    let note = '';
+    if (explain && rows.length) {
+      const provider = tradeAi().level !== 'off' && activeProvider();
+      if (!provider) note = 'Enable Trade AI and connect a provider to get an explanation.';
+      else {
+        const facts = {
+          adverseSlippage: rows.some((x) => x.slip > 0), favourableSlippage: rows.some((x) => x.slip < 0),
+          partialFills: rows.some((x) => x.qty < x.requested), missingReference: rows.some((x) => x.slip == null),
+          estimatedFeesAvailable: rows.some((x) => x.fees != null),
+        };
+        try {
+          const reply = await providers.chat(provider, null, [
+            { role: 'system', content: 'Explain the observed execution conditions in two plain sentences. Discuss only true flags. No numbers, orders, predictions or claims about causes.' },
+            { role: 'user', content: JSON.stringify(facts) },
+          ], { temperature: 0.1, maxTokens: 200, timeoutMs: 20000 });
+          note = String(reply.text || '').trim();
+          if (!note || /\d/.test(note) || note.length > 700) note = 'No usable AI explanation returned.';
+        } catch { note = 'AI explanation unavailable.'; }
+      }
+    }
+    return { rows, mode, date, note };
+  }
   function addJournal(e) { S.journal.push(e); if (S.journal.length > 5000) S.journal.shift(); save(); }
 
   // ---------- kill switch ----------
@@ -459,12 +492,45 @@ function createTrading(deps) {
     audit({ kind: 'ai', action: kind.slice(0, 40), provider: used, bytes: JSON.stringify(payload).length });
     return { text: r.text, provider: used };
   }
-  async function analyse(token) {
-    const inst = tokenMap.get(Number(token)); if (!inst) throw new Error('Unknown instrument');
-    const c = await history(token, 'day', 250).catch(() => []); const m = await history(token, '5minute', 5).catch(() => []);
-    const closes = c.map((x) => x.close); const t = lastTick.get(Number(token));
-    const data = { symbol: inst.tradingsymbol, exchange: inst.exchange, ltp: t && t.last_price, changePct: t && t.change_pct, daily: { last5: c.slice(-5), sma20: ind.last(ind.sma(closes, 20)), sma50: ind.last(ind.sma(closes, 50)), ema200: ind.last(ind.ema(closes, 200)), rsi14: ind.last(ind.rsi(closes)), macdHist: ind.last(ind.macd(closes).hist), atr14: ind.last(ind.atr(c)), supertrendDir: ind.last(ind.supertrend(c).dir), high52: Math.max(...c.map((x) => x.high)), low52: Math.min(...c.map((x) => x.low)) }, intraday5m: { rsi: ind.last(ind.rsi(m.map((x) => x.close))), vwap: ind.last(ind.vwap(m)) }, depth: t && t.depth ? depth.analyse(t) : null };
-    return { ...(await aiAsk(`Analyse ${inst.tradingsymbol}`, data)), data };
+  const pendingBriefs = new Map();
+  function analyse(token) {
+    const key = Number(token);
+    if (pendingBriefs.has(key)) return pendingBriefs.get(key);
+    const task = buildMarketBrief(key).finally(() => pendingBriefs.delete(key));
+    pendingBriefs.set(key, task);
+    return task;
+  }
+
+  async function buildMarketBrief(token) {
+    const inst = tokenMap.get(token);
+    if (!inst) throw new Error('Unknown instrument');
+    const [daily, intraday] = await Promise.all([
+      history(token, 'day', 45).catch(() => []),
+      history(token, '5minute', 7).catch(() => []),
+    ]);
+    const at = now();
+    const data = marketBrief({
+      instrument: inst, at, session: market.status(at, inst.exchange), daily, intraday,
+      tick: lastTick.get(token), simulated: token >= 9000000,
+    });
+    const result = { data, text: '', provider: null };
+    const prov = aiOn() && activeProvider();
+    if (!data.quote && !data.daily && !data.intraday) {
+      return { ...result, note: 'No market data is available. For live symbols, check the Kite connection and historical data access.' };
+    }
+    if (!prov) return { ...result, note: 'Turn on AI mode and connect a provider for an explanation of this snapshot.' };
+    try {
+      const reply = await providers.chat(prov, null, [
+        { role: 'system', content: BRIEF_PROMPT },
+        { role: 'user', content: JSON.stringify(data) },
+      ], { temperature: 0.2, maxTokens: 400, timeoutMs: 20000, public: true });
+      const provider = (reply.via && reply.via.name) || prov.name;
+      const text = briefCommentary(reply.text);
+      audit({ kind: 'ai', action: 'market brief', provider, accepted: !!text });
+      return text ? { ...result, text, provider } : { ...result, note: 'The AI did not return an explanation suitable for this brief.' };
+    } catch {
+      return { ...result, note: 'AI commentary is unavailable for this snapshot.' };
+    }
   }
 
   // ---------- proposals (AI may only propose) ----------
@@ -1299,7 +1365,7 @@ function createTrading(deps) {
     charges: (o) => charges.calc(o), positionSize: (o) => charges.positionSize(o), thinCap: (o) => universe.thinCap(o),
     backtest: async ({ rule, interval, days, slippagePct }) => { const inst = findSym(rule.exchange, rule.tradingsymbol); if (!inst) throw new Error('Pick a symbol'); const c = await history(inst.instrument_token, interval || 'day', days || 365); return backtest.run(c, rule, { slippagePct, exchange: inst.exchange }); },
     optionChain: async ({ name, expiry }) => { const ch = options.chainInstruments(instruments, String(name || '').toUpperCase(), expiry); if (!ch.list.length) throw new Error('No options found (log in so the instrument list loads).'); const strikes = ch.list; const q = await quotes(strikes.map((i) => `${i.exchange}:${i.tradingsymbol}`)); let spot = null; try { const sq = await kite.ltp([name === 'NIFTY' ? 'NSE:NIFTY 50' : name === 'BANKNIFTY' ? 'NSE:NIFTY BANK' : 'NSE:' + name]); spot = Object.values(sq)[0].last_price; } catch { spot = null; } return { ...options.build(strikes, q, spot), expiries: ch.expiries, expiry: ch.expiry, spot }; },
-    journal: () => ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
+    journal: (options = {}) => options.executionReview ? reviewSession(!!options.explain) : ({ entries: S.journal.slice(-1000), stats: journal.stats(S.journal) }),
     journalAdd: (e) => { addJournal({ ts: now(), mode: S.mode, ...e, source: 'manual' }); return true; },
     journalExport: async () => { const r = await dialog.showSaveDialog(twin, { title: 'Export trade journal', defaultPath: `jiv-journal-${market.ist(now()).date}.csv`, filters: [{ name: 'CSV', extensions: ['csv'] }] }); if (r.canceled || !r.filePath) return { canceled: true }; fs.writeFileSync(r.filePath, journal.toCsv(S.journal)); return { file: r.filePath }; },
     preopenScan: (o) => preopenScan(o || {}), eodScan: (o) => eodScan(o || {}),

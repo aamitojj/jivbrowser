@@ -135,6 +135,35 @@ async function run(ctx) {
     const v3 = await evalPage('window.__readState()');
     step('UI flow did not submit', !v3.submitted);
     await shot('ui-chrome.png');
+    // Combined QA: real Chromium capture and file generation against an offline fixture.
+    try {
+      await evalPage(`(() => { const block = document.createElement('div'); block.id = 'qa-export-fixture';
+        block.style.marginTop = '2000px'; block.innerHTML = '<p>End-to-end export marker</p><table><tr><td>=1+2</td><td>Second cell</td></tr></table><input value="secret-export-marker">';
+        document.body.appendChild(block); })()`);
+      const capture = await uiEval("window.aib.invoke('pageExport:scan')");
+      const dialog = require('electron').dialog;
+      const original = dialog.showSaveDialog;
+      const read = async (format) => {
+        const target = path.join(outDir, 'qa-export.' + format);
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
+        try {
+          const saved = await uiEval("window.aib.invoke('pageExport:use', " + JSON.stringify({ id: capture.id, format }) + ")");
+          if (!saved) throw new Error('No file saved');
+          return fs.readFileSync(target);
+        } finally { dialog.showSaveDialog = original; }
+      };
+      const zip = require('jszip');
+      const doc = await zip.loadAsync(await read('docx'));
+      const xlsx = await zip.loadAsync(await read('xlsx'));
+      const pdf = await read('pdf');
+      const attachment = await uiEval("window.aib.invoke('pageExport:use', " + JSON.stringify({ id: capture.id, format: 'chat' }) + ")");
+      const raw = ctx.files.get(attachment.id).text;
+      step('Page export captures below-fold text and keeps input values out of AI attachment', raw.includes('End-to-end export marker') && !raw.includes('secret-export-marker'));
+      step('Page export saves Word, Excel and a native Chromium PDF', (await doc.file('word/document.xml').async('string')).includes('End-to-end export marker') && (await xlsx.file('xl/workbook.xml').async('string')).includes('Table 1') && pdf.subarray(0, 5).toString() === '%PDF-');
+      ctx.files.remove(attachment.id);
+      await evalPage("document.querySelector('#qa-export-fixture').remove()");
+    } catch (e) { step('Page export end to end', false, e.message); }
+
 
     // ================= v0.2: files, import, self-collection, updates, checklist, templates =================
     const ff = path.join(fixtures, 'files');

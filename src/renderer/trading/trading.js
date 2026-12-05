@@ -339,15 +339,38 @@
     const box = (k, l) => h('label', {}, h('input', { type: 'checkbox', checked: !!IND[k], onchange: async (e) => { IND[k] = e.target.checked; if (k === 'pivots' && IND.pivots && !V.chart.levels) { const d = await safe(T.invoke('stock', { exchange: i.exchange, tradingsymbol: i.tradingsymbol })); const p = d && d.pivots; V.chart.levels = p ? [['R2', p.R2, '#14a06b'], ['R1', p.R1, '#14a06b'], ['P', p.P, '#868e96'], ['S1', p.S1, '#e5484d'], ['S2', p.S2, '#e5484d']].map(([title, price, color]) => ({ title, price, color })) : []; } redraw(); } }), l);
     const osc = sel([['rsi', 'RSI 14'], ['macd', 'MACD']], IND.osc); osc.addEventListener('change', () => { IND.osc = osc.value; redraw(); });
     V.chart.levels = null;
-    root.append(symHeader([h('button', { onclick: () => analyseAI(i) }, 'AI: analyse'), h('button', { onclick: () => go('intel') }, 'Trade setup →')]),
+    root.append(symHeader([h('button', { onclick: () => analyseAI(i) }, 'Market brief'), h('button', { onclick: () => go('intel') }, 'Trade setup →')]),
       card(null, h('div', { class: 'row', style: 'margin-top:0' }, iv, box('ema20', 'EMA 20'), box('ema50', 'EMA 50'), box('sma20', 'SMA 20'), box('sma50', 'SMA 50'), box('bb', 'Bollinger'), box('vwap', 'VWAP'), box('st', 'Supertrend'), box('pivots', 'Pivot levels'), osc), chartEl, rsiEl));
     await redraw();
     V.chart.onTicks = () => { updHdr(); if (ch) ch.update(S.ticks.get(i.instrument_token)); };
     V.chart.onSelect = () => render();
   };
   async function analyseAI(i) {
-    const d = h('pre', {}, 'Asking your AI provider (market data only – no keys, no account data)…'); showModal(`AI analysis – ${i.tradingsymbol}`, d);
-    try { const r = await T.invoke('analyse', { token: i.instrument_token }); d.textContent = `${r.text}\n\n(${r.provider}) Ideas, not investment advice.`; } catch (e) { d.textContent = errText(e); }
+    const body = h('div', { role: 'status' }, 'Loading market snapshot…');
+    showModal(`Market brief – ${i.tradingsymbol}`, body);
+    try {
+      const { data, text, provider, note } = await T.invoke('analyse', { token: i.instrument_token });
+      const time = (ts) => ts == null ? 'Unavailable' : new Date(ts).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }) + ' IST';
+      const money = (n) => n == null ? 'Unavailable' : inr(n);
+      const { quote, daily, intraday } = data;
+      put(body,
+        h('p', { class: 'mut' }, `${data.exchange} · ${data.session} · ${data.source} · Snapshot ${time(data.at)}`),
+        card('Latest quote', quote
+          ? h('div', {}, h('b', {}, money(quote.price)), ` · ${quote.status}`,
+            h('div', {}, `Exchange time ${time(quote.timestamp)} · Last trade ${time(quote.lastTrade)}`))
+          : h('div', {}, 'No quote available.')),
+        card('Daily chart', daily
+          ? h('div', {}, `Latest candle ${daily.date} · Close ${money(daily.close)} · SMA 20 ${money(daily.sma20)}`,
+            h('div', {}, `Range across ${daily.count} daily candles ${money(daily.rangeLow)} to ${money(daily.rangeHigh)}`))
+          : h('div', {}, 'No daily history available.')),
+        card('Five-minute chart', intraday
+          ? h('div', {}, `${intraday.count} completed bars · ${time(intraday.firstBar)} to ${time(intraday.through)}`,
+            h('div', {}, `RSI 14 ${intraday.rsi14 ?? 'Unavailable'} · VWAP for the available bars ${money(intraday.vwap)}`))
+          : h('div', {}, 'No completed intraday bars available.')),
+        text ? card('AI explanation', h('p', {}, text), h('div', { class: 'mut' }, provider)) : h('p', { class: 'mut' }, note));
+    } catch (e) { body.textContent = errText(e); }
   }
 
   V.depth = async (root) => {
@@ -368,6 +391,24 @@
     // v0.12 QA round 2 (#6): Price = the order's limit / trigger; Avg. price only once something is filled
     const orderPx = (o) => { const lim = Number(o.price) > 0 ? J.rupee(o.price) : null; const trg = Number(o.trigger_price) > 0 ? 'trg ' + J.rupee(o.trigger_price) : null; return o.order_type === 'MARKET' ? 'MKT' : o.order_type === 'SL-M' ? (trg || '–') : [lim, trg].filter(Boolean).join(' · ') || '–'; };
     const oRow = (o, canCancel) => h('tr', {}, h('td', { class: 'mut' }, orderTime(o)), h('td', {}, h('span', { class: 'tag ' + (o.transaction_type === 'BUY' ? 'off' : 'hi') }, o.transaction_type)), h('td', {}, o.tradingsymbol, h('small', { class: 'mut' }, ' ' + (o.exchange || ''))), h('td', {}, o.product), h('td', { class: 'n' }, `${o.filled_quantity || 0} / ${o.quantity}`), h('td', { title: /^SL/.test(o.order_type) ? J.entryText(o, o.transaction_type) : null }, o.order_type + (o.variety === 'amo' ? ' · AMO' : ''), o.order_type === 'SL' ? h('div', { class: 'mut sm otx' }, J.entryText(o, o.transaction_type) + (o.variety === 'amo' ? ' · AMO: Zerodha sends it at 09:15' : '')) : null), h('td', { class: 'n' }, orderPx(o)), h('td', { class: 'n' }, Number(o.filled_quantity) > 0 && Number(o.average_price) > 0 ? J.rupee(o.average_price) : '–'), h('td', {}, h('span', { class: 'tag ost ' + (o.status === 'COMPLETE' ? 'pos' : o.status === 'REJECTED' || o.status === 'CANCELLED' ? 'neg' : ''), 'data-oid': o.order_id }, o.status), o.status_message ? h('div', { class: 'mut', style: 'font-size:11px' }, o.status_message) : null), h('td', { class: 'mut' }, o.tag || ''), h('td', { class: 'acts' }, canCancel ? [h('button', { title: 'Change price / trigger / qty', onclick: () => J.modifyOrder(o) }, 'Modify'), h('button', { onclick: async (e) => { const b = e.currentTarget; const st = b.closest('tr').querySelector('.tag.ost'); b.disabled = true; if (st) st.textContent = 'cancelling…'; const c0 = performance.now(); try { await T.invoke('cancelOrder', { id: o.order_id, variety: o.variety }); if (st) { st.textContent = `CANCELLED · ${Math.round(performance.now() - c0)} ms`; st.className = 'tag ost neg'; } } catch (er) { b.disabled = false; if (st) st.textContent = o.status; toast(errText(er), 'err'); } } }, 'Cancel')] : null));
+    root.append(h('button', { onclick: async () => {
+      const body = h('div', { role: 'status' }, 'Loading executions…');
+      showModal('End-of-day execution review', body);
+      const draw = async (explain) => {
+        try {
+          const review = await T.invoke('journal', { executionReview: true, explain });
+          const fmt = (value) => value == null ? 'Unavailable' : inr(value);
+          const lines = review.rows.map((x) => h('p', {}, h('b', {}, x.symbol + ' · ' + x.side),
+            ` · Filled ${x.qty}/${x.requested} · Reference ${fmt(x.expected)} · Average fill ${fmt(x.actual)} · Slippage ${fmt(x.slip)} · Estimated charges ${fmt(x.fees)}`));
+          put(body, h('b', {}, review.mode.toUpperCase() + ' · ' + review.date + ' IST'),
+            h('p', {}, 'Reference is the recorded limit, trigger or placement quote. Positive slippage is an extra cost. Charges are equity estimates.'),
+            ...lines, !lines.length ? h('p', {}, 'No filled orders for this session.') : null,
+            review.note ? h('p', {}, review.note) : null,
+            lines.length && !explain ? h('button', { onclick: (e) => { e.currentTarget.disabled = true; draw(true); } }, 'Explain execution quality with AI') : null);
+        } catch (e) { body.textContent = errText(e); }
+      };
+      await draw(false);
+    } }, 'End-of-day execution review'));
     const heads = ['Time', 'Type', 'Instrument', 'Product', 'Qty', 'Order', 'Price', 'Avg. price', 'Status', 'Tag', ''];
     // v0.12 QA (#6): a plan's SL / target legs sit under their entry as pending child rows until the entry fills
     const legRows = (b) => b.legs.map((l) => h('tr', { class: 'child' }, h('td', { class: 'mut' }, '└'), h('td', {}, h('span', { class: 'tag ' + (l.transaction_type === 'BUY' ? 'off' : 'hi') }, l.transaction_type)), h('td', {}, l.label, h('small', { class: 'mut' }, ' ' + b.tradingsymbol)), h('td', {}, b.product), h('td', { class: 'n' }, `0 / ${l.quantity}`), h('td', {}, l.order_type), h('td', { class: 'n' }, l.role === 'sl' ? 'trg ' + J.rupee(l.trigger_price) : J.rupee(l.price)), h('td', { class: 'n' }, '–'), h('td', {}, h('span', { class: 'tag ost wait' }, b.status)), h('td', { class: 'mut' }, 'plan'), h('td', {})));

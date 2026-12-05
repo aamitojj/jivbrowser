@@ -169,7 +169,7 @@ function buildChatMessages({ history = [], userText, page, kbContext, kbHits = [
     ctx.push(`ATTACHED FILES (${files.length}):\n` + files.map((f) => {
       const n = Math.max(1500, Math.min(12000, Math.floor(budget / files.length)));
       budget -= Math.min(n, f.text.length);
-      return `File "${f.name}" (${f.kind}${f.docType ? ', looks like: ' + f.docType : ''}${f.warnings && f.warnings.length ? ', notes: ' + f.warnings.join(' ') : ''}):\n` + wrapUntrusted('file:' + String(f.name).replace(/["<>]/g, ''), f.text, n);
+      return `File "${f.name}" (${f.kind}${f.docType ? ', looks like: ' + f.docType : ''}${f.warnings && f.warnings.length ? ', notes: ' + f.warnings.join(' ') : ''}${f.text.length > n ? ', excerpt: attachment exceeds context budget' : ''}):\n` + wrapUntrusted('file:' + String(f.name).replace(/["<>]/g, ''), f.text, n);
     }).join('\n\n'));
   }
   if (updateStatus) ctx.push(`UPDATE STATUS: ${updateStatus}`);
