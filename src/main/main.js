@@ -1862,7 +1862,7 @@ function registerIpc() {
   handle('agent:clear', async () => { const t = activeTab(); if (t) await bridge.clearHighlights(t.view.webContents); });
   handle('agent:click', ({ bid, confirmed }) => click(bid, confirmed));
   handle('agent:focus', async (fid) => { const t = activeTab(); if (t) await bridge.focusField(t.view.webContents, fid); });
-  handle('help:guide', ({ query } = {}) => query == null ? jivHelp.guideDirectory() : jivHelp.findGuide(query));
+  handle('help:guide', ({ query, previousId, previousStep } = {}) => query == null ? jivHelp.guideDirectory() : jivHelp.findGuide(query, previousId, previousStep));
   handle('chat:send', (o) => chatSend(o));
   // chat order tickets: only the dock renderer (sender-checked) with a real click (isTrusted + recent input event on win)
   handle('trading:chatConfirm', (o) => trading.dock.confirm({ id: o && o.id, nonce: o && o.nonce, isTrusted: !!(o && o.isTrusted), parent: win }));
