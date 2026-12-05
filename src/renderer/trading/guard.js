@@ -22,6 +22,7 @@
     if (f.tagName === 'INPUT' && NON_TEXT.test(f.type || '')) return false;
     return true;
   }
+  const ownsHotkeys = (el) => !!el?.closest?.('[data-local-hotkeys]');
   const printable = (e) => !!e && typeof e.key === 'string' && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
   /** Hotkey gate. Feed it every keydown (capture phase) with note(); ask allow() before acting on a hotkey.
       allow() is false when the key target OR the focused element is editable, while composing (IME), and for `quietMs`
@@ -37,7 +38,7 @@
       allow(e, active) {
         if (!e) return false;
         if (e.isComposing || e.keyCode === 229) return false;
-        if (isTypingTarget(e.target) || isTypingTarget(active)) return false;
+        if (isTypingTarget(e.target) || isTypingTarget(active) || ownsHotkeys(e.target) || ownsHotkeys(active)) return false;
         if (typedAt && now() - typedAt < quietMs) { if (printable(e)) typedAt = now(); return false; } // keep swallowing while the burst continues
         return true;
       },

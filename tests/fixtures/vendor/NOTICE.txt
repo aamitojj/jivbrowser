@@ -1,6 +1,0 @@
-Test fixtures only (not shipped in the app). All MIT licensed:
-- jQuery 3.7.1 (OpenJS Foundation)
-- select2 4.0.13
-- jQuery UI 1.14.1 (OpenJS Foundation)
-- react-select 5.10.2 + React 18 / react-dom 18 (Meta) + emotion, bundled with esbuild
-- react/react-dom production UMD (Meta)

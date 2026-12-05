@@ -37,6 +37,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm test
+      - name: Verify Trading panel in Electron
+        if: github.event_name == 'pull_request' && github.head_ref == 'feature/jiv-trade-stock-study' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          AIB_SMOKE_ONLY: trading
+          AIB_SBEF_TRADING: '1'
+        run: |
+          env -u ELECTRON_SKIP_BINARY_DOWNLOAD node node_modules/electron/install.js
+          npm run smoke
 
   build-windows:
     name: Test & build (windows)

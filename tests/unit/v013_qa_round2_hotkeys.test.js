@@ -29,7 +29,7 @@ class El extends Node_ {
   contains(n) { for (let x = n; x; x = x.parentElement) if (x === this) return true; return false; }
   focus() { if (!this.isConnected) return; this.doc.activeElement = this; this.dispatchEvent(new Ev('focus')); }
   blur() { if (this.doc.activeElement === this) { this.doc.activeElement = this.doc.body; this.dispatchEvent(new Ev('blur')); } }
-  closest(sel) { const parts = sel.split(',').map((s) => s.trim()); for (let n = this; n; n = n.parentElement) for (const p of parts) { if (/^[a-z]+$/i.test(p) && n.tagName === p.toUpperCase()) return n; const m = /^\[(\w+)="?([^"\]]*)"?\]$/.exec(p); if (m && n.attrs && (n.attrs[m[1]] === m[2] || (m[2] === '' && m[1] in n.attrs))) return n; } return null; }
+  closest(sel) { const parts = sel.split(',').map((s) => s.trim()); for (let n = this; n; n = n.parentElement) for (const p of parts) { if (/^[a-z]+$/i.test(p) && n.tagName === p.toUpperCase()) return n; const m = /^\[([\w-]+)(?:="?([^"\]]*)"?)?\]$/.exec(p); if (m && n.attrs && (m[1] in n.attrs && (m[2] === undefined || n.attrs[m[1]] === m[2]))) return n; } return null; }
   setSelectionRange() {}
 }
 function makeDoc() { const doc = { activeElement: null, listeners: {} }; doc.body = new El('body', doc); doc.documentElement = new El('html', doc); doc.activeElement = doc.body; doc.createElement = (t) => new El(t, doc); doc.createTextNode = (t) => new Text(t); return doc; }
@@ -149,4 +149,16 @@ test('trading.js wiring: capture-phase keydown/pointerdown feed the gate; every 
   assert.match(TR, /restoreFocus\(focusSnap, document\)/);
   assert.match(scalp, /never rebuild the form/);
   assert.doesNotMatch(read('src/renderer/trading/ui.js'), /inp\.focus\(\);\s*\n\s*\};/, 'pick() no longer calls focus() unconditionally');
+});
+
+test('floating chat controls own their shortcuts even when focus is on a button', () => {
+  const d = makeDoc();
+  const region = d.createElement('section');
+  region.setAttribute('data-local-hotkeys', '');
+  const button = d.createElement('button');
+  region.append(button); d.body.append(region);
+  const guard = G.createHotkeyGuard();
+  assert.equal(guard.allow(key(button, 'b'), d.body), false);
+  assert.equal(guard.allow(key(d.body, 's'), button), false);
+  assert.equal(guard.allow(key(d.body, 'b'), d.body), true);
 });

@@ -78,7 +78,7 @@
   }
 
   function mount() {
-    launcher = h('button', { class: 'ask-launch pri', 'aria-expanded': 'false', 'aria-controls': 'ask-panel',
+    launcher = h('button', { class: 'ask-launch pri', 'data-local-hotkeys': '', 'aria-expanded': 'false', 'aria-controls': 'ask-panel',
       onclick: () => toggle() }, 'Ask Jiv');
     log = h('div', { class: 'ask-log', role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite' });
     input = h('textarea', { class: 'ask-in', rows: 2, maxlength: 2000, placeholder: 'Ask a question or enter a trade command',
@@ -89,7 +89,7 @@
         }
       } });
     sendButton = h('button', { class: 'pri', onclick: (e) => { if (e.isTrusted) send(input.value); } }, 'Send');
-    panel = h('section', { id: 'ask-panel', class: 'ask-panel', hidden: true, 'aria-labelledby': 'ask-title',
+    panel = h('section', { id: 'ask-panel', class: 'ask-panel', 'data-local-hotkeys': '', hidden: true, 'aria-labelledby': 'ask-title',
       onkeydown: (e) => { if (e.key === 'Escape') { e.stopPropagation(); toggle(false); } } },
     h('header', { class: 'ask-head' }, h('strong', { id: 'ask-title' }, 'Ask Jiv'),
       h('button', { class: 'ask-close', 'aria-label': 'Close Ask Jiv', onclick: () => toggle(false) }, '×')),

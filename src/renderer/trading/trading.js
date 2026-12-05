@@ -719,7 +719,7 @@
   document.addEventListener('pointerdown', () => hotGuard.pointer(), true);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (closeModal() || closeDrawer()) e.preventDefault(); return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || hasModal() || e.target.closest?.('.ask-panel, .ask-launch') || !J.hotkeyOK(e)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || hasModal() || !J.hotkeyOK(e)) return;
     const k = e.key.toLowerCase();
     if (k === 'b' || k === 's') { const it = S.selected || wlItems()[Math.max(0, wlSel)]; if (it) { e.preventDefault(); openOrder(it, k === 'b' ? 'BUY' : 'SELL'); } }
     else if (e.key === 'x' && !e.shiftKey && S.tab === 'positions') { e.preventDefault(); J.exitSelected(e.isTrusted); }
