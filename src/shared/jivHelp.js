@@ -169,6 +169,17 @@ function findGuide(query, previousId = '', previousStep = 0) {
   if (topic) return topic;
   const previous = GUIDES.find(({ id }) => id === previousId);
   if (!previous) return null;
+  if (previous.id === 'kite' && /^(?:please )?(?:(?:(?:can|could|would) (?:you|jiv) )?(?:(?:add|connect|set up|open) (?:it|this|that|the setup)|set (?:it|this|that) up)(?: for me)?|where (?:do i|can i|should i) (?:enter|paste|add) (?:it|them|the (?:keys?|api key|api secret)))(?: please)?$/.test(value)) {
+    return {
+      id: previous.id,
+      title: previous.title,
+      steps: [
+        'Choose Open Zerodha setup below.',
+        'Enter your Kite API key and API secret in the setup form. Keep both out of chat.',
+        'Choose Save keys, then Connect / Login with Kite. Use Test connection to verify the session.',
+      ],
+    };
+  }
   const numbered = /^(?:please )?(?:show|explain|repeat|go to)?\s*(?:me )?step (1|2|3|one|two|three)$/.exec(value);
   const next = /^(?:(?:and )?(?:what(?:'s| is) (?:the next step|next)|what (?:do i|should i) do next)|next step|then what)$/.test(value);
   if (!numbered && !next) return null;
