@@ -32,7 +32,7 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
     const accepted = await until("window.J.S.ST?.disclaimerAccepted && !document.querySelector('#view .disclaimer')");
     step('Trading disclaimer is accepted before navigation', accepted);
     await go('planner');
-    const armedPanel = await until("document.querySelector('#view').innerText.includes('Armed trades')");
+    const armedPanel = await until("[...document.querySelectorAll('#view h3')].some((heading) => heading.offsetParent && heading.textContent === 'Armed trades')");
     step('Planner renders the Armed trades panel', armedPanel,
       await js("({ tab: window.J.S.tab, rendered: document.querySelector('#view').dataset.view, text: document.querySelector('#view').innerText.slice(0, 400) })"));
     await realClick('.ask-launch');
