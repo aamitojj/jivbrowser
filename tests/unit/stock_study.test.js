@@ -44,3 +44,15 @@ test('next-session selection compares relative volume across share prices using 
     assert.equal(volumeCandidate(inst, candles.slice(2), '2026-11-21'), null);
   }
 });
+
+test('automation requires volume above both baselines and handles unordered or duplicate session data', () => {
+  const { volumeCandidate } = require('../../src/shared/trading/tomorrow');
+  const inst = { exchange: 'NSE', tradingsymbol: 'TEST' };
+  const bars = Array.from({ length: 21 }, (_, i) => ({ time: Date.UTC(2026, 10, i + 1) / 1000, close: i === 20 ? 101 : 100, volume: i < 10 ? 100 : 200 }));
+  const pick = (rows) => volumeCandidate(inst, rows, '2026-11-21');
+  assert.equal(pick(bars), null);
+  bars[20].volume = 300;
+  assert.equal(pick([...bars].reverse()).recentVolume, 1.5);
+  assert.equal(pick([...bars, bars[20]]), null);
+  assert.equal(pick([{ ...bars[0], volume: 0 }, ...bars.slice(1)]), null);
+});

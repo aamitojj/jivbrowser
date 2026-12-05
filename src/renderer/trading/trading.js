@@ -597,7 +597,7 @@
     if (pick && pick.forDate >= new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })) {
       const stock = pick.candidate;
       root.append(card('Stock selected for ' + pick.forDate, stock
-        ? stock.exchange + ' · ' + stock.symbol + ' · close ' + inr(stock.close) + ' · volume ' + stock.relativeVolume.toFixed(2) + '× its 20-session average'
+        ? stock.exchange + ' · ' + stock.symbol + ' · close ' + inr(stock.close) + ' · volume ' + stock.relativeVolume.toFixed(2) + '× its 20-session average' + (Number.isFinite(stock.recentVolume) ? ' · ' + stock.recentVolume.toFixed(2) + '× its 10-session average · close up ' + stock.changePct.toFixed(2) + '%' : '')
         : 'No stock qualified on ' + pick.session + '.'));
     }
     const c = tomorrow.cues || {};
