@@ -113,8 +113,7 @@ body.hud .msg.assistant { background: #0d0f13; color: var(--hud-ink); border: 1p
 body.hud .msg.warn { background: #1d1708; color: #ffd27a; border-radius: 0; }
 body.hud .msg.system { color: var(--hud-mut); }
 body.hud .msg .actions button { background: #181b22; color: var(--hud-ink); }
-body.hud #quick button, body.hud .chip { background: #0d0f13; color: #d4d9de; border-color: var(--hud-line); border-radius: 0; }
-body.hud #quick button:hover { border-color: var(--hud-acc); color: #fff; }
+body.hud .chip { background: #0d0f13; color: #d4d9de; border-color: var(--hud-line); border-radius: 0; }
 body.hud .dtabs { background: #0b0d10; border: 1px solid var(--hud-line); border-radius: 0; }
 body.hud .dtabs button { color: var(--hud-mut); border-radius: 0; clip-path: none; text-transform: uppercase; letter-spacing: .8px; }
 body.hud .dtabs button.on { background: var(--hud-acc-bg); color: #fff; box-shadow: inset 0 -2px 0 var(--hud-acc); }
