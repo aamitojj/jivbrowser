@@ -106,6 +106,24 @@ function parse(text) {
   m = t.match(REJECT_RE); if (m) return { intent: 'reject', ticketId: m[3] ? m[3].toUpperCase() : undefined };
   const oneLine = !/[\r\n]/.test(t) && t.length <= MAX_ORDER_TEXT;
   if (/^(help|\?|trading help|what can you do( in trading)?|commands)\s*\??$/i.test(t)) return { intent: 'help' };
+  const nav = low.match(/^(?:open|go to)\s+(dashboard|chart|orders|positions|holdings|stock study|plan tomorrow|planner|daily goal|scanner|trade settings)[.!]?$/);
+  if (oneLine && nav) {
+    const view = { dashboard: 'dash', chart: 'chart', 'stock study': 'study', 'plan tomorrow': 'tomorrow',
+      'daily goal': 'goal', 'trade settings': 'settings' }[nav[1]] || nav[1];
+    return { intent: 'navigate', view, label: nav[1] };
+  }
+  if (oneLine) {
+    const goal = low.match(/^(?:please\s+)?(?:i (?:want|need)\s+|aim for\s+|plan for\s+|target\s+)?(?:a\s+)?(?:(?:net\s+)?profit(?:\s+goal|\s+target)?(?:\s+of)?\s+)?(?:₹|rs\.?|inr)?\s*(\d{1,7}(?:\.\d{1,2})?)\s*(?:rupees?|inr)?\s*(?:in\s+)?(?:net\s+)?(?:profit\s*)?(today|tomorrow|next session)(?:\s+(?:for|on)\s+((?:nse:|bse:)?[a-z][a-z0-9&_.-]{0,39}))?(?:[,;]?\s+with\s+(?:a\s+)?(?:max(?:imum)?\s+loss|risk(?:\s+budget)?)(?:\s+of)?\s*(?:₹|rs\.?|inr)?\s*(\d{1,7}(?:\.\d{1,2})?))?\s*[.!?]*$/);
+    if (goal && /\b(profit|target|aim|plan)\b/.test(low))
+      return { intent: 'profit_goal', profit: n(goal[1]), when: goal[2], symbol: goal[3]?.toUpperCase(), risk: n(goal[4]) };
+    const news = t.match(/^(?:show\s+(?:me\s+)?|check\s+)?(?:latest\s+)?(?:news|filings)\s+(?:for|on)\s+((?:NSE:|BSE:)?[A-Z][A-Z0-9&_.-]{0,39})[.!?]*$/i);
+    if (news) {
+      const [exchange, symbol] = (news[1].includes(':') ? news[1] : 'NSE:' + news[1]).toUpperCase().split(':');
+      return { intent: 'stock_news', exchange, symbol };
+    }
+    if (/^(?:show (?:me )?|list (?:my )?|what are my )?(?:open orders|positions|holdings)[.!?]*$/.test(low))
+      return { intent: 'account_view', view: low.match(/(open orders|positions|holdings)/)[1] };
+  }
   // place / execute ideas shown earlier
   m = low.match(/\b(?:place|execute|exec|take|buy|sell|lagao|laga do|go with|book|do)\b.*?\bideas?\s*(?:no\.?|number|#)?\s*(\d{1,2}(?:\s*(?:,|and|&|\+)\s*\d{1,2})*)/) || low.match(/^ideas?\s*#?\s*(\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*)\s*(?:lagao|laga do|kar do|karo|place|execute|le lo|lelo)\b/);
   if (m && oneLine) return { intent: 'place_ideas', which: [...new Set(m[1].split(/\s*(?:,|and|&|\+)\s*/).map(Number))].filter((x) => x >= 1 && x <= 20) };

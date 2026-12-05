@@ -1,3 +1,15 @@
+## 0.13.3 — 5 Dec 2026
+
+### Jiv Trade
+- Add Stock Study CSV import, local daily charts, research and next-session stock selection.
+- Prepare news-reviewed pre-market plans and recheck queued entries before the open.
+- Add Fast Entry with immediate-or-cancel limit orders, fill-sized protection and an Armed Trades status panel.
+- Bring Ask Jiv to a floating panel for general AI questions, trade planning and navigation.
+
+### AI settings
+- Track reported and estimated token usage, set per-provider daily budgets and manage adaptive routing.
+- Show active AI requests in Browser and Trade.
+
 ## 0.13.2 — 5 Dec 2026
 
 ### Jiv Trade

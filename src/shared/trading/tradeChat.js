@@ -25,6 +25,8 @@ const HARD_REFUSAL = /confirm" inside|both BUY and SELL|could not tell which sto
 const HELP = [
   'I can suggest trades in simple words and place orders when you tell me to (you always confirm first).',
   '• Ideas: "what should I buy today?", "ideas for tomorrow", "smallcap ideas", "should I buy TATAPOWER?"',
+  '• Goal plan: "I want ₹2,000 profit today" or "Plan for ₹3,000 profit tomorrow for NSE:INFY with max loss ₹500".',
+  '• Account: "show open orders", "show positions", "show holdings", "check news for INFY".',
   '• Orders: "buy 10 TATAPOWER at 412 sl 405 target 430", "sell 50 IRFC at market", "buy 5 infy below 1450 with stoploss 1420 tomorrow"',
   '• After ideas: "place idea 2" or "execute these" (one combined ticket)',
   '• Manage: "cancel order 2410…", "cancel all orders", "exit all positions", "square off INFY", "modify SL to 400"',
@@ -45,16 +47,30 @@ class TradeChat {
    * One user chat message. Returns null when the dock should handle it as normal (non-trading) chat.
    * @param {{text:string, surface:'dock'|'trading', origin:'user'|'ai'|'page', userInput:boolean}} m
    */
-  async handle({ text, surface = 'dock', origin = 'user', userInput = false } = {}) {
+  async handle({ text, surface = 'dock', origin = 'user', userInput = false, context } = {}) {
     if (origin !== 'user') return { text: 'Only messages you type can start trading actions.', trade: { kind: 'error' } };
     let p = P.parse(text);
-    if (p.intent === 'none' && !p.reason && this.d.aiExtract && String(text).length <= P.MAX_ORDER_TEXT && ORDERISH.test(text)) {
+    if (p.intent === 'none' && !p.reason && this.d.aiExtract && String(text).length <= P.MAX_ORDER_TEXT && ORDERISH.test(text) && !/^(?:what|why|how|explain|define|tell me about|can you explain)\b/i.test(String(text).trim())) {
       const words = String(text).toUpperCase().match(/[A-Z][A-Z0-9&]{1,19}/g) || [];
       p = { intent: 'order', fields: { candidates: words.filter((w) => w.length >= 3).slice(0, 12) }, errors: ['unclear wording'], strong: false, aiCandidate: true };
     }
     if (p.intent !== 'confirm' && p.intent !== 'reject') this.book.noteMessage(surface);
     const dock = surface === 'dock';
     if (dock && !(await this.relevantForDock(p, text))) return null;
+    if (!dock && p.intent === 'navigate') return { text: 'Opened ' + p.label + '.', trade: { kind: 'info', view: p.view } };
+    if (!dock && p.intent === 'none' && !p.reason && this.d.answer) {
+      const session = this.sess(surface);
+      const question = String(text || '').trim();
+      if (!question) return null;
+      const history = session.answers || [];
+      try {
+        const reply = await this.d.answer(question, history, context);
+        session.answers = [...history, { question, answer: reply.text.slice(0, 2000) }].slice(-4);
+        return { text: reply.text, provider: reply.provider, trade: { kind: 'info' } };
+      } catch (e) {
+        return { text: e.message + '\n\n' + HELP, trade: { kind: 'info' } };
+      }
+    }
     if (this.d.ready) { try { this.d.ready(); } catch { /* ignore */ } }
     if (!this.d.disclaimerAccepted()) return { text: 'Open 💹 Trading once and accept the risk disclaimer first – then I can suggest trades and prepare orders here.', trade: { kind: 'info', openTrading: true } };
     try {
@@ -62,6 +78,16 @@ class TradeChat {
         case 'confirm': return await this.confirm({ id: p.ticketId, via: 'text', surface, origin, userInput });
         case 'reject': { const t = p.ticketId ? this.book.get(p.ticketId) : this.book.latestFor(surface); if (t && this.book.cancel(t.id)) { this.audit({ action: 'ticket_cancel', id: t.id }); return { text: `OK – ticket ${t.id} cancelled. Nothing was sent.`, trade: { kind: 'info', ticketId: t.id, status: 'cancelled' } }; } return { text: 'There is no open ticket to cancel.', trade: { kind: 'info' } }; }
         case 'help': return { text: HELP, trade: { kind: 'info' } };
+        case 'profit_goal': return this.profitGoal(p, surface);
+        case 'stock_news': {
+          const inst = await this.resolve([p.symbol], p.exchange);
+          if (!inst) return { text: 'Stock not found. Use its exchange and symbol, such as NSE:INFY.', trade: { kind: 'info' } };
+          const review = await this.d.newsReview(inst);
+          const lines = review.headlines.map((h) => [h.date, h.source, h.title].filter(Boolean).join(' · '));
+          return { text: [inst.exchange + ':' + inst.tradingsymbol, review.hold, ...lines,
+            lines.length ? '' : 'No headlines returned by the configured feeds.'].filter(Boolean).join('\n'), trade: { kind: 'info' } };
+        }
+        case 'account_view': return this.accountView(p.view);
         case 'ideas': return await this.ideas(p.scope, p.side, surface);
         case 'ask_symbol': return await this.askSymbol(p, surface);
         case 'order': return await this.orderFromText(p, text, surface);
@@ -86,6 +112,30 @@ class TradeChat {
       case 'cancel_order': if (p.all) return true; return !!(await this.findOrders(p.orderId)).length;
       default: return true; // exit_all / exit_symbol / modify_sl
     }
+  }
+
+  async accountView(view) {
+    const rows = await (view === 'open orders' ? this.findOrders() : view === 'positions' ? this.d.positions() : this.d.holdings());
+    const lines = (rows || []).slice(0, 15).map((o) =>
+      [o.exchange, o.tradingsymbol, o.transaction_type, o.quantity != null ? 'qty ' + o.quantity : null, o.status, o.order_id].filter(Boolean).join(' · '));
+    return { text: this.mode().toUpperCase() + ' · ' + view + '\n' + (lines.join('\n') || 'No entries.'), trade: { kind: 'info' } };
+  }
+
+  async profitGoal(goal, surface) {
+    const p = await this.d.profitGoal(goal);
+    const c = p.candidate;
+    if (!c) return { text: p.message, trade: { kind: 'info' } };
+    const warnings = [
+      'Session ' + p.forDate + ' · ' + (p.queue ? 'queue for 09:15 IST' : 'submit during this session') + ' · ' + c.exchange,
+      'Goal ' + A.inr0(goal.profit) + ' · planned session risk ' + A.inr0(p.inputs.maxRiskDay),
+      'Estimated net profit at target ' + A.inr(c.profitAtTarget) + ' · estimated loss at stop ' + A.inr(c.lossAtStop) + ' · estimated margin ' + A.inr0(c.margin),
+      ...(c.meetsGoal ? [] : ['This trade does not reach your full profit goal at the calculated size.']),
+      ...(c.why || []), ...(c.warns || []), ...p.headlines,
+      'Fills and the actual loss are uncertain. Review this ticket before confirming.',
+    ];
+    return this.ticketReply('profit_goal', [{ side: c.side, qty: c.qty, symbol: c.symbol, exchange: c.exchange, product: c.product,
+      orderType: 'LIMIT', price: c.entry, sl: c.stop, target: c.target }],
+    surface, { request: { key: c.key, reviewId: p.reviewId, queue: p.queue }, warnings });
   }
 
   async resolve(candidates, exchange = 'NSE') {

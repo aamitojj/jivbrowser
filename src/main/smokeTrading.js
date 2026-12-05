@@ -24,9 +24,30 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   const gate = await js("[...document.querySelectorAll('button')].some(b => /I understand and accept/.test(b.textContent))");
   step('trading disclaimer gate shown', gate);
   await js("[...document.querySelectorAll('button')].find(b => /I understand and accept/.test(b.textContent)).click()");
+  const realClick = async (sel) => { const r = await js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`); if (!r) return false; await wait(150); tw.focus(); tw.webContents.focus(); tw.webContents.sendInputEvent({ type: 'mouseDown', x: r.x, y: r.y, button: 'left', clickCount: 1 }); tw.webContents.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 }); return true; };
   const st = await trading.H.state({});
   step('trading starts in paper mode', st.mode === 'paper', { mode: st.mode });
   step('PAPER badge + kill switch always visible', await js("document.querySelector('#modePill').textContent === 'PAPER' && !!document.querySelector('#killBtn').offsetParent"));
+  if (process.env.AIB_SBEF_TRADING === '1') {
+    const accepted = await until("window.J.S.ST?.disclaimerAccepted && !document.querySelector('#view .disclaimer')");
+    step('Trading disclaimer is accepted before navigation', accepted);
+    await go('planner');
+    const armedPanel = await until("[...document.querySelectorAll('#view h3')].some((heading) => heading.offsetParent && heading.textContent === 'Armed trades')");
+    step('Planner renders the Armed trades panel', armedPanel,
+      await js("({ tab: window.J.S.tab, rendered: document.querySelector('#view').dataset.view, text: document.querySelector('#view').innerText.slice(0, 400) })"));
+    await realClick('.ask-launch');
+    step('Ask Jiv opens over Planner', await until("document.querySelector('#ask-panel').hidden === false && window.J.S.tab === 'planner'"));
+    await js("document.querySelector('.ask-in').value = 'open orders'");
+    await realClick('.ask-row button');
+    step('Ask Jiv navigates without closing the conversation',
+      await until("window.J.S.tab === 'orders' && !document.querySelector('#ask-panel').hidden && document.querySelector('.ask-log').innerText.includes('Opened orders.')"));
+    await realClick('.ask-close');
+    step('Ask Jiv closes', await until("document.querySelector('#ask-panel').hidden"));
+    await realClick('.ask-launch');
+    step('Ask Jiv retains the conversation', await until("!document.querySelector('#ask-panel').hidden && document.querySelector('.ask-log').innerText.includes('Opened orders.')"));
+    step('Trading renderer reports no console errors', errors.length === 0, errors);
+    return;
+  }
   const ticked = await until("document.querySelectorAll('#wlList .wr .ltp').length > 0 && [...document.querySelectorAll('#wlList .wr .ltp')].some(e => e.textContent !== '–')", 15000);
   step('watchlist rows show live LTP from ticks', ticked);
   const virt = await js("({ rows: document.querySelectorAll('#wlList .wr').length, h: parseInt(document.querySelector('#wlSpacer').style.height) })");
@@ -107,10 +128,9 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
 
 
   // chat trading: plain-language ideas → ticket → real-click confirm (paper, demo data)
-  const realClick = async (sel) => { const r = await js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`); if (!r) return false; await wait(150); tw.focus(); tw.webContents.focus(); tw.webContents.sendInputEvent({ type: 'mouseDown', x: r.x, y: r.y, button: 'left', clickCount: 1 }); tw.webContents.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 }); return true; };
   const askSend = async (text) => { await js(`document.querySelector('.ask-in').value = ${JSON.stringify(text)}`); return realClick('.ask-row button'); };
   await go('ask', 800);
-  step('Ask Jiv tab renders', await js("!!document.querySelector('.ask-log') && !!document.querySelector('.ask-in')"));
+  step('Ask Jiv panel opens', await js("!document.querySelector('#ask-panel').hidden && !!document.querySelector('.ask-in')"));
   await askSend('What should I buy today?');
   const gotIdeas = await until("document.querySelectorAll('.ask-log .jc-idea').length > 0 || /No |nothing|no trade/i.test(document.querySelector('.ask-log').lastElementChild.innerText)", 25000);
   const ideaTxt = await js("(document.querySelector('.ask-log .jc-card') || {}).innerText || document.querySelector('.ask-log').lastElementChild.innerText");
@@ -139,6 +159,7 @@ async function runTrading(ctx, { step, shot: mainShot, outDir }) {
   step('chat order created a plan with stop-loss', trading._internals.planner.list().length > plansBefore || /order .* sent/.test(resTxt), { before: plansBefore, after: trading._internals.planner.list().length });
   await js("(() => { const c = [...document.querySelectorAll('.ask-log .jc-ticket')].pop(); if (c) c.closest('.ask-msg').scrollIntoView({ block: 'start' }); })()");
   await shot('19-chat-confirmed');
+  await realClick('.ask-close');
   const dockR = await trading.dock.message({ text: 'what should I buy today?' });
   step('dock chat routes trading questions to the deterministic advisor', !!dockR && dockR.trade && ['ideas', 'info'].includes(dockR.trade.kind), dockR && dockR.text.slice(0, 120));
   step('dock chat ignores normal questions', (await trading.dock.message({ text: 'Summarise this page' })) === null);

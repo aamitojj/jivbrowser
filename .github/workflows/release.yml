@@ -1,10 +1,11 @@
 name: Release
 
-# Only runs for NEW version tags pushed after this workflow exists (e.g. v0.4.1).
-# Existing tags/releases (v0.4.0) are never touched.
+# A version bump on main can publish a new release. Explicit version tags are also supported.
 on:
   push:
     tags: ['v*.*.*']
+    branches: [main]
+    paths: ['package.json']
 
 concurrency:
   group: release-${{ github.ref }}
@@ -28,49 +29,87 @@ jobs:
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Check release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          tag="v$version"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Invalid release version'; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$tag" != "$GITHUB_REF_NAME" ]; then echo 'Tag must match package.json'; exit 1; fi
+          else
+            previous="$(git show HEAD^:package.json | node -pe 'JSON.parse(require("fs").readFileSync(0)).version')"
+            if [ "$version" = "$previous" ]; then echo 'No version bump'; exit 0; fi
+            # Existing releases and tags stay intact when main advances.
+            status=0
+            git ls-remote --exit-code --refs origin "refs/tags/$tag" || status=$?
+            if [ "$status" = 0 ]; then echo "$tag already exists"; exit 0; fi
+            if [ "$status" != 2 ]; then exit "$status"; fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
       - name: Cache Electron / electron-builder downloads
+        if: steps.version.outputs.publish == 'true'
         uses: actions/cache@v5
         with:
           path: .cache
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
           restore-keys: electron-${{ runner.os }}-
-      - run: npm ci --no-audit --no-fund
-      - name: Check tag matches package.json version
-        shell: bash
-        run: |
-          v="$(node -p "require('./package.json').version")"
-          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $v"; exit 1; fi
-      - run: npm test
+      - if: steps.version.outputs.publish == 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.version.outputs.publish == 'true'
+        run: npm test
       - name: Find or install NSIS (makensis)
+        if: steps.version.outputs.publish == 'true'
         shell: pwsh
         run: ./.github/scripts/ensure-makensis.ps1
       - name: Write optional update-signing key
+        if: steps.version.outputs.publish == 'true'
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: ./.github/scripts/signing-key.ps1
       - name: Fetch Tor expert bundle (pinned version + SHA-256, from dist.torproject.org)
+        if: steps.version.outputs.publish == 'true'
         run: node scripts/fetch-tor.js win-x64
-      - run: npm run dist:win
-      - run: npm run dist:installer
+      - if: steps.version.outputs.publish == 'true'
+        run: npm run dist:win
+      - if: steps.version.outputs.publish == 'true'
+        run: npm run dist:installer
       - name: Remove signing key
-        if: always()
+        if: always() && steps.version.outputs.publish == 'true'
         shell: pwsh
         run: if ($env:JIV_SIGNING_KEY) { Remove-Item -Force -ErrorAction SilentlyContinue $env:JIV_SIGNING_KEY }
-      - name: Create release if missing and upload installers
+      - name: Publish Windows release
+        if: steps.version.outputs.publish == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
+          installer="dist/Jiv-Browser-Setup-${TAG#v}.exe"
+          test -s "$installer"
+          test -s "$installer.sha256"
+          test -s dist/latest.yml
           files=(dist/*.exe dist/*.zip dist/*.sha256 dist/*.sig.json dist/latest.yml)
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --title "Jiv Browser ${TAG#v}" \
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "Jiv Browser ${TAG#v}" \
+              --notes "Windows build of $TAG. Unsigned (no Windows code-signing certificate). See CHANGELOG.md."
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "Jiv Browser ${TAG#v}" \
               --notes "Windows build of $TAG. Unsigned (no Windows code-signing certificate). See CHANGELOG.md."
           fi
-          gh release upload "$TAG" "${files[@]}" --clobber

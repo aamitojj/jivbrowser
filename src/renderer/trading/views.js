@@ -20,6 +20,140 @@
     if (inst) run(); else out.replaceChildren(h('div', { class: 'mut' }, 'Pick a symbol to analyse its chart, order book, scans and news.'));
   };
 
+  V.study = async (root) => {
+    let chosen = null;
+    let loading = false;
+    const message = h('div', { class: 'mut', role: 'status' });
+    const body = h('div');
+    const progress = h('div', { class: 'mut', role: 'status' });
+    const shortlist = h('div', { class: 'mut' });
+    const watch = h('input', { type: 'checkbox', onchange: () => edit({ watchlists: watch.checked }) });
+    const alerts = h('input', { type: 'checkbox', onchange: () => edit({ alerts: alerts.checked }) });
+    const learn = h('input', { type: 'checkbox', onchange: () => edit({ learn: learn.checked }) });
+    const rank = h('input', { type: 'checkbox', onchange: () => load() });
+    const add = h('button', { class: 'pri', disabled: true, onclick: () => edit({ symbol: chosen }) }, 'Add to Study');
+    const scan = h('button', { onclick: async () => {
+      try { draw(await T.invoke('studyRefresh')); message.textContent = ''; }
+      catch (e) { message.textContent = window.J.errText(e); }
+    } }, 'Refresh studies');
+
+    const importCsv = h('button', { onclick: async () => {
+      importCsv.disabled = true;
+      try {
+        const result = await T.invoke('studyImport');
+        if (result.canceled) return;
+        draw(result.state, true);
+        message.textContent = 'Imported ' + result.candles + ' daily candles for ' + result.symbols + ' stocks.'
+          + (result.ignored ? ' Skipped ' + result.ignored + ' rows that were invalid, incomplete or outside your study universe.' : '');
+      } catch (e) { message.textContent = window.J.errText(e); }
+      finally { importCsv.disabled = false; }
+    } }, 'Import daily CSV');
+
+    async function edit(options) {
+      try { draw(await T.invoke('studyEdit', options)); message.textContent = ''; }
+      catch (e) { message.textContent = window.J.errText(e); await load(); }
+    }
+    const number = (x, dp = 2) => Number.isFinite(x) ? x.toFixed(dp) : '–';
+    const ratio = (x) => Number.isFinite(x) ? number(x) + '×' : '–';
+    function timeline(item, rows) {
+      showModal(item.tradingsymbol + ' study history', table(['Session', 'Close', 'High', 'Low', 'Volume', 'Volume vs 20 days', 'ATR', 'RSI'],
+        rows.map((s) => h('tr', {}, ...[s.session, inr(s.close), inr(s.high), inr(s.low), compactVolume(s.volume), ratio(s.relativeVolume), number(s.atr), number(s.rsi, 1)].map((text) => h('td', {}, text)))),
+        'History appears after completed sessions are studied.'));
+    }
+    const netR = (r) => Number.isFinite(r) ? (r > 0 ? '+' : '') + number(r) + ' R' : '–';
+    const cells = (values) => h('tr', {}, values.map((v) => h('td', {}, String(v))));
+    function research(item) {
+      const pane = h('div', { role: 'status' });
+      let generation = 0;
+      async function read(options) {
+        const request = ++generation;
+        pane.textContent = options.explain ? 'Asking the selected AI provider…' : 'Loading research…';
+        try {
+          const { report, evidence, error, ai } = await T.invoke('studyResearch', { symbol: item, ...options });
+          if (request !== generation) return;
+          pane.replaceChildren(h('p', {}, 'Saved ' + tm(report.at)), h('p', {}, [error, ...report.errors].filter(Boolean).join(' · ')),
+            ...report.headlines.map((row) => h('p', {}, [row.date, row.source, row.title].filter(Boolean).join(' · '))),
+            table(['Research at signal', 'Resolved simulations', 'Average net R'], evidence.map((group) => cells([group.context, group.count, netR(group.avgR)]))),
+            ...(ai ? [h('p', {}, ai.text)] : []));
+        } catch (e) { if (request === generation) pane.textContent = window.J.errText(e); }
+      }
+      showModal(item.tradingsymbol + ' research', h('div', {}, h('div', { class: 'row' },
+        h('button', { onclick: () => read({}) }, 'Refresh online'),
+        h('button', { onclick: () => read({ explain: true }) }, 'Share report and simulated results with AI')), pane));
+      read({ saved: true });
+    }
+    async function results(item) {
+      try {
+        const { rows, groups, minSample } = await T.invoke('studyResults', { symbol: item });
+        const labels = { pending: 'Awaiting session data', target: 'Target', stop: 'Stop', timeout: 'Time exit',
+          ambiguous: 'Target and stop in same bar', 'no-entry': 'No entry', missing: 'Missing candles' };
+        showModal(item.tradingsymbol + ' signal outcomes', h('div', {},
+          h('p', { class: 'mut' }, 'Simulated equity intraday outcomes. Each signal uses the next full 5-minute bar, ₹25,000 reference position value, estimated fees and 0.05% slippage per fill. The stop distance uses ¼ of daily ATR with a 0.35% floor. The target is twice that distance. The simulation stops at the first hit, 60 minutes, or the session close. R is the initial estimated risk.'),
+          h('p', { class: 'mut' }, `Average net R is shown after ${minSample} resolved signals in a group. Unresolved signals stay in the log and are excluded from averages.`),
+          table(['Direction', 'Time of day', 'Resolved', 'Net wins', 'Unresolved', 'Average net R'],
+            groups.map((g) => cells([g.side, g.band, g.count, g.wins, g.unresolved, netR(g.avgR)])), 'No outcomes recorded yet.'),
+          table(['Signal', 'Direction', 'Volume pace', 'Entry', 'Exit', 'Result', 'Minutes', 'Net P&L', 'Net R'],
+            rows.map((s) => cells([s.session + ' · ' + tm(s.at), s.side, ratio(s.volumePace), inr(s.entry), inr(s.exit),
+              labels[s.status] || s.status, s.exitAt && s.entryAt ? String((s.exitAt - s.entryAt) / 60000) : '–', inr(s.net), netR(s.netR)])), 'Signals appear when Jiv sees price outside the prior range on live Kite data.')));
+      } catch (e) { message.textContent = window.J.errText(e); }
+    }
+    const compactVolume = (x) => Number.isFinite(x) ? window.J.compact(x) : '–';
+    function draw(state, force = false) {
+      const { rows, expectedSession, omitted, limit, available, progress: p } = state;
+      watch.checked = state.watchlists;
+      alerts.checked = state.alerts;
+      learn.checked = state.learn;
+      scan.disabled = !available || !!p?.running || !rows.length;
+      const update = p?.running ? `Studying ${p.symbol || 'stocks'} · ${p.done}/${p.total}` : p?.error ? p.error :
+        p ? `Saved ${p.saved}/${p.total} studies for ${p.session}.` : '';
+      progress.textContent = [update, !available ? 'Connect Kite for fresh charts and live observations.' : '', omitted ? `${omitted} watchlist symbols are outside the ${limit}-stock limit.` : ''].filter(Boolean).join(' ');
+      if (!force && body.contains(document.activeElement)) return;
+      const sorted = rank.checked ? rows.slice().sort((a, b) =>
+        (b.evidence.avgR ?? -Infinity) - (a.evidence.avgR ?? -Infinity) || b.evidence.count - a.evidence.count) : rows;
+      const candidates = rows.filter((r) => expectedSession && r.snapshot?.session === expectedSession && r.snapshot.relativeVolume > 1)
+        .sort((a, b) => b.snapshot.relativeVolume - a.snapshot.relativeVolume).slice(0, 5);
+      shortlist.textContent = candidates.length
+        ? 'Next-session volume watch · ' + candidates.map(({ item, snapshot }) => item.tradingsymbol + ' ' + ratio(snapshot.relativeVolume)).join(' · ')
+        : '';
+      body.replaceChildren(table(['Stock', 'Study date', 'Close / SMA20', 'High / Low', 'ATR / RSI', 'Daily volume', 'Live read', 'Signal outcomes', 'Review'],
+        sorted.map(({ item, manual, snapshot: s, history, live, evidence }) => h('tr', {},
+          h('td', {}, h('b', {}, item.tradingsymbol), h('div', { class: 'mut' }, item.exchange + (manual ? ' · Study list' : ' · Watchlist'))),
+          h('td', {}, s ? s.session : 'Awaiting study', s?.source === 'CSV' ? h('div', { class: 'mut' }, 'Imported CSV · ' + tm(s.updatedAt)) : null, s && s.session !== expectedSession ? h('div', { class: 'warn' }, 'Older session') : null),
+          h('td', {}, s ? inr(s.close) + ' / ' + inr(s.sma20) : '–'),
+          h('td', {}, s ? inr(s.high) + ' / ' + inr(s.low) : '–'),
+          h('td', {}, s ? number(s.atr) + ' / ' + number(s.rsi, 1) : '–'),
+          h('td', {}, s ? compactVolume(s.volume) + ' · ' + ratio(s.relativeVolume) : '–'),
+          h('td', {}, live ? h('div', {}, inr(live.price) + ' · ' + live.range, h('div', { class: 'mut' },
+            (live.volumePace == null ? 'Volume pace unavailable' : ratio(live.volumePace) + ' usual pace') + ' · ' + tm(live.at))) : '–'),
+          h('td', {}, h('button', { onclick: () => research(item) }, 'Research'), h('button', { onclick: () => results(item) }, 'Outcomes'),
+            h('div', { class: 'mut' }, evidence.count + ' resolved · ' + (evidence.avgR == null ? 'Need ' + state.minSample + ' to rank' : netR(evidence.avgR)))),
+          h('td', {}, h('button', { onclick: () => { S.selected = item; go('chart'); } }, 'Chart'),
+            h('button', { onclick: () => { S.selected = item; go('intel'); } }, 'Setup'),
+            h('button', { disabled: !history.length, onclick: () => timeline(item, history) }, 'History'),
+            manual ? h('button', { title: 'Remove from Study list', onclick: () => edit({ symbol: item, remove: true }) }, 'Remove') : null))),
+        'Add a stock or include your watchlists to start studying.'));
+    }
+    async function load() {
+      if (loading || S.tab !== 'study') return;
+      loading = true;
+      try {
+        const result = await T.invoke('studyStatus');
+        if (root.isConnected && S.tab === 'study') draw(result);
+      } catch (e) { message.textContent = window.J.errText(e); }
+      finally { loading = false; }
+    }
+    root.append(card('Stock Study',
+      h('div', { class: 'row' }, symbolPicker((item) => { chosen = item; add.disabled = !item; }, 'Search NSE or BSE equity'), add, scan, importCsv),
+      h('div', { class: 'row' }, h('label', {}, watch, ' Include watchlists'), h('label', {}, alerts, ' Alert on prior high or low breaks'), h('label', {}, learn, ' Track signal outcomes'), h('label', {}, rank, ' Rank by observed results')),
+      h('p', { class: 'mut' }, 'Import a Jugaad equity CSV, an NSE cash bhavcopy CSV, or a file with Symbol, Date, Open, High, Low, Close and Volume columns. Include Exchange for BSE. Jiv matches files to this study list and included watchlists. Daily history and indicators work offline. Connect Kite for live volume pace and signal reviews.'),
+      message, progress, shortlist, body));
+    await load();
+    const timer = setInterval(() => {
+      if (!root.isConnected || S.tab !== 'study') clearInterval(timer);
+      else if (!document.hidden) load();
+    }, 5000);
+  };
+
   V.rules = async (root) => {
     const rules = (await call('state')).rules;
     let inst = S.selected; const name = h('input', { placeholder: 'Rule name' }); const side = sel(['BUY', 'SELL']); const qty = num(1, 70); const prod = sel(['MIS', 'CNC', 'NRML']); const ot = sel(['LIMIT', 'MARKET', 'SL']); const lp = num('', 90); const tp = num('', 90); const logic = sel(['AND', 'OR']);
@@ -34,13 +168,39 @@
 
   V.planner = async (root) => {
     const s = await call('state'); const plans = s.plans; const amo = s.market.amo;
+    const tracked = new Map(plans.map((p) => [p.id, p]));
+    const armed = h('div');
+    const ms = (value) => Number.isFinite(value) ? Math.max(0, value) + ' ms' : '–';
+    const labels = { armed: 'Waiting', entry_pending: 'Submitting', entry_open: 'Submitted', entry_unknown: 'Checking broker',
+      protecting: 'Placing protection', protected: 'Protected', unprotected: 'Unprotected', cancelled: 'Cancelled',
+      rejected: 'Rejected', done: 'Closed', error: 'Error' };
+    function drawArmed() {
+      const list = [...tracked.values()].filter((p) => p.state !== 'draft')
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 15);
+      armed.replaceChildren(table(['Trade', 'Trigger / entry', 'Status', 'Fill', 'Tick → send', 'Send → ack', 'Fill seen → stop sent'], list.map((p) => {
+        const w = p.when || {};
+        const trigger = w.type === 'ltp_above' ? 'Price ≥ ' + inr(w.level) : w.type === 'ltp_below' ? 'Price ≤ ' + inr(w.level) :
+          p.notBefore ? tm(p.notBefore) : p.mode === 'local' ? 'First tick in session' : 'Broker order';
+        return h('tr', {}, h('td', {}, p.exchange + ':' + p.tradingsymbol, h('div', { class: 'mut' }, p.side + ' ' + p.qty + (p.fastEntry ? ' · Fast IOC' : ''))),
+          h('td', {}, trigger, h('div', { class: 'mut' }, p.entry.type + (p.entry.price ? ' ' + inr(p.entry.price) : '') +
+            (p.fastEntry ? ' · spread ≤ ' + p.fastEntry.maxSpreadPct + '%' : '')),
+            h('div', { class: 'mut' }, 'Stop ' + inr(p.stop.trigger) + (p.target.price ? ' · Target ' + inr(p.target.price) : ''))),
+          h('td', {}, p.skipped ? 'Skipped' : p.state === 'entry_open' && p.filledQty > 0 ? 'Partially filled' : labels[p.state] || p.state,
+            p.error ? h('div', { class: 'mut' }, p.error) : null),
+          h('td', {}, (p.filledQty || 0) + ' / ' + p.qty), h('td', {}, ms(p.timings?.tickToSend)),
+          h('td', {}, ms(p.timings?.sendToAck)), h('td', {}, ms(p.timings?.fillToStopSend)));
+      }), 'Arm a plan to track its execution here.'));
+    }
+    V.planner.onPlan = (p) => { if (p?.id) { tracked.set(p.id, p); drawArmed(); } };
+    drawArmed();
+    root.append(card('Armed trades', armed));
     const cd = h('span', { class: 'big' }); const upd = () => { const ms = S.ST.market.msToOpen; cd.textContent = ms > 0 ? `${Math.floor(ms / 3600e3)}h ${Math.floor((ms % 3600e3) / 60e3)}m ${Math.floor((ms % 60e3) / 1000)}s to 09:15` : 'Market open / closed'; }; upd(); V.planner.onClock = upd;
-    let inst = S.selected; const mode = sel([['server', 'Server (AMO → GTT OCO after fill)'], ['local', 'Local (armed rule fires on first tick)']]); const side = sel(['BUY', 'SELL']); const qty = num(1, 70); const prod = sel(['CNC', 'MIS', 'NRML']); const et = sel(['LIMIT', 'MARKET', 'SL']); const ep = num('', 90); const etr = num('', 90); const sl = num('', 90); const tg = num('', 90); const upfront = h('input', { type: 'checkbox' });
+    let inst = S.selected; const mode = sel([['server', 'Server (AMO → GTT OCO after fill)'], ['local', 'Local (armed rule fires on first tick)'], ['fast', 'Fast entry (local IOC limit)']]); const side = sel(['BUY', 'SELL']); const qty = num(1, 70); const prod = sel(['CNC', 'MIS', 'NRML']); const et = sel(['LIMIT', 'MARKET', 'SL']); const ep = num('', 90); const etr = num('', 90); const sl = num('', 90); const tg = num('', 90); const upfront = h('input', { type: 'checkbox' }); const spread = num(0.35, 70);
     root.append(h('div', { class: 'grid g2' },
       card('Countdown & clock', cd, h('div', {}, `AMO window: ${amo.open ? 'OPEN' : 'closed'} – ${amo.label || ''}`), h('div', { class: 'mut' }, `Clock offset vs NTP: ${s.timeSync ? s.timeSync.offset + ' ms (' + s.timeSync.source + ')' : 'not measured'}`), h('button', { onclick: async () => { const t = await call('timeSync'); toast(`Clock offset ${t.offset} ms, delay ${t.delay} ms`); } }, 'Re-measure clock'),
         h('p', { class: 'warn' }, 'A fill is NOT guaranteed: AMO/pre-open orders follow the auction and price-time priority. Being early only gets you in the queue at 09:00/09:15. All safety limits apply.')),
-      card('New plan (buy/sell with stop-loss before the open)', h('div', { class: 'row' }, symbolPicker((i) => { inst = i; }, 'Symbol', inst), mode, side, h('label', {}, 'Qty', qty), prod), h('div', { class: 'row' }, 'Entry', et, h('label', {}, 'Price', ep), h('label', {}, 'Trigger', etr)), h('div', { class: 'row' }, h('label', {}, 'Stop trigger', sl), h('label', {}, 'Target', tg), h('label', {}, upfront, 'Upfront GTT (needs holdings)')),
-        h('button', { class: 'pri', onclick: async () => { if (!inst) return toast('Pick a symbol', 'err'); await call('planCreate', { mode: mode.value, exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, instrument_token: inst.instrument_token, side: side.value, qty: Number(qty.value), product: prod.value, entry: { type: et.value, price: Number(ep.value) || undefined, trigger: Number(etr.value) || undefined }, stop: { trigger: Number(sl.value), type: 'SL-M' }, target: { price: Number(tg.value) || undefined }, upfrontGtt: upfront.checked }, 'Plan created (draft).'); render(); } }, 'Create plan (draft)'), h('div', { class: 'mut' }, 'Tip: the Tomorrow tab builds ready plans you can send here with one click.'))),
+      card('New plan (buy/sell with stop-loss before the open)', h('div', { class: 'row' }, symbolPicker((i) => { inst = i; }, 'Symbol', inst), mode, side, h('label', {}, 'Qty', qty), prod), h('div', { class: 'row' }, 'Entry', et, h('label', {}, 'Price', ep), h('label', {}, 'Trigger (optional for Fast)', etr)), h('div', { class: 'row' }, h('label', {}, 'Stop trigger', sl), h('label', {}, 'Target', tg), h('label', {}, upfront, 'Upfront GTT (needs holdings)'), h('label', {}, 'Fast spread cap %', spread)),
+        h('button', { class: 'pri', onclick: async () => { if (!inst) return toast('Pick a symbol', 'err'); await call('planCreate', { mode: mode.value === 'fast' ? 'local' : mode.value, ...(mode.value === 'fast' ? { fastEntry: { maxSpreadPct: Number(spread.value) }, when: Number(etr.value) > 0 ? { type: side.value === 'BUY' ? 'ltp_above' : 'ltp_below', level: Number(etr.value) } : { type: 'open' } } : {}), exchange: inst.exchange, tradingsymbol: inst.tradingsymbol, instrument_token: inst.instrument_token, side: side.value, qty: Number(qty.value), product: prod.value, entry: { type: mode.value === 'fast' ? 'LIMIT' : et.value, price: Number(ep.value) || undefined, trigger: Number(etr.value) || undefined }, stop: { trigger: Number(sl.value), type: 'SL-M' }, target: { price: Number(tg.value) || undefined }, upfrontGtt: upfront.checked }, 'Plan created (draft).'); render(); } }, 'Create plan (draft)'), h('div', { class: 'mut' }, 'Tip: the Tomorrow tab builds ready plans you can send here with one click.'))),
     card('Plans', table(['Symbol', 'Mode', 'Side/qty', 'Entry', 'Stop', 'Target', 'State', 'Log', ''], plans.map((p) => h('tr', {}, h('td', {}, p.tradingsymbol, p.source ? h('div', { class: 'mut', style: 'font-size:11px' }, p.source) : null), h('td', {}, p.mode), h('td', { class: p.side === 'BUY' ? 'up' : 'dn' }, `${p.side} ${p.qty} ${p.product}`), h('td', {}, `${p.entry.type} ${p.entry.price || ''} ${p.entry.trigger ? 'trg ' + p.entry.trigger : ''}`), h('td', {}, p.stop.trigger), h('td', {}, p.target.price || '–'), h('td', {}, h('span', { class: 'tag ' + (p.state === 'draft' ? '' : ['done'].includes(p.state) ? 'pos' : ['failed', 'cancelled'].includes(p.state) ? 'neg' : 'off') }, p.state), p.warns && p.warns.length ? ' ⚠' : ''), h('td', { class: 'mut', style: 'max-width:280px;font-size:11px' }, (p.log || []).slice(-3).map((l) => h('div', {}, `${tm(l.t).slice(-8)} ${l.msg}`))),
       h('td', {}, h('button', { onclick: async () => { const r = await call('planPrecheck', { id: p.id }); showModal('Pre-check ' + p.tradingsymbol, table(['Check', 'OK', 'Detail'], r.checks.map((c) => h('tr', {}, h('td', {}, c.name), h('td', { class: c.ok ? 'up' : 'dn' }, c.ok ? '✓' : '✗'), h('td', {}, c.detail))))); } }, 'Pre-check'), p.state === 'draft' ? h('button', { class: 'pri', onclick: async () => { await call('planArm', { id: p.id }, 'Plan armed.'); render(); } }, 'Arm') : null, !['done', 'cancelled', 'failed', 'draft'].includes(p.state) ? h('button', { onclick: async () => { await call('planCancel', { id: p.id, exits: confirm('Also cancel protective exits (stop/target)?') }); render(); } }, 'Cancel') : null, h('button', { class: 'danger', onclick: async () => { await call('planRemove', { id: p.id }); render(); } }, 'Remove')))), 'No plans yet.')));
   };
@@ -98,7 +258,7 @@
   };
   V.audit = async (root) => { const a = await call('audit'); root.append(card('Audit log (orders, rules, kill switch, keys, AI calls – no secrets)', table(['Time', 'Event'], a.map((e) => h('tr', {}, h('td', { style: 'white-space:nowrap' }, tm(e.ts || e.time)), h('td', { class: 'mut', style: 'font-family:Consolas,monospace;font-size:11px' }, JSON.stringify(e).slice(0, 400))))))); };
   V.settings = async (root) => {
-    const s = await call('state');
+    const [s, ai] = await Promise.all([call('state'), safe(T.invoke('aiStatus'))]);
     const L = s.guard.limits; const f = {}; const lim = (k, label) => { f[k] = num(L[k], 110); return h('label', {}, label, f[k]); };
     const allowed = h('input', { value: (L.allowedSymbols || []).join(','), placeholder: 'blank = all', style: 'width:300px' }); const mh = h('input', { type: 'checkbox', checked: L.marketHoursOnly });
     const phrase = h('input', { placeholder: s.livePhrase, style: 'width:260px' }); const mp = num(s.marketProtection, 70); const capital = num(s.capital, 120); const riskPct = num(s.riskPct || 1, 60);
@@ -110,6 +270,12 @@
       card('Mode', h('div', { class: 'row' }, window.J.modeBadge(), h('span', { class: 'big ' + (s.mode === 'live' ? 'dn' : 'up') }, s.mode === 'live' ? 'LIVE – real money' : 'PAPER – simulated')), s.mode === 'live' ? h('button', { onclick: async () => { await call('setPaper', {}, 'Back to paper mode.'); refresh(); render(); } }, 'Switch to PAPER') : h('div', {}, h('p', {}, 'To enable LIVE trading type the phrase exactly, then confirm the dialog:'), h('div', { class: 'row' }, phrase, h('button', { class: 'danger', onclick: async () => { await call('setLive', { phrase: phrase.value }, 'LIVE mode ON.'); refresh(); render(); } }, 'Enable LIVE'))), h('div', { class: 'row' }, h('label', {}, 'Market protection % (-1 = auto)', mp), h('label', {}, 'Capital ₹', capital), h('label', {}, 'Risk per trade %', riskPct), h('button', { onclick: async () => { await call('setPrefs', { marketProtection: Number(mp.value), capital: Number(capital.value) }); await call('newsPrefs', { riskPct: Number(riskPct.value) }, 'Saved'); } }, 'Save'))),
       card('Safety limits (always on)', h('div', { class: 'row' }, lim('maxOrderValue', 'Max order value ₹'), lim('maxQty', 'Max qty'), lim('maxOrdersPerDay', 'Max orders/day'), lim('maxDailyLoss', 'Daily loss halt ₹'), lim('maxOps', 'Max orders/sec'), lim('maxPerMin', 'Max orders/min'), lim('dupWindowMs', 'Duplicate guard ms')), h('div', { class: 'row' }, h('label', {}, 'Allowed symbols', allowed), h('label', {}, mh, 'Market hours only')),
         h('button', { class: 'pri', onclick: async () => { const o = {}; for (const k of Object.keys(f)) o[k] = Number(f[k].value); o.allowedSymbols = allowed.value.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean); o.marketHoursOnly = mh.checked; await call('setLimits', o, 'Limits saved'); refresh(); } }, 'Save limits'), h('div', { class: 'mut' }, `Hard caps regardless of settings: ${s.hard.maxOps}/sec, ${s.hard.maxPerMin}/min, ${s.hard.maxPerDay}/day.`)),
+      card('AI providers', h('button', { class: 'pri', onclick: async () => {
+        try { await T.invoke('openConnectAI'); } catch (e) { toast(window.J.errText(e), 'err'); }
+      } }, 'Manage AI settings'),
+        (ai?.backup?.rows || []).map((row) => h('p', { class: 'mut' },
+          row.name + ' · ' + row.text + ' · ' + (row.tokens?.reported || 0).toLocaleString() + ' reported + ' +
+          (row.tokens?.estimated || 0).toLocaleString() + ' estimated tokens today (UTC)'))),
       card('News sources (Stock Intelligence)', h('div', { class: 'row' }, srcBoxes), h('button', { onclick: async () => { const src = {}; for (const l of srcBoxes) { const c = l.querySelector('input'); src[c.dataset.k] = c.checked; } await call('newsPrefs', { sources: src }, 'Saved'); } }, 'Save sources'), h('div', { class: 'mut' }, 'Only the public symbol/company name is sent to these sites. NSE/BSE endpoints are public but unofficial and may block or change.')),
       card('Keyboard shortcuts', table(['Key', 'Action'], [['B', 'Buy the selected watchlist symbol'], ['S', 'Sell the selected watchlist symbol'], ['↑ / ↓', 'Move in the watchlist'], ['Enter', 'Open stock details'], ['/', 'Search & add a symbol'], ['1–9', 'Switch watchlist'], ['Esc', 'Close order window / details']].map(([k, a]) => h('tr', {}, h('td', {}, h('span', { class: 'tag' }, k)), h('td', {}, a)))))));
   };

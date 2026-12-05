@@ -55,4 +55,21 @@ function build({ rows, cues, at, session }) {
   calendar.sort((a, b) => (a.daysAway ?? 9) - (b.daysAway ?? 9));
   return { at, session, cues, rows: ok, skipped: rows.filter((r) => r.skip).map((r) => ({ symbol: r.symbol, reason: r.reason })), calendar, counts: { bullish: ok.filter((r) => r.bias === 'Bullish').length, bearish: ok.filter((r) => r.bias === 'Bearish').length, neutral: ok.filter((r) => r.bias === 'Neutral').length, plans: ok.filter((r) => r.plan).length }, label: 'Ideas, not investment advice.' };
 }
-module.exports = { globalCues, row, build, sideOf };
+function volumeCandidate(inst, candles, session) {
+  if (!['NSE', 'BSE'].includes(inst.exchange) || (inst.instrument_type && inst.instrument_type !== 'EQ')) return null;
+  const market = require('./market');
+  const dated = candles.filter((bar) => Number.isFinite(bar?.time) && Number.isFinite(new Date(bar.time * 1000).getTime()))
+    .map((bar) => ({ bar, date: market.ist(bar.time * 1000).date }))
+    .filter(({ date }) => date <= session)
+    .sort((a, b) => a.date.localeCompare(b.date)).slice(-21);
+  if (new Set(dated.map(({ date }) => date)).size !== dated.length) return null;
+  const bars = dated.map(({ bar }) => bar);
+  const last = bars.at(-1);
+  if (bars.length !== 21 || market.ist(last.time * 1000).date !== session ||
+      !bars.every((bar) => Number.isFinite(bar.close) && bar.close > 0 && Number.isFinite(bar.volume) && bar.volume > 0)) return null;
+  const average = bars.slice(0, -1).reduce((sum, bar) => sum + bar.volume, 0) / 20;
+  const recentAverage = bars.slice(-11, -1).reduce((sum, bar) => sum + bar.volume, 0) / 10;
+  if (last.close <= bars.at(-2).close || last.volume <= Math.max(average, recentAverage)) return null;
+  return { symbol: inst.tradingsymbol, exchange: inst.exchange, close: last.close, relativeVolume: last.volume / average, recentVolume: last.volume / recentAverage, changePct: 100 * (last.close / bars.at(-2).close - 1) };
+}
+module.exports = { volumeCandidate, globalCues, row, build, sideOf };

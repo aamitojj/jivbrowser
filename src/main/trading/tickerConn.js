@@ -1,6 +1,7 @@
 'use strict';
 /** Kite WebSocket connection with auto-reconnect (exponential backoff + jitter) and resubscription. Main process only. */
 const parser = require('../../shared/trading/ticker');
+const { isDemoToken } = require('../../shared/trading/sim');
 
 class TickerConn {
   constructor({ apiKey, accessToken, wsFactory, url = 'wss://ws.kite.trade', onTicks, onText, onStatus, maxDelay = 30000, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
@@ -33,7 +34,7 @@ class TickerConn {
     const all = [...this.subs.keys()]; if (!all.length) return;
     this.sendJson({ a: 'subscribe', v: all }); for (const [m, ts] of Object.entries(byMode)) this.sendJson({ a: 'mode', v: [m, ts] });
   }
-  subscribe(tokens, mode = 'full') { const ts = tokens.map(Number).filter((x) => x > 0 && x < 9000000); for (const t of ts) this.subs.set(t, mode); if (ts.length) { this.sendJson({ a: 'subscribe', v: ts }); this.sendJson({ a: 'mode', v: [mode, ts] }); } }
+  subscribe(tokens, mode = 'full') { const ts = tokens.map(Number).filter((x) => x > 0 && !isDemoToken(x)); for (const t of ts) this.subs.set(t, mode); if (ts.length) { this.sendJson({ a: 'subscribe', v: ts }); this.sendJson({ a: 'mode', v: [mode, ts] }); } }
   unsubscribe(tokens) { const ts = tokens.map(Number); for (const t of ts) this.subs.delete(t); this.sendJson({ a: 'unsubscribe', v: ts }); }
   close() { this.closed = true; this.clearTimer(this.timer); this.stopWatch(); if (this.ws) { try { this.ws.close(); } catch { /* ignore */ } } }
 }

@@ -5,8 +5,8 @@
   const J = window.J; const { T, $, h, card, table, num, sel, kv, toast, call, safe, inr, pct, cls, tm, crore, compact, S, V, onFrame, flash, openModal, closeModal, hasModal, showModal, drawChart, destroyCharts, depthPanel, newsItem, setupView, errText, isTypingTarget, orderTime } = J;
 
   // v0.12 cleaner header: the everyday tabs up top (Kite-like); the rest under More ▾ (every view is still one click away)
-  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['ask', 'Ask Jiv'], ['scanner', 'Scanner']];
-  const MORE = [['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
+  const MAIN = [['dash', 'Dashboard'], ['orders', 'Orders'], ['positions', 'Positions'], ['holdings', 'Holdings'], ['chart', 'Chart'], ['tomorrow', 'Plan tomorrow'], ['scalp', '⚡ Quick scalp'], ['planner', 'Planner'], ['goal', 'Daily Goal'], ['scanner', 'Scanner']];
+  const MORE = [['study', 'Stock Study'], ['depth', 'Depth'], ['rules', 'Rules'], ['journal', 'Journal'], ['tools', 'Tools'], ['intel', 'Intelligence & Setup'], ['proposals', 'AI Proposals'], ['options', 'Option chain'], ['alerts', 'Alerts'], ['audit', 'Audit log'], ['settings', 'Settings'], ['about', 'About / Disclaimer']];
   const isLive = J.isLive;
   const put = (el, ...k) => el.replaceChildren(...k.flat(9).filter((x) => x != null && x !== false));
   let viewTimer = null; let cuesCache = null; let tomorrow = null; let pendingProposals = 0;
@@ -44,7 +44,7 @@
     const off = (e) => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('mousedown', off, true); } };
     document.addEventListener('mousedown', off, true); document.body.append(m);
   }
-  function go(t) { S.tab = t; renderTabs(); render(); }
+  function go(t) { if (t === 'ask') { J.askToggle(true); return; } S.tab = t; renderTabs(); render(); }
 
   // ---------- header ----------
   // write to the DOM only when the value changed (the header is refreshed every second)
@@ -590,9 +590,16 @@
     if (!tomorrow) { const pk = await safe(T.invoke('tomorrow', { peek: true })); if (pk && pk.cache && pk.cache.rows) tomorrow = pk.cache; }
     const incl = h('input', { type: 'checkbox' }); const uni = sel([['smallcap250', 'Smallcap 250'], ['midcap150', 'Midcap 150']]); const status = h('span', { class: 'mut' });
     const rebuild = h('button', { class: 'pri', onclick: async () => { rebuild.disabled = true; try { await T.invoke('tomorrowBuild', { includeEod: incl.checked, universe: uni.value }); } catch (e) { status.textContent = errText(e); } finally { setTimeout(() => { rebuild.disabled = false; }, 1500); } } }, tomorrow ? 'Rebuild now' : 'Build next-day list');
-    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, rebuild), status);
+    root.append(h('div', { class: 'row', style: 'margin:0 0 12px' }, h('span', { class: 'strong', style: 'font-size:18px' }, 'Plan tomorrow'), tomorrow ? h('span', { class: 'tag' }, `for ${tomorrow.forDate || 'next session'}`) : null, tomorrow ? h('span', { class: 'mut' }, `built ${tm(tomorrow.at)}`) : null, h('span', { class: 'grow' }), h('label', {}, incl, 'add top post-close scanner ideas'), uni, h('button', { onclick: () => go('study') }, 'Stock Study'), rebuild), status);
     if (J.profitPlanCard) root.append(await J.profitPlanCard());
     if (!tomorrow || !tomorrow.rows) { root.append(card(null, h('div', { class: 'empty' }, 'The next-day list is built automatically after 15:45 IST on trading days from your watchlists, holdings and positions. Click "Build next-day list" to build it now.'))); return; }
+    const pick = tomorrow.nextStock;
+    if (pick && pick.forDate >= new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })) {
+      const stock = pick.candidate;
+      root.append(card('Stock selected for ' + pick.forDate, stock
+        ? stock.exchange + ' · ' + stock.symbol + ' · close ' + inr(stock.close) + ' · volume ' + stock.relativeVolume.toFixed(2) + '× its 20-session average' + (Number.isFinite(stock.recentVolume) ? ' · ' + stock.recentVolume.toFixed(2) + '× its 10-session average · close up ' + stock.changePct.toFixed(2) + '%' : '')
+        : 'No stock qualified on ' + pick.session + '.'));
+    }
     const c = tomorrow.cues || {};
     root.append(h('div', { class: 'grid g4' },
       stat('GIFT NIFTY', c.gift ? inr(c.gift.last) : '–', c.gift ? `${pct(c.gift.pct)} · ${c.gift.time || ''}` : 'not available', c.gift ? cls(c.gift.pct) : ''),
@@ -632,7 +639,7 @@
   const skeleton = () => h('div', { class: 'skel-view', 'aria-hidden': 'true' }, h('div', { class: 'sk h' }), h('div', { class: 'row3' }, [1, 2, 3, 4].map(() => h('div', { class: 'sk skc' }))), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }), h('div', { class: 'sk w80' }), h('div', { class: 'sk w60' }));
   async function render1() {
     const seq = ++renderSeq; const tab = S.tab; const view = $('#view'); view.dataset.view = tab; clearInterval(viewTimer); viewTimer = null; destroyCharts();
-    for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].refresh = null; V[k].current = null; }
+    for (const k of Object.keys(V)) if (V[k] && typeof V[k] === 'function') { V[k].onTicks = null; V[k].onClock = null; V[k].onSelect = null; V[k].onOrder = null; V[k].onPlan = null; V[k].refresh = null; V[k].current = null; }
     // v0.12: a skeleton instead of a blank flash (only visible if the view takes >120 ms) and a short fade on tab change
     const entering = lastView !== S.tab; lastView = S.tab;
     // v0.13 QA round 2: Quick scalp keeps its form for the whole session. A background re-render while a field of it is focused must not
@@ -665,6 +672,15 @@
   T.on('trd:state', (s) => { const before = wlSig(S.ST); const wasReady = S.ST && S.ST.ready; S.ST = s; renderHeader(); noteSession(s.session); if (wlSig(s) !== before) { renderWlTabs(); drawWl(); if (!S.selected) S.selected = wlItems()[0] || null; }
     if (wasReady && s.ready && wasReady.seedPending && !s.ready.seedPending && ['dash', 'positions'].includes(S.tab)) whenIdle(() => render()); });
   T.on('trd:clock', (c) => { if (!S.ST) return; Object.assign(S.ST, { market: c.market, guard: c.guard, session: c.session, latency: c.latency, clock: c.clock || S.ST.clock }); renderHeader(); noteSession(c.session); const v = V[S.tab]; if (v && v.onClock) v.onClock(c); });
+  const aiWorkText = h('span');
+  const aiWorkLine = h('progress', { 'aria-label': 'AI work in progress', style: 'width:68px' });
+  const aiWork = h('span', { class: 'pill', role: 'status', hidden: true }, aiWorkText, ' ', aiWorkLine);
+  $('#status').prepend(aiWork);
+  T.on('trd:aiActivity', (tasks) => {
+    const trade = tasks.filter((task) => task.feature === 'trade');
+    aiWork.hidden = !trade.length;
+    aiWorkText.textContent = trade.length ? `AI · ${[...new Set(trade.map((task) => task.provider || 'Choosing provider'))].join(', ')} (${trade.length})` : '';
+  });
   T.on('trd:aiSwitch', (n) => { if (n && n.text) toast('🔁 ' + n.text); refreshAi(); });
   T.on('trd:ticker', (s) => {
     if (!S.ST) return;
@@ -678,7 +694,7 @@
   T.on('trd:proposal', (p) => { pendingProposals++; renderTabs(); toast(`New trade proposal: ${p.side} ${p.qty} ${p.tradingsymbol} – review in More ▸ AI Proposals.`); });
   T.on('trd:news', (n) => toast(`${n.symbol}: ${n.item.title}`));
   T.on('trd:tomorrow', (t) => { const first = !tomorrow; tomorrow = t; renderTabs(); if (first) toast(`Tomorrow's list is ready (${t.rows.length} symbols, ${t.counts.plans} plans).`); if (S.tab === 'tomorrow' && !isTypingTarget(document.activeElement)) render(); });
-  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, () => { if (['rules', 'planner'].includes(S.tab) && !hasModal() && !isTypingTarget(document.activeElement)) render(); });
+  for (const ch of ['trd:rule', 'trd:plan']) T.on(ch, (data) => { if (ch === 'trd:plan' && S.tab === 'planner' && V.planner.onPlan) { V.planner.onPlan(data); return; } if (['rules', 'planner'].includes(S.tab) && !hasModal() && !isTypingTarget(document.activeElement)) render(); });
   // v0.11 QA (#7): background re-renders wait until the pointer is idle – a view rebuilt between mousedown and mouseup
   // swallows that click (e.g. the second Cancel right after the first).
   let ptrDown = false; let ptrAt = 0;
