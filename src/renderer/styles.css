@@ -80,7 +80,7 @@ button.pill { border-radius: 17px; height: 32px; padding: 0 14px; white-space: n
 #resizer:hover { background: var(--accent-weak); }
 #dock { position: relative; height: 290px; flex: none; display: flex; flex-direction: column; background: var(--surface); transition: height .25s var(--ease); }
 #dock.collapsed { height: auto !important; }
-#dock.collapsed #dock-body, #dock.collapsed #quick { display: none; }
+#dock.collapsed #dock-body, #dock.collapsed #composer { display: none; }
 #dock.collapsed #btn-collapse { transform: rotate(180deg); }
 #btn-collapse { transition: transform .25s var(--ease); }
 #dock-head { display: flex; align-items: center; gap: 8px; padding: 4px 12px; flex: none; }
@@ -104,8 +104,6 @@ button.pill { border-radius: 17px; height: 32px; padding: 0 14px; white-space: n
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 #composer { flex: none; padding: 2px 12px 10px; }
-#quick { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
-#quick button { font-size: 12px; white-space: nowrap; padding: 3px 11px; color: #3c4043; background: #fff; }
 #attachments { display: flex; gap: 6px; flex-wrap: wrap; }
 #attachments:not(:empty) { padding: 0 2px 6px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 2px 4px 2px 10px; font-size: 12px; animation: msgIn .2s var(--ease); max-width: 320px; }
@@ -261,10 +259,9 @@ body.dock-side #page-info { display: none; }
 #btn-mode.mode-normal { background: transparent; }
 #btn-mode.mode-assisted { background: var(--accent-weak); color: var(--accent); font-weight: 600; }
 #btn-bot[aria-expanded="true"] { background: var(--accent-weak); }
-#ai-off { padding: 8px 12px; background: #fff7e0; border-bottom: 1px solid var(--line); font-size: 12px; }
+#ai-off { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 body.dark #ai-off { background: #3a3220; }
 body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-normal #ag-examples { opacity: .55; }
-body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 @media (prefers-reduced-motion: reduce) { #dock, #btn-collapse { transition: none !important; } }
 
 #ntp-shortcuts { margin: 16px auto; max-width: 650px; }
@@ -320,3 +317,23 @@ body.dock-side #quick { flex-wrap: wrap; overflow-x: visible; }
 @media (max-width: 560px) {
   .ai-features .ai-feat-row { grid-template-columns: 1fr; }
 }
+
+/* Chat keeps the conversation and composer visible; other controls open on demand. */
+#chat-empty { margin: auto 0; padding: 16px 0; text-align: center; color: var(--muted); font-size: 18px; font-weight: 600; }
+#messages:has(.msg) #chat-empty { display: none; }
+#messages .msg.assistant:not(.trade) { background: transparent; color: var(--ink); border: 0; box-shadow: none; max-width: 100%; padding-inline: 2px; }
+#messages .msg.assistant.warn { color: var(--warn); }
+#input { min-width: 0; }
+#chat-model { position: relative; min-width: 0; }
+#chat-model summary { list-style: none; overflow: hidden; text-overflow: ellipsis; max-width: 145px; }
+#chat-model summary::-webkit-details-marker { display: none; }
+#chat-model summary::after { content: ' ▾'; }
+.chat-model-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; display: grid; gap: 8px; min-width: 210px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-2); }
+#dock-head .chat-model-panel select { width: 100%; max-width: 210px; }
+.chat-model-panel label { font-size: 12px; color: var(--muted); }
+.chat-tool-list { display: grid; gap: 12px; }
+#modal-body .chat-tool-list h3 { margin: 0 0 6px; }
+.chat-tool-grid { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); }
+.chat-tool-grid button { text-align: left; }
+
+#chat-tools { flex: none; align-self: center; padding: 3px 8px; font-size: 12px; }
