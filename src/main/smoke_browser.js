@@ -55,7 +55,7 @@ async function runBrowser(ctx, { step, shot }) {
 
   // ---- More tools through the actual chrome menu and popup IPC ----
   const menuPopup = B.popup();
-  const pickTool = async (label) => {
+  const openMenuGroup = async (group) => {
     menuPopup.hide();
     ctx.activate(tP.id);
     await sleep(425);
@@ -68,8 +68,12 @@ async function runBrowser(ctx, { step, shot }) {
       item.closest('.mi').click();
       return true;
     })()`, true);
-    if (!await until(() => click('More tools'), 3500)) throw new Error('More tools missing: ' + await popup.executeJavaScript('document.body.innerText', true));
-    if (!await until(() => click(label), 3500)) throw new Error(label + ' missing: ' + await popup.executeJavaScript('document.body.innerText', true));
+    if (!await until(() => click(group), 3500)) throw new Error(group + ' did not open.');
+    return { popup, click };
+  };
+  const pickTool = async (label, group = 'More tools') => {
+    const { click } = await openMenuGroup(group);
+    if (!await until(() => click(label), 3500)) throw new Error(label + ' missing from ' + group);
     return true;
   };
   const checkTool = async (label, verify) => {
@@ -109,6 +113,29 @@ async function runBrowser(ctx, { step, shot }) {
     wcP.reloadIgnoringCache = reloadIgnoringCache;
     wcP.removeListener('did-finish-load', markReload);
   }
+
+  const menuGroups = [
+    ['Passwords and autofill', 'Password manager'], ['History', 'Reopen closed tab'],
+    ['Bookmarks and lists', 'Bookmark manager'], ['Extensions', 'Manage extensions'],
+    ['Zoom  100 %', 'Full screen'], ['Find and edit', 'Find…'], ['Cast, save and share', 'Copy link'],
+    ['Jiv AI', 'Ask Jiv (chat)'], ['Help', 'Keyboard shortcuts'],
+  ];
+  for (const [group, child] of menuGroups) {
+    try {
+      const { popup } = await openMenuGroup(group);
+      const renders = await until(() => popup.executeJavaScript(`(() => {
+        const labels = [...document.querySelectorAll('.mi .mt')].map((e) => e.textContent);
+        return labels.includes(${JSON.stringify(child)}) && !document.body.textContent.includes('[object HTMLDivElement]');
+      })()`, true), 3500);
+      step('Nested menu renders: ' + group, renders);
+    } catch (e) { step('Nested menu renders: ' + group, false, e.message); }
+    finally { menuPopup.hide(); }
+  }
+  try {
+    await pickTool('Ask Jiv (chat)', 'Jiv AI');
+    step('Jiv AI submenu runs Ask Jiv', await until(() => ui(ctx, "document.activeElement?.id === 'input'"), 3500));
+  } catch (e) { step('Jiv AI submenu runs Ask Jiv', false, e.message); }
+  finally { menuPopup.hide(); }
 
   // ---- bookmarks ----
   const r = H['bookmarks:toggle']({ url: pageUrl, title: 'Jiv test page' });
