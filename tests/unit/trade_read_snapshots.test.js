@@ -197,13 +197,17 @@ test('Stock Study combines watchlists and manual symbols and saves broker histor
   const manual = { instrument_token: 128083204, exchange: 'BSE', tradingsymbol: 'SECOND', instrument_type: 'EQ' };
   fs.writeFileSync(path.join(dir, 'trading-instruments.json'), JSON.stringify({ day: '2026-12-04', list: [recent, manual] }));
   store.writeJson('trading.json', { watchlists: [{ name: 'Main', items: [recent] }] });
+  store.writeJson('trading-stock-study.json', { outcomes: { 'BSE:SECOND': [{
+    session: '2026-12-04', at: Date.parse('2026-12-04T09:20:00+05:30'), side: 'BUY', band: 'Opening',
+    exchange: 'BSE', reference: 100, atr: 4, tickSize: 0.05, status: 'pending',
+  }] } });
   store.writeSecretJson('trading-secrets.bin', { apiKey: 'key', accessToken: 'token', expiresAt: time + 3600000 });
   t.mock.method(TickerConn.prototype, 'connect', () => {});
   t.mock.method(timesync, 'measure', async () => ({}));
   const reads = [];
   t.mock.method(Kite.prototype, 'historical', async (token, interval) => {
     reads.push([token, interval]);
-    return interval === 'day' ? [['2026-12-04T00:00:00+05:30', 100, 108, 99, 104, 10000]] : [];
+    return interval === 'day' ? [['2026-12-04T00:00:00+05:30', 100, 108, 99, 104, 10000]] : [['2026-12-04T09:25:00+05:30', 100, 103, 100, 102, 100]];
   });
   const electron = {
     BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
@@ -225,6 +229,11 @@ test('Stock Study combines watchlists and manual symbols and saves broker histor
   assert.deepEqual(reads, [[manual.instrument_token, 'day'], [manual.instrument_token, '5minute'], [recent.instrument_token, 'day'], [recent.instrument_token, '5minute']]);
   assert.deepEqual(app.H.studyStatus().rows.map((r) => r.snapshot.close), [104, 104]);
   assert.equal(store.readJson('trading-stock-study.json', {}).studies['BSE:SECOND'][0].session, '2026-12-04');
+  const evidence = app.H.studyResults({ symbol: manual });
+  assert.equal(evidence.rows[0].status, 'target');
+  assert.equal(evidence.groups[0].count, 1);
+  assert.equal(evidence.groups[0].avgR, null);
+  assert.equal(store.readJson('trading-stock-study.json', {}).outcomes['BSE:SECOND'][0].status, 'target');
   assert.deepEqual(await app.H.orders(), []);
   assert.deepEqual(app.H.studyEdit({ watchlists: false }).rows.map((r) => r.item.tradingsymbol), ['SECOND']);
 });
