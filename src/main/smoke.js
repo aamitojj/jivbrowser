@@ -140,6 +140,14 @@ async function run(ctx) {
     let reply = '';
     for (let i = 0; i < 20 && !/Mock AI/.test(reply); i++) { await sleep(250); reply = await uiEval("([...document.querySelectorAll('.msg.assistant')].pop() || {}).textContent || ''"); }
     step('UI: chat round-trip with mock provider', /Mock AI/.test(reply), reply.slice(0, 160));
+    await uiEval("aib.invoke('aimode:set', { mode: 'normal' })");
+    await uiEval("sendChat('How do I export this page to PDF?')");
+    const guide = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Jiv answers product questions with a built-in guide in Normal mode', /Scan a page and save Word, Excel or PDF/.test(guide) && /save location/.test(guide));
+    await uiEval("sendChat('Tell me a short story about a lighthouse.')");
+    const noAI = await uiEval("[...document.querySelectorAll('.msg.assistant')].pop().textContent");
+    step('Chat in Normal mode explains how to enable AI and retry', /Turn on AI/.test(noAI) && /Retry/.test(noAI));
+    await uiEval("aib.invoke('aimode:set', { mode: 'assisted' })");
     const v3 = await evalPage('window.__readState()');
     step('UI flow did not submit', !v3.submitted);
     await shot('ui-chrome.png');
