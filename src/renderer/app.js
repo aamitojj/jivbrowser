@@ -668,9 +668,15 @@ async function localAiPanel(box, onDone, options = {}) {
       ? `${m.model} · ${m.installed ? 'installed' : '~' + m.sizeGB + ' GB' + (m.availability === 'unknown' ? ' · availability unchecked' : '')}${i === 0 ? ' · recommended' : ''}`
       : `${m.model}${i === 0 ? ' (recommended)' : ' (lighter / alternative)'}`,
   })));
-  const have = (m) => ollama.models.some((x) => x === m || x === m + ':latest');
+  const have = (m) => !!m && ollama.models.some((x) => x.replace(/:latest$/, '') === m.replace(/:latest$/, ''));
   const installBtn = el('button', { class: 'primary', id: 'ai-install-btn', text: '⬇ Install & use', onclick: async () => {
     const m = pick.value; if (!m) return;
+    if (pullListener) {
+      msg.hidden = false; msg.className = 'ai-result badbox';
+      msg.textContent = 'A model download or activation is already in progress.';
+      return;
+    }
+    ptxt.textContent = ''; bar.firstChild.style.width = '0%';
     const useInstalled = options.agent === true && have(m);
     installBtn.disabled = true; pick.disabled = true; cancel.hidden = useInstalled; prog.hidden = useInstalled; msg.hidden = true;
     pullListener = (p) => { if (p.model !== m) return; if (p.pct != null) bar.firstChild.style.width = p.pct + '%'; ptxt.textContent = p.error ? p.error : `${p.status}${p.pct != null ? ` · ${p.pct}%` : ''}`; };
@@ -678,7 +684,16 @@ async function localAiPanel(box, onDone, options = {}) {
     pullListener = null; installBtn.disabled = false; pick.disabled = false; cancel.hidden = true;
     msg.hidden = false; msg.className = 'ai-result ' + (res.ok ? 'okbox' : 'badbox');
     msg.textContent = res.ok ? `✓ ${m} is installed and is now the AI Jiv uses (runs on this PC, free, private).` : res.message;
-    if (res.ok) { bar.firstChild.style.width = '100%'; if (!have(m)) ollama.models.push(m); if (options.agent) pick.dispatchEvent(new Event('change')); await refreshProviders(); if (onDone) onDone(); }
+    if (res.ok) {
+      bar.firstChild.style.width = '100%';
+      if (!have(m)) ollama.models.push(m);
+      if (options.agent) {
+        const opt = pick.selectedOptions[0];
+        if (opt && opt.value === m) opt.textContent = `${m} · installed${opt.index === 0 ? ' · recommended' : ''}`;
+        pick.dispatchEvent(new Event('change'));
+      }
+      await refreshProviders(); if (onDone) onDone();
+    }
   } });
   const cancel = el('button', { text: 'Cancel', hidden: true, onclick: () => aib.invoke('ai:pullCancel') });
   if (options.agent) {
