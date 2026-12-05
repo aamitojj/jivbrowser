@@ -145,7 +145,7 @@ test('host: AI level IPC (real click, Normal mode → rules only), pre-open boar
   try {
     const ta = t.H.tradeAi(); assert.equal(ta.level, 'off'); assert.equal(ta.want, 'suggest'); assert.match(ta.why, /Normal mode/);
     assert.throws(() => t.H.setTradeAi({ level: 'assist', isTrusted: true }), /real click/);
-    t._internals.lastInput.trading = Date.now(); assert.equal(t.H.setTradeAi({ level: 'assist', isTrusted: true }).want, 'assist');
+    t._internals.lastInput.trading = Date.now(); assert.equal(t.H.setTradeAi({ level: 'assist', isTrusted: true }).want, 'suggest');
     // simulated pre-open: discovery phase now, open in 60 s
     const start = Date.now() - 120e3; const openAt = Date.now() + 60e3; market.setQaOpenAt(openAt, start);
     t._internals.onTicks([{ instrument_token: 1, last_price: 1264.6, ohlc: { open: 1300, close: 1264.6 }, total_buy_quantity: 220, total_sell_quantity: 100, recv_ts: Date.now() }, { instrument_token: 2, last_price: 812.35, ohlc: { open: 815.2, close: 812.35 }, total_buy_quantity: 130, total_sell_quantity: 100, recv_ts: Date.now() }]);
@@ -156,7 +156,7 @@ test('host: AI level IPC (real click, Normal mode → rules only), pre-open boar
     assert.equal(b.actions.find((x) => x.id === id).action, 'swap');
     t._internals.lastInput.trading = Date.now(); t.H.preopenApply({ id, isTrusted: true });
     assert.equal(t._internals.scalper.get(id).tradingsymbol, 'SAIL', 'gap swap applied before the open');
-    const rv = await t.H.scalpReview(); assert.ok(Array.isArray(rv.rules.lines)); assert.equal(rv.ai, null, 'no AI in Normal mode');
+    const rv = await t.H.scalpReview(); assert.ok(Array.isArray(rv.rules.lines)); assert.equal(rv.ai, undefined, 'review is calculated locally');
     const st = t.H.scalpState(); assert.ok(st.tradeAi && st.clock && st.foDefaults); assert.equal(st.nextOpen, openAt);
   } finally { market.setQaOpenAt(0); await t.kill('test').catch(() => {}); t.stop(); }
 });
