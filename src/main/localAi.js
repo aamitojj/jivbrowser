@@ -41,13 +41,15 @@ async function ollamaStatus(fetchImpl, baseUrl = OLLAMA) {
   const v = await get('/api/version');
   if (!v) return { running: false, version: null, models: [] };
   const tags = await get('/api/tags');
-  return { running: true, version: v.version || '', modelsKnown: Array.isArray(tags?.models), models: (Array.isArray(tags?.models) ? tags.models : []).map((m) => m.name || m.model).filter(Boolean) };
+  const modelsKnown = Array.isArray(tags?.models);
+  const models = modelsKnown ? tags.models.map((m) => m?.name || m?.model).filter((name) => typeof name === 'string' && name.trim()) : [];
+  return { running: true, version: v.version || '', modelsKnown, models };
 }
 
 function hasModel(models, model) {
   if (!model) return false;
   const canonical = (name) => name.replace(/:latest$/, '');
-  return models.some((name) => canonical(name) === canonical(model));
+  return typeof model === 'string' && models.some((name) => typeof name === 'string' && canonical(name) === canonical(model));
 }
 
 async function modelDriveFreeGB() {
