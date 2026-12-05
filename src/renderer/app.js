@@ -777,6 +777,38 @@ async function clickNav(bid) {
 }
 
 // ---------- attachments / file analysis ----------
+$('#btn-page-export').onclick = async () => {
+  const button = $('#btn-page-export');
+  button.disabled = true;
+  const status = el('p', { role: 'status', text: 'Scanning page…' });
+  const body = el('div', {}, status);
+  openModal('Scan and export page', body);
+  try {
+    const page = await aib.invoke('pageExport:scan');
+    status.textContent = page.title + ' · ' + page.blocks + ' text blocks · ' + page.tables + ' tables' + (page.truncated ? ' · Capture limit reached' : '');
+    const feedback = el('p', { role: 'status' });
+    const choices = el('div', { class: 'row' });
+    const buttons = [['docx', 'Word'], ['pdf', 'PDF'], ['xlsx', 'Excel'], ['chat', 'Attach to AI chat']].map(([format, label]) => el('button', { text: label, onclick: async () => {
+      buttons.forEach((b) => { b.disabled = true; });
+      feedback.textContent = format === 'chat' ? 'Attaching…' : 'Exporting…';
+      try {
+        const result = await aib.invoke('pageExport:use', { id: page.id, format });
+        if (format === 'chat') {
+          state.attached.push(result);
+          renderAttachments();
+          closeModal();
+          setCollapsed(false);
+          $('#input').focus();
+        } else feedback.textContent = result ? 'Saved ' + result : 'Save cancelled.';
+      } catch (e) { feedback.textContent = cleanErr(e); }
+      finally { buttons.forEach((b) => { b.disabled = false; }); }
+    } }));
+    choices.append(...buttons);
+    body.append(choices, el('p', { class: 'note', text: 'Captures text and tables loaded in the main page. Long attachments may be shortened to fit the AI context.' }), feedback);
+  } catch (e) { status.textContent = cleanErr(e); }
+  finally { button.disabled = false; }
+};
+
 function renderAttachments() {
   const box = $('#attachments'); box.textContent = '';
   for (const a of state.attached) {
@@ -1143,12 +1175,12 @@ async function sendChat(text, opts = {}) {
   if (!opts.resend) { addMsg('user', text); state.history.push({ role: 'user', content: text }); }
   $('#input').value = ''; $('#input').style.height = '';
   const wait = typing();
-  const fileIds = state.attached.filter((x) => x.id).map((x) => x.id);
+  const fileIds = opts.fileIds || state.attached.filter((x) => x.id).map((x) => x.id);
   try {
     const r = await aib.invoke('chat:send', { text, history: state.history.slice(0, -1), fileIds, allowCloudFiles: !!opts.allowCloud, screenshot: !!opts.screenshot, translateTo: opts.translateTo || null });
     wait.remove();
     if (r.needsCloudConsent) {
-      return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => { e.target.parentElement.remove(); sendChat(text, { ...opts, allowCloud: true, resend: true }); } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
+      return addMsg('assistant', r.text, { actions: [el('button', { class: 'primary', text: 'Allow once', onclick: (e) => { e.target.parentElement.remove(); sendChat(text, { ...opts, fileIds, allowCloud: true, resend: true }); } }), el('button', { text: 'Cancel', onclick: (e) => { e.target.parentElement.remove(); sys('Nothing was sent.'); } })] });
     }
     if (r.trade) { showTradeReply(r); state.history.push({ role: 'assistant', content: r.text || '' }); return; }
     addMsg('assistant', r.text || '(empty reply)', { actions: actionButtons(r.actions, text) });
