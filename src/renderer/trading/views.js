@@ -26,6 +26,7 @@
     const message = h('div', { class: 'mut', role: 'status' });
     const body = h('div');
     const progress = h('div', { class: 'mut', role: 'status' });
+    const shortlist = h('div', { class: 'mut' });
     const watch = h('input', { type: 'checkbox', onchange: () => edit({ watchlists: watch.checked }) });
     const alerts = h('input', { type: 'checkbox', onchange: () => edit({ alerts: alerts.checked }) });
     const learn = h('input', { type: 'checkbox', onchange: () => edit({ learn: learn.checked }) });
@@ -35,6 +36,18 @@
       try { draw(await T.invoke('studyRefresh')); message.textContent = ''; }
       catch (e) { message.textContent = window.J.errText(e); }
     } }, 'Refresh studies');
+
+    const importCsv = h('button', { onclick: async () => {
+      importCsv.disabled = true;
+      try {
+        const result = await T.invoke('studyImport');
+        if (result.canceled) return;
+        draw(result.state, true);
+        message.textContent = 'Imported ' + result.candles + ' daily candles for ' + result.symbols + ' stocks.'
+          + (result.ignored ? ' Skipped ' + result.ignored + ' rows that were invalid, incomplete or outside your study universe.' : '');
+      } catch (e) { message.textContent = window.J.errText(e); }
+      finally { importCsv.disabled = false; }
+    } }, 'Import daily CSV');
 
     async function edit(options) {
       try { draw(await T.invoke('studyEdit', options)); message.textContent = ''; }
@@ -65,7 +78,7 @@
       } catch (e) { message.textContent = window.J.errText(e); }
     }
     const compactVolume = (x) => Number.isFinite(x) ? window.J.compact(x) : '–';
-    function draw(state) {
+    function draw(state, force = false) {
       const { rows, expectedSession, omitted, limit, available, progress: p } = state;
       watch.checked = state.watchlists;
       alerts.checked = state.alerts;
@@ -74,13 +87,18 @@
       const update = p?.running ? `Studying ${p.symbol || 'stocks'} · ${p.done}/${p.total}` : p?.error ? p.error :
         p ? `Saved ${p.saved}/${p.total} studies for ${p.session}.` : '';
       progress.textContent = [update, !available ? 'Connect Kite for fresh charts and live observations.' : '', omitted ? `${omitted} watchlist symbols are outside the ${limit}-stock limit.` : ''].filter(Boolean).join(' ');
-      if (body.contains(document.activeElement)) return;
+      if (!force && body.contains(document.activeElement)) return;
       const sorted = rank.checked ? rows.slice().sort((a, b) =>
         (b.evidence.avgR ?? -Infinity) - (a.evidence.avgR ?? -Infinity) || b.evidence.count - a.evidence.count) : rows;
+      const candidates = rows.filter((r) => expectedSession && r.snapshot?.session === expectedSession && r.snapshot.relativeVolume > 1)
+        .sort((a, b) => b.snapshot.relativeVolume - a.snapshot.relativeVolume).slice(0, 5);
+      shortlist.textContent = candidates.length
+        ? 'Next-session volume watch · ' + candidates.map(({ item, snapshot }) => item.tradingsymbol + ' ' + ratio(snapshot.relativeVolume)).join(' · ')
+        : '';
       body.replaceChildren(table(['Stock', 'Study date', 'Close / SMA20', 'High / Low', 'ATR / RSI', 'Daily volume', 'Live read', 'Signal outcomes', 'Review'],
         sorted.map(({ item, manual, snapshot: s, history, live, evidence }) => h('tr', {},
           h('td', {}, h('b', {}, item.tradingsymbol), h('div', { class: 'mut' }, item.exchange + (manual ? ' · Study list' : ' · Watchlist'))),
-          h('td', {}, s ? s.session : 'Awaiting study', s && s.session !== expectedSession ? h('div', { class: 'warn' }, 'Older session') : null),
+          h('td', {}, s ? s.session : 'Awaiting study', s?.source === 'CSV' ? h('div', { class: 'mut' }, 'Imported CSV · ' + tm(s.updatedAt)) : null, s && s.session !== expectedSession ? h('div', { class: 'warn' }, 'Older session') : null),
           h('td', {}, s ? inr(s.close) + ' / ' + inr(s.sma20) : '–'),
           h('td', {}, s ? inr(s.high) + ' / ' + inr(s.low) : '–'),
           h('td', {}, s ? number(s.atr) + ' / ' + number(s.rsi, 1) : '–'),
@@ -105,10 +123,10 @@
       finally { loading = false; }
     }
     root.append(card('Stock Study',
-      h('div', { class: 'row' }, symbolPicker((item) => { chosen = item; add.disabled = !item; }, 'Search NSE or BSE equity'), add, scan),
+      h('div', { class: 'row' }, symbolPicker((item) => { chosen = item; add.disabled = !item; }, 'Search NSE or BSE equity'), add, scan, importCsv),
       h('div', { class: 'row' }, h('label', {}, watch, ' Include watchlists'), h('label', {}, alerts, ' Alert on prior high or low breaks'), h('label', {}, learn, ' Track signal outcomes'), h('label', {}, rank, ' Rank by observed results')),
-      h('p', { class: 'mut' }, 'Jiv studies completed sessions with Kite connected. Live volume pace compares today with the same time in previous sessions. Jiv tracks first observed prior-range breaks and reviews them after the close. Use Setup to review a trade or prepare a rule.'),
-      message, progress, body));
+      h('p', { class: 'mut' }, 'Import a Jugaad equity CSV, an NSE cash bhavcopy CSV, or a file with Symbol, Date, Open, High, Low, Close and Volume columns. Include Exchange for BSE. Jiv matches files to this study list and included watchlists. Daily history and indicators work offline. Connect Kite for live volume pace and signal reviews.'),
+      message, progress, shortlist, body));
     await load();
     const timer = setInterval(() => {
       if (!root.isConnected || S.tab !== 'study') clearInterval(timer);

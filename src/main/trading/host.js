@@ -453,6 +453,9 @@ function createTrading(deps) {
   }
   const stockStudy = require('../../shared/trading/stockStudy');
   const studyOutcomes = require('../../shared/trading/studyOutcomes');
+  const studyCsv = require('../../shared/trading/studyCsv');
+  const importedStudyFile = 'trading-stock-study-csv.json';
+  let importedStudies = store.readJson(importedStudyFile, {}) || {};
   const studyFile = 'trading-stock-study.json';
   const savedStudy = store.readJson(studyFile, {}) || {};
   const studyPrefs = { symbols: Array.isArray(savedStudy.symbols) ? savedStudy.symbols.slice(0, stockStudy.LIMIT) : [], watchlists: savedStudy.watchlists !== false, alerts: savedStudy.alerts === true, learn: savedStudy.learn !== false };
@@ -483,14 +486,50 @@ function createTrading(deps) {
       watchlists: studyPrefs.watchlists, alerts: studyPrefs.alerts, learn: studyPrefs.learn, minSample: studyOutcomes.MIN_SAMPLE, omitted, limit: stockStudy.LIMIT, expectedSession: stockStudy.lastCompletedSession(at),
       available: !!kite, progress: studyProgress,
       rows: rows.map(({ item, manual }) => {
-        const history = studies[symOf(item)] || [];
+        const key = symOf(item);
+        const brokerHistory = studies[key] || [];
+        const bySession = new Map((importedStudies[key]?.snapshots || []).map((row) => [row.session, row]));
+        for (const row of brokerHistory) bySession.set(row.session, row);
+        const history = [...bySession.values()].sort((a, b) => a.session.localeCompare(b.session));
         const snapshot = history.at(-1) || null;
-        const live = kite && tickerStatus.state === 'connected' ? stockStudy.observe(snapshot, lastTick.get(Number(item.instrument_token)), at) : null;
+        const live = kite && tickerStatus.state === 'connected' ? stockStudy.observe(brokerHistory.at(-1), lastTick.get(Number(item.instrument_token)), at) : null;
         const clean = ({ cumulative, ...v }) => v;
         const outcomes = outcomeLog.get(symOf(item)) || [];
         return { item, manual, snapshot: snapshot && clean(snapshot), history: history.slice(-10).reverse().map(clean), live, evidence: studyOutcomes.summarize(outcomes) };
       }),
     };
+  }
+  async function studyImport() {
+    const pick = await dialog.showOpenDialog(twin, {
+      title: 'Import daily stock history', properties: ['openFile'], filters: [{ name: 'CSV', extensions: ['csv'] }],
+    });
+    if (pick.canceled || !pick.filePaths.length) return { canceled: true };
+    const file = await fs.promises.open(pick.filePaths[0], 'r');
+    let text;
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > studyCsv.MAX_BYTES) throw new Error('Choose a CSV file no larger than 5 MB.');
+      const buffer = Buffer.alloc(stat.size + 1);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== stat.size) throw new Error('The file changed during import. Choose it again.');
+      text = buffer.toString('utf8', 0, bytesRead);
+    } finally {
+      await file.close();
+    }
+    const keys = new Set(studyUniverse().rows.map(({ item }) => symOf(item)));
+    const at = now();
+    const { bySymbol, ignored } = studyCsv.read(text, keys, at);
+    if (!bySymbol.size) throw new Error('No completed-session candles matched your study list or included watchlists. Check the symbols, dates and prices.');
+
+    const next = { ...importedStudies };
+    let candles = 0;
+    for (const [key, daily] of bySymbol) {
+      next[key] = studyCsv.merge(next[key], daily, at);
+      candles += daily.size;
+    }
+    store.writeJson(importedStudyFile, next);
+    importedStudies = next;
+    return { candles, symbols: bySymbol.size, ignored, state: studyStatus() };
   }
   function studyEdit({ symbol, remove, watchlists, alerts, learn } = {}) {
     if (typeof learn === 'boolean') studyPrefs.learn = learn;
@@ -1561,6 +1600,7 @@ function createTrading(deps) {
       }
       return { rows: rows.slice(-40).reverse(), groups, minSample: studyOutcomes.MIN_SAMPLE };
     },
+    studyImport: () => studyImport(),
     studyEdit: (o) => studyEdit(o),
     studyRefresh: () => startStudy({ manual: true }),
     marketRefresh: () => marketRefresh(),
@@ -1658,10 +1698,25 @@ function createTrading(deps) {
     timeSync: async () => { timeSync = await timesync.measure(); return timeSync; },
     audit: () => store.getAudit().filter((e) => e.area === 'trading').slice(-300).reverse(),
     chart: async ({ token, interval = 'day', days }) => {
-      const { candles: c, savedAt } = await viewHistory(Number(token), interval, days || (interval === 'day' ? 365 : 5)); const cl = c.map((x) => x.close); const T = c.map((x) => x.time);
+      const inst = tokenMap.get(Number(token));
+      const duration = days || (interval === 'day' ? 365 : 5);
+      const imported = interval === 'day' && inst ? importedStudies[symOf(inst)] : null;
+      const cutoff = now() - duration * 86400e3;
+      const importedCandles = imported?.candles.filter((bar) => bar.time * 1000 >= cutoff) || [];
+      let data;
+      try { data = await viewHistory(Number(token), interval, duration); }
+      catch (e) { if (!importedCandles.length) throw e; }
+      let source;
+      if (importedCandles.length && (!data?.candles.length || (data.savedAt &&
+          market.ist(importedCandles.at(-1).time * 1000).date > market.ist(data.candles.at(-1).time * 1000).date))) {
+        data = { candles: importedCandles, savedAt: imported.at };
+        source = 'CSV';
+      }
+      const { candles: c, savedAt } = data;
+      const cl = c.map((x) => x.close); const T = c.map((x) => x.time);
       const ser = (arr) => arr.map((v, i) => (v == null || !Number.isFinite(v) ? null : { time: T[i], value: +v.toFixed(2) })).filter(Boolean);
       const bb = ind.bollinger(cl); const m = ind.macd(cl); const st = ind.supertrend(c);
-      return { candles: c, savedAt, sma20: ser(ind.sma(cl, 20)), sma50: ser(ind.sma(cl, 50)), ema20: ser(ind.ema(cl, 20)), ema50: ser(ind.ema(cl, 50)), bbU: ser(bb.upper), bbL: ser(bb.lower), vwap: interval === 'day' ? [] : ser(ind.vwap(c)), st: ser(st.line || st.value || []), rsi: ser(ind.rsi(cl)), macd: ser(m.macd), signal: ser(m.signal), hist: ser(m.hist) };
+      return { candles: c, savedAt, source, sma20: ser(ind.sma(cl, 20)), sma50: ser(ind.sma(cl, 50)), ema20: ser(ind.ema(cl, 20)), ema50: ser(ind.ema(cl, 50)), bbU: ser(bb.upper), bbL: ser(bb.lower), vwap: interval === 'day' ? [] : ser(ind.vwap(c)), st: ser(st.line || st.value || []), rsi: ser(ind.rsi(cl)), macd: ser(m.macd), signal: ser(m.signal), hist: ser(m.hist) };
     },
     news: (o) => newsFor(o), newsAi: (o) => newsAi(o), setup: (o) => makeSetup(o), setupCreate: (o) => setupCreate(o),
     newsPrefs: ({ sources, alerts, riskPct }) => { if (sources) { S.newsSources = { ...S.newsSources, ...sources }; newsSvc = new NewsService({ nse, now, sources: S.newsSources }); } if (alerts != null) S.newsAlerts = !!alerts; if (riskPct) S.riskPct = Math.max(0.1, Math.min(5, Number(riskPct))); save(); return { sources: S.newsSources, alerts: S.newsAlerts, riskPct: S.riskPct }; },

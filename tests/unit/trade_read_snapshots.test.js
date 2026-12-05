@@ -237,3 +237,66 @@ test('Stock Study combines watchlists and manual symbols and saves broker histor
   assert.deepEqual(await app.H.orders(), []);
   assert.deepEqual(app.H.studyEdit({ watchlists: false }).rows.map((r) => r.item.tradingsymbol), ['SECOND']);
 });
+
+test('daily CSV import persists and serves offline charts without feeding intraday history or signals', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-study-csv-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir, null);
+  const at = Date.parse('2026-12-04T16:00:00+05:30');
+  const stock = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIRST', instrument_type: 'EQ' };
+  store.writeJson('trading.json', { watchlists: [{ name: 'Main', items: [stock] }] });
+  const filePath = path.join(dir, 'daily.csv');
+  let picked = { canceled: true, filePaths: [] };
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: { showOpenDialog: async () => picked }, Notification: Object.assign(function () {}, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const openApp = () => {
+    const app = createTrading({ store, electron, userData: dir, now: () => at, SMOKE: true });
+    app._internals.useInstruments([stock]);
+    return app;
+  };
+  const app = openApp();
+  assert.deepEqual(await app.H.studyImport(), { canceled: true });
+  picked = { canceled: false, filePaths: [filePath] };
+
+  const baseline = Array.from({ length: 37 }, (_, day) => new Date(Date.UTC(2026, 9, 28 + day)))
+    .filter((date) => date.getUTCDay() > 0 && date.getUTCDay() < 6)
+    .map((date) => `${date.toISOString().slice(0, 10)},EQ,100,110,90,105,100,FIRST`);
+  fs.writeFileSync(filePath, ['DATE,SERIES,OPEN,HIGH,LOW,CLOSE,VOLUME,SYMBOL',
+    '04-Dec-2026,EQ,100,110,90,107,300,FIRST',
+    '04-Dec-2026,EQ,100,110,90,108,250,FIRST',
+    '07-Dec-2026,EQ,100,110,90,109,300,FIRST',
+    '04-Dec-2026,EQ,100,110,90,109,300,OTHER',
+    '04-Dec-2026,BE,100,110,90,109,300,FIRST',
+    '04-Dec-2026,EQ,100,90,110,109,300,FIRST',
+    '31-Nov-2026,EQ,100,110,90,109,300,FIRST',
+    ...baseline].join('\r\n'));
+  const result = await app.H.studyImport();
+  assert.equal(result.symbols, 1);
+  assert.equal(result.ignored, 5 + baseline.filter((row) => /2026-11-(10|24)/.test(row)).length);
+  assert.equal(result.state.rows[0].snapshot.relativeVolume, 2.5);
+  assert.equal(result.state.rows[0].snapshot.baselineSessions, 0);
+  assert.equal(result.state.rows[0].live, null);
+  assert.deepEqual(app.H.studyResults({ symbol: stock }).rows, []);
+
+  const reopened = openApp();
+  const chart = await reopened.H.chart({ token: stock.instrument_token });
+  assert.equal(chart.source, 'CSV');
+  assert.equal(chart.savedAt, at);
+  assert.equal(chart.candles.at(-1).close, 108);
+  assert.equal(chart.candles.at(-1).time, Date.UTC(2026, 11, 4) / 1000);
+  await assert.rejects(reopened.H.chart({ token: stock.instrument_token, interval: '5minute' }), /Kite/);
+  await assert.rejects(reopened.H.history({ token: stock.instrument_token, interval: 'day' }), /Kite/);
+
+  fs.writeFileSync(filePath, 'TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,TtlTradgVol\n2026-12-04,FIRST,EQ,100,110,90,109,400\n');
+  const updated = await reopened.H.studyImport();
+  assert.equal(updated.candles, 1);
+  assert.equal(updated.state.rows[0].snapshot.relativeVolume, 4);
+  assert.equal((await reopened.H.chart({ token: stock.instrument_token })).candles.length, chart.candles.length);
+
+  fs.writeFileSync(filePath, 'Symbol,Date,Open,High,Low,Close,Volume\nOTHER,2026-12-04,100,110,90,105,200\n');
+  await assert.rejects(reopened.H.studyImport(), /No completed-session candles matched/);
+  assert.equal(openApp().H.studyStatus().rows[0].snapshot.close, 109);
+});

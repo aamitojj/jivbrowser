@@ -134,8 +134,8 @@
   const charts = new Set();
   function destroyCharts() { for (const c of charts) { try { c.remove(); } catch { /* ignore */ } } charts.clear(); }
   /** Draws candles + volume + chosen overlays. Returns { series, update(tick) } so live ticks can move the last candle. */
-  function savedHistoryLabel(at) {
-    return at ? h('div', { class: 'tag warn' }, 'Saved history · ' + new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) + ' IST') : null;
+  function savedHistoryLabel(at, source) {
+    return at ? h('div', { class: 'tag warn' }, (source === 'CSV' ? 'Imported CSV · ' : 'Saved history · ') + new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) + ' IST') : null;
   }
   async function drawChart(el, rsiEl, inst, interval = 'day', ind = {}) {
     if (!window.LightweightCharts) { el.textContent = 'Chart library missing.'; return null; }
@@ -159,7 +159,7 @@
     }
     if (d.savedAt) {
       el.style.position = 'relative';
-      const label = savedHistoryLabel(d.savedAt);
+      const label = savedHistoryLabel(d.savedAt, d.source);
       label.style.cssText = 'position:absolute;top:8px;left:8px;z-index:2;pointer-events:none';
       el.append(label);
     }
