@@ -1259,7 +1259,7 @@ async function jivSearchChat(q) {
     $('#messages').scrollTop = 1e9;
   } catch (e) { setText(`Jiv Search: ${cleanErr(e)}`); m.classList.add('warn'); }
 }
-const chatState = { pending: false };
+const chatState = { pending: false, guide: null };
 
 async function openChatGuides() {
   const search = el('input', { class: 'chat-guide-search', type: 'search', 'aria-label': 'Search guides', placeholder: 'Search guides' });
@@ -1300,16 +1300,32 @@ function chatHelpActions({ retry, enable = false, provider = false } = {}) {
   ].filter(Boolean);
 }
 
+function showChatGuide(guide) {
+  if (guide.choices) {
+    chatState.guide = null;
+    const actions = guide.choices.map((choice) => el('button', { text: choice.title, onclick: () => {
+      if (!chatState.pending) showChatGuide(choice);
+    } }));
+    addMsg('assistant', 'Which guide would you like first?', { actions });
+    return;
+  }
+  chatState.guide = { previousId: guide.id, previousStep: guide.step || 0 };
+  const answer = guide.finished ? 'You’ve reached the last step. Ask for a step number to review it, or browse Guides.'
+    : '**' + guide.title + '**\n\n' + guide.steps.map((line, i) => (guide.step || i + 1) + '. ' + line).join('\n\n');
+  addMsg('assistant', answer, { actions: chatHelpActions() });
+  state.history.push({ role: 'assistant', content: answer });
+}
+
 async function sendChat(text, opts = {}) {
   if (chatState.pending) return;
   text = String(text || '').trim(); if (!text) return;
-  if (text === '__fill') return startFill();
+  if (text === '__fill') { chatState.guide = null; return startFill(); }
   if (!state.interview || !state.interview.current || opts.force) {
-    if (ITR_FILL_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return startItrFill(); }
-    if (ITR_OPEN_RE.test(text)) { addMsg('user', text); $('#input').value = ''; return itrQuick(); }
-    const js = JIV_SEARCH_RE.exec(text); if (js && !state.attached.length) return jivSearchChat(js[1].trim());
+    if (ITR_FILL_RE.test(text)) { chatState.guide = null; addMsg('user', text); $('#input').value = ''; return startItrFill(); }
+    if (ITR_OPEN_RE.test(text)) { chatState.guide = null; addMsg('user', text); $('#input').value = ''; return itrQuick(); }
+    const js = JIV_SEARCH_RE.exec(text); if (js && !state.attached.length) { chatState.guide = null; return jivSearchChat(js[1].trim()); }
   }
-  if (state.interview && state.interview.current && !opts.force) { $('#input').value = ''; return answerInterview(text); }
+  if (state.interview && state.interview.current && !opts.force) { chatState.guide = null; $('#input').value = ''; return answerInterview(text); }
   const history = opts.history || state.history.slice();
   const fileIds = opts.fileIds || state.attached.filter((x) => x.id).map((x) => x.id);
   const retry = () => sendChat(text, { ...opts, history, fileIds, resend: true });
@@ -1320,14 +1336,10 @@ async function sendChat(text, opts = {}) {
   const wait = typing();
   try {
     if (!fileIds.length && !opts.screenshot && !opts.translateTo) {
-      const guide = await aib.invoke('help:guide', { query: text });
-      if (guide) {
-        const answer = '**' + guide.title + '**\n\n' + guide.steps.map((line, i) => (i + 1) + '. ' + line).join('\n\n');
-        addMsg('assistant', answer, { actions: chatHelpActions() });
-        state.history.push({ role: 'assistant', content: answer });
-        return;
-      }
+      const guide = await aib.invoke('help:guide', { query: text, ...chatState.guide });
+      if (guide) { showChatGuide(guide); return; }
     }
+    chatState.guide = null;
     if (MODE.mode !== 'assisted') {
       addMsg('assistant', 'General questions need AI-assisted mode. Jiv’s feature guides are available now.', { actions: chatHelpActions({ enable: true, retry }) });
       return;
