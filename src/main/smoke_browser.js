@@ -59,7 +59,7 @@ async function runBrowser(ctx, { step, shot }) {
     menuPopup.hide();
     ctx.activate(tP.id);
     await sleep(425);
-    await ui(ctx, "aib.invoke('menu:app', { x: 600, y: 78 })");
+    await ui(ctx, "document.getElementById('btn-menu').click()");
     if (!await until(() => menuPopup.kind() === 'appmenu' && menuPopup.view()?.getVisible(), 3500)) throw new Error('Menu did not open. Popup kind: ' + menuPopup.kind());
     const popup = menuPopup.view().webContents;
     const click = (text) => popup.executeJavaScript(`(() => {
