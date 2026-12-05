@@ -106,7 +106,7 @@ function initDock(s) {
   aib.on('dock:toggle', () => toggleDock());
   // Alt+J is an application-menu accelerator (menus.js), so it works from the address bar and from web pages too.
   aib.on('fullscreen', (p) => { DOCK.fsState = { ...(DOCK.fsState || {}), ...(p || {}) }; DOCK.fs = !!(DOCK.fsState.html || DOCK.fsState.window); applyDock(); });
-  $('#input').addEventListener('focus', () => { if (!DOCK.open && $('#messages').children.length) setCollapsed(false, { focus: false }); });
+  $('#input').addEventListener('focus', () => { if (!DOCK.open && $('#messages').querySelector('.msg')) setCollapsed(false, { focus: false }); });
   $('#input').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(120, e.target.scrollHeight) + 'px'; });
 })();
 
@@ -199,8 +199,17 @@ async function openAbout() {
     el('p', { class: 'note', text: 'The animated logo follows your system\'s "reduce motion" setting. Animated taskbar icon: Settings → Appearance (off by default).' })));
 }
 ROUTES.about = openAbout;
-if ($('#btn-connect-ai')) $('#btn-connect-ai').onclick = () => ROUTES.connectAI();
-$('#ai-status').onclick = () => ROUTES.connectAI();
+$('#btn-connect-ai').onclick = $('#chat-ai-settings').onclick = () => {
+  $('#chat-model').open = false;
+  ROUTES.connectAI();
+};
+document.addEventListener('click', (e) => { if (!e.target.closest('#chat-model')) $('#chat-model').open = false; });
+$('#chat-model').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !$('#chat-model').open) return;
+  $('#chat-model').open = false;
+  $('#ai-status').focus();
+  e.stopPropagation();
+});
 ROUTES.connectAI = async (arg) => { await openSettings(); const c = document.getElementById('connect-ai'); if (c) { document.getElementById('connect-ai-h').scrollIntoView({ block: 'start' }); if (arg && c.openTile) c.openTile(arg); } };
 ROUTES.trading = () => aib.invoke('trading:open').catch((e) => alert(String(e.message || e)));
 $('#brand').onclick = openAbout;
@@ -220,9 +229,10 @@ async function refreshProviders() {
   sel.append(el('option', { value: '', text: priv ? 'Local AI only' : 'No AI (built-in only)' }));
   for (const p of usable) sel.append(el('option', { value: p.id, selected: !!act && p.id === act.id, text: `${p.name}${p.model ? ' · ' + p.model : ''}` }));
   $('#ai-status').textContent = act ? `AI: ${act.name.replace(/^Google /, '').replace(/ \(this PC\)$/, '')}${isLocal(act) ? ' (local)' : ''}` : priv ? 'Local AI only' : 'AI: none';
-  $('#ai-status').title = act ? `${act.name} answers first${usable.length > 1 ? '; the next AI in your backup list takes over when it reaches its limit' : ''}. Click to manage your AIs.` : priv ? 'Private and Tor windows have no AI keys: only AIs running on this PC can answer here.' : 'Connect an AI';
+  $('#ai-status').title = act ? `${act.name} answers first${usable.length > 1 ? '; the next AI in your backup list takes over when it reaches its limit' : ''}. Open to switch providers or manage AI settings.` : priv ? 'Private and Tor windows have no AI keys: only AIs running on this PC can answer here.' : 'Connect an AI';
   $('#ai-status').classList.toggle('on', !!act);
   if ($('#btn-connect-ai')) $('#btn-connect-ai').hidden = !!act || priv;
+  if ($('#chat-ai-settings')) $('#chat-ai-settings').hidden = !act && !priv;
 }
 function isLocal(p) { return p.type === 'mock' || /^https?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(p.baseUrl || ''); }
 $('#provider-select').onchange = async (e) => { await aib.invoke('providers:setActive', e.target.value || null); refreshProviders(); };
@@ -905,9 +915,9 @@ function renderAttachments() {
       a.busy && a.pct != null && el('span', { class: 'bar' }, (() => { const i = el('i'); i.style.width = `${Math.max(4, Math.min(100, a.pct))}%`; return i; })()),
       !a.busy && !a.error && a.ocrPages && el('span', { class: 'k ocr', title: `Scanned pages read with OCR (confidence ${a.ocrConfidence}%)`, text: `OCR ${a.ocrPages}p` }),
       !a.busy && !a.error && el('span', { class: 'k', text: a.docType && a.docType !== 'details' ? a.docType.replace('_', ' ') : `${Math.round(a.chars / 100) / 10}k chars` }),
-      !a.busy && el('button', { title: 'Remove', text: '✕', onclick: () => { state.attached = state.attached.filter((x) => x !== a); if (a.id) aib.invoke('files:remove', a.id); renderAttachments(); renderQuick(); } })));
+      !a.busy && el('button', { title: 'Remove', text: '✕', onclick: () => { state.attached = state.attached.filter((x) => x !== a); if (a.id) aib.invoke('files:remove', a.id); renderAttachments(); } })));
   }
-  renderQuick();
+ 
 }
 // OCR / extraction progress (scanned PDFs: render page -> OCR page), shown on the file chip
 const STAGE = { read: 'Reading…', render: 'Rendering', ocr: 'OCR', done: '' };
@@ -1037,7 +1047,7 @@ async function answerInterview(text) {
   iv.current = null; askNext();
 }
 function finishInterview() {
-  const iv = state.interview; state.interview = null; $('#input').placeholder = 'Ask Jiv about this page or your files… (Enter to send)';
+  const iv = state.interview; state.interview = null; $('#input').placeholder = 'Message Jiv';
   if (!iv || !iv.collected.length) return addMsg('assistant', 'Okay, stopped. Nothing was changed.');
   showProposalReview(iv.collected, { title: 'Review your answers' });
 }
@@ -1293,29 +1303,43 @@ function showTradeReply(r) {
   m.classList.add('trade'); m.append(card); $('#messages').scrollTop = 1e9; return m;
 }
 
-function renderQuick() {
-  const box = $('#quick'); box.textContent = '';
-  const hasFiles = state.attached.some((x) => x.id);
-  const q = (label, fn) => box.append(el('button', { text: label, onclick: fn }));
-  if (hasFiles) {
-    q('Summarise files', () => sendChat('Summarise the attached file(s) and list the key facts (names, dates, amounts, numbers).'));
-    q('📥 Add to my profile', () => runImport(state.attached.filter((x) => x.id).map((x) => x.id)));
-    q('Does this meet visa requirements?', () => sendChat('Check the attached documents against the visa requirements for my destination and tell me what is missing or risky.'));
-    q('☑ Checklist', () => openChecklist());
+$('#chat-tools').onclick = () => {
+  const menu = el('div', { class: 'chat-tool-list' });
+  const tool = (label, run) => el('button', { text: label, onclick: () => { closeModal(); run(); } });
+  const group = (label, ...buttons) => menu.append(el('section', {},
+    el('h3', { text: label }), el('div', { class: 'chat-tool-grid' }, buttons)));
+  const attachments = state.attached.filter((item) => item.id);
+  if (attachments.length) {
+    const documents = attachments.filter((item) => item.kind !== 'page');
+    group('Attachments',
+      tool('Summarise files', () => sendChat('Summarise the attached files and list the key facts.')),
+      documents.length ? tool('Add to my profile', () => runImport(documents.map((item) => item.id))) : null,
+      tool('Check visa requirements', () => sendChat('Check the attached documents against the visa requirements for my destination and tell me what is missing.')));
   }
-  q('✨ Fill this page', () => startFill());
-  q('🧾 ITR', () => itrQuick());
-  q('🔎 Jiv Search', () => { const i = $('#input'); i.value = 'search: '; i.focus(); });
-  q('Explain this page', () => sendChat('Explain this page and what each section asks for.'));
-  q('Translate page', () => sendChat('Translate this page into English.', { translateTo: 'English' }));
-  q('👁 Look at the page', () => sendChat('Look at this screenshot of the page and tell me what it shows and what I should do next.', { screenshot: true }));
-  q('Documents I need', () => sendChat('What documents do I need for this visa?'));
-  q('Is this site official?', () => sendChat('Is this the official government site?'));
-  q('💬 Complete my profile', () => startInterview());
-  q('⇧ Check for updates', () => aiCheckUpdate());
-  q('📈 What should I buy today?', () => sendChat('What should I buy today?'));
-  q('🌅 Trade ideas for tomorrow', () => sendChat('Trade ideas for tomorrow stocks'));
-}
+  group('Current page',
+    tool('Explain page', () => sendChat('Explain this page and what each section asks for.')),
+    tool('Translate page', () => sendChat('Translate this page into English.', { translateTo: 'English' })),
+    tool('Ask about a screenshot', () => sendChat('Look at this screenshot of the page and tell me what it shows.', { screenshot: true })),
+    tool('Check if site is official', () => sendChat('Is this the official government site?')),
+    tool('Fill form', startFill),
+    tool('Scan and export page', () => $('#btn-page-export').click()));
+  group('Browser and profile',
+    tool('Jiv Search', () => { const input = $('#input'); input.value = 'search: '; input.focus(); }),
+    tool('Manage profile', openProfile),
+    tool('Import details file', importFromFile),
+    tool('Complete profile by chat', startInterview),
+    tool('Check for updates', aiCheckUpdate));
+  group('Visas and tax',
+    tool('Visa documents', () => sendChat('What documents do I need for this visa?')),
+    tool('Documents checklist', openChecklist),
+    tool('Visa update settings', openSettings),
+    tool('ITR', itrQuick));
+  group('Trade',
+    tool('Ideas for today', () => sendChat('What should I buy today?')),
+    tool('Ideas for tomorrow', () => sendChat('Trade ideas for tomorrow stocks')));
+  openModal('Chat tools', menu);
+  menu.querySelector('button')?.focus();
+};
 
 // ---------- events ----------
 aib.on('notice', (n) => sys(n.text, n.level === 'warn'));
@@ -1353,16 +1377,7 @@ aib.on('research:done', (r) => {
 });
 async function runResearch() { try { await aib.invoke('research:run'); } catch (e) { sys('Research check failed: ' + cleanErr(e), true); } }
 aib.on('startup', (s) => {
-  addMsg('assistant', `Hi, I'm Jiv. I can read the page you're on, fill visa forms from your profile, analyse PDFs, Word files and photos you drop here, and answer questions from a built-in knowledge base (${s.kb.countries} countries, ${s.kb.guides} form guides). I never click a final Submit or Pay button and I don't solve CAPTCHAs.`, { expand: false });
   if (s.migrated && s.migrated.length) sys(`Moved your settings and profile from Visa AI Browser v0.1 (${s.migrated.join(', ')}).`);
-  if (s.encryptionMode !== 'os') sys('Note: OS encryption is unavailable, so keys and profile use a weaker fallback encryption.', true);
-  if (s.profileEmpty) addMsg('assistant', 'Set up your profile once (it stays encrypted on this PC). The fastest way: give me a file with your details, made by any AI or by you (JSON, YAML, CSV, TXT, Word or PDF), or your passport photo page.', { expand: false, actions: [el('button', { class: 'primary', text: '📥 Import details file', onclick: importFromFile }), el('button', { text: '💬 Answer questions', onclick: () => startInterview() }), el('button', { text: '👤 Type it in', onclick: openProfile })] });
-  if (s.needsResearchConsent) {
-    addMsg('assistant', 'Should I check the official visa websites for changes (fees, requirements) each time you open Jiv? This only downloads public pages (at most once a day) and nothing about you is sent.', { expand: false, actions: [
-      el('button', { class: 'primary', text: 'Yes, check on launch', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: true, guides: [] } }); runResearch(); } }),
-      el('button', { text: 'No thanks', onclick: async (e) => { e.target.parentElement.remove(); await aib.invoke('settings:save', { startupResearch: { asked: true, enabled: false, guides: [] } }); } })] });
-  }
-  if (!s.hasProvider) addMsg('assistant', 'No AI is connected yet. I am scanning this PC for local AI. Connect one in a minute: paste an API key (ChatGPT, Claude, Gemini, Grok…) or install a free AI that runs on this PC.', { expand: false, actions: [el('button', { class: 'primary', id: 'chat-connect-ai', text: '🤖 Connect AI', onclick: () => ROUTES.connectAI() }), el('button', { text: '⚙ Open Settings', onclick: openSettings })] });
 });
 
 (async () => {
@@ -1370,7 +1385,7 @@ aib.on('startup', (s) => {
   await refreshProviders();
   loadSchema().catch(() => {});
   initDock(state.settings);
-  renderQuick();
+ 
   renderTabs(await aib.invoke('tabs:list'));
   state.update = await aib.invoke('update:status');
   reportViewport();
