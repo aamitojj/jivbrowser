@@ -131,3 +131,56 @@ test('Trade calculates with a failing AI provider and uses saved candles only in
   // Let the application's debounced preferences write finish before removing the profile.
   await new Promise((resolve) => setTimeout(resolve, 450));
 });
+
+test('market refresh reads the saved watchlist and keeps REST snapshots outside the live tick path', async (t) => {
+  const { Kite } = require('../../src/main/trading/kite');
+  const { TickerConn } = require('../../src/main/trading/tickerConn');
+  const timesync = require('../../src/main/trading/timesync');
+  const time = Date.parse('2026-12-04T05:00:00Z');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-market-refresh-'));
+  const store = new Store(dir, null);
+  const first = { instrument_token: 12345, exchange: 'NSE', tradingsymbol: 'FIRST' };
+  const second = { instrument_token: 54321, exchange: 'NSE', tradingsymbol: 'SECOND' };
+  const items = [first, second];
+  fs.writeFileSync(path.join(dir, 'trading-instruments.json'), JSON.stringify({ day: '2026-12-04', list: items }));
+  store.writeJson('trading.json', { watchlists: [{ name: 'Main', items }, { name: 'Duplicate', items: [first] }] });
+  store.writeSecretJson('trading-secrets.bin', { apiKey: 'key', accessToken: 'token', expiresAt: time + 3600000 });
+  t.mock.method(TickerConn.prototype, 'connect', () => {});
+  t.mock.method(timesync, 'measure', async () => ({}));
+  let requestCount = 0;
+  let pending;
+  t.mock.method(Kite.prototype, 'quote', (keys) => {
+    assert.deepEqual(keys, ['NSE:FIRST', 'NSE:SECOND']);
+    requestCount++;
+    if (requestCount === 2) return Promise.reject(new Error('Network unavailable'));
+    return new Promise((resolve) => { pending = resolve; });
+  });
+  const electron = {
+    BrowserWindow: function () {}, ipcMain: { handle() {}, on() {}, removeHandler() {} },
+    dialog: {}, Notification: Object.assign(function () { return { show() {} }; }, { isSupported: () => false }),
+    session: {}, screen: {}, globalShortcut: {}, shell: {},
+  };
+  const app = createTrading({ store, electron, userData: dir, now: () => time, SMOKE: true });
+  t.after(() => { app.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  app.start();
+  const pendingRead = app.H.marketRefresh();
+  assert.equal(app.H.marketRefresh(), pendingRead);
+  pending({
+    'NSE:FIRST': { instrument_token: 12345, last_price: 110, ohlc: { close: 100 }, timestamp: '2026-12-04 10:30:00' },
+    'NSE:SECOND': { instrument_token: 98765, last_price: 200, ohlc: { close: 100 } },
+  });
+  assert.deepEqual(await pendingRead, { status: 'partial', quotes: [
+    { instrument_token: 12345, last_price: 110, change_pct: 10, timestamp: '2026-12-04 10:30:00', fetchedAt: time },
+  ] });
+  assert.equal((await app.H.analyse({ token: 12345 })).data.quote, null);
+  assert.deepEqual(await app.H.marketRefresh(), { status: 'unavailable', quotes: [] });
+  const reconnect = app.H.marketRefresh();
+  pending({
+    'NSE:FIRST': { instrument_token: 12345, last_price: 120, ohlc: { close: 100 } },
+    'NSE:SECOND': { instrument_token: 54321, last_price: 210 },
+  });
+  const recovered = await reconnect;
+  assert.equal(recovered.status, 'updated');
+  assert.equal(recovered.quotes[0].last_price, 120);
+  assert.equal(recovered.quotes[1].change_pct, null);
+});
