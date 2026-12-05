@@ -28,6 +28,8 @@
     const progress = h('div', { class: 'mut', role: 'status' });
     const watch = h('input', { type: 'checkbox', onchange: () => edit({ watchlists: watch.checked }) });
     const alerts = h('input', { type: 'checkbox', onchange: () => edit({ alerts: alerts.checked }) });
+    const learn = h('input', { type: 'checkbox', onchange: () => edit({ learn: learn.checked }) });
+    const rank = h('input', { type: 'checkbox', onchange: () => load() });
     const add = h('button', { class: 'pri', disabled: true, onclick: () => edit({ symbol: chosen }) }, 'Add to Study');
     const scan = h('button', { onclick: async () => {
       try { draw(await T.invoke('studyRefresh')); message.textContent = ''; }
@@ -45,18 +47,38 @@
         rows.map((s) => h('tr', {}, ...[s.session, inr(s.close), inr(s.high), inr(s.low), compactVolume(s.volume), ratio(s.relativeVolume), number(s.atr), number(s.rsi, 1)].map((text) => h('td', {}, text)))),
         'History appears after completed sessions are studied.'));
     }
+    const netR = (r) => Number.isFinite(r) ? (r > 0 ? '+' : '') + number(r) + ' R' : '–';
+    const cells = (values) => h('tr', {}, values.map((v) => h('td', {}, String(v))));
+    async function results(item) {
+      try {
+        const { rows, groups, minSample } = await T.invoke('studyResults', { symbol: item });
+        const labels = { pending: 'Awaiting session data', target: 'Target', stop: 'Stop', timeout: 'Time exit',
+          ambiguous: 'Target and stop in same bar', 'no-entry': 'No entry', missing: 'Missing candles' };
+        showModal(item.tradingsymbol + ' signal outcomes', h('div', {},
+          h('p', { class: 'mut' }, 'Simulated equity intraday outcomes. Each signal uses the next full 5-minute bar, ₹25,000 reference position value, estimated fees and 0.05% slippage per fill. The stop distance uses ¼ of daily ATR with a 0.35% floor. The target is twice that distance. The simulation stops at the first hit, 60 minutes, or the session close. R is the initial estimated risk.'),
+          h('p', { class: 'mut' }, `Average net R is shown after ${minSample} resolved signals in a group. Unresolved signals stay in the log and are excluded from averages.`),
+          table(['Direction', 'Time of day', 'Resolved', 'Net wins', 'Unresolved', 'Average net R'],
+            groups.map((g) => cells([g.side, g.band, g.count, g.wins, g.unresolved, netR(g.avgR)])), 'No outcomes recorded yet.'),
+          table(['Signal', 'Direction', 'Volume pace', 'Entry', 'Exit', 'Result', 'Minutes', 'Net P&L', 'Net R'],
+            rows.map((s) => cells([s.session + ' · ' + tm(s.at), s.side, ratio(s.volumePace), inr(s.entry), inr(s.exit),
+              labels[s.status] || s.status, s.exitAt && s.entryAt ? String((s.exitAt - s.entryAt) / 60000) : '–', inr(s.net), netR(s.netR)])), 'Signals appear when Jiv sees price outside the prior range on live Kite data.')));
+      } catch (e) { message.textContent = window.J.errText(e); }
+    }
     const compactVolume = (x) => Number.isFinite(x) ? window.J.compact(x) : '–';
     function draw(state) {
       const { rows, expectedSession, omitted, limit, available, progress: p } = state;
       watch.checked = state.watchlists;
       alerts.checked = state.alerts;
+      learn.checked = state.learn;
       scan.disabled = !available || !!p?.running || !rows.length;
       const update = p?.running ? `Studying ${p.symbol || 'stocks'} · ${p.done}/${p.total}` : p?.error ? p.error :
         p ? `Saved ${p.saved}/${p.total} studies for ${p.session}.` : '';
       progress.textContent = [update, !available ? 'Connect Kite for fresh charts and live observations.' : '', omitted ? `${omitted} watchlist symbols are outside the ${limit}-stock limit.` : ''].filter(Boolean).join(' ');
       if (body.contains(document.activeElement)) return;
-      body.replaceChildren(table(['Stock', 'Study date', 'Close / SMA20', 'High / Low', 'ATR / RSI', 'Daily volume', 'Live read', 'Review'],
-        rows.map(({ item, manual, snapshot: s, history, live }) => h('tr', {},
+      const sorted = rank.checked ? rows.slice().sort((a, b) =>
+        (b.evidence.avgR ?? -Infinity) - (a.evidence.avgR ?? -Infinity) || b.evidence.count - a.evidence.count) : rows;
+      body.replaceChildren(table(['Stock', 'Study date', 'Close / SMA20', 'High / Low', 'ATR / RSI', 'Daily volume', 'Live read', 'Signal outcomes', 'Review'],
+        sorted.map(({ item, manual, snapshot: s, history, live, evidence }) => h('tr', {},
           h('td', {}, h('b', {}, item.tradingsymbol), h('div', { class: 'mut' }, item.exchange + (manual ? ' · Study list' : ' · Watchlist'))),
           h('td', {}, s ? s.session : 'Awaiting study', s && s.session !== expectedSession ? h('div', { class: 'warn' }, 'Older session') : null),
           h('td', {}, s ? inr(s.close) + ' / ' + inr(s.sma20) : '–'),
@@ -65,6 +87,8 @@
           h('td', {}, s ? compactVolume(s.volume) + ' · ' + ratio(s.relativeVolume) : '–'),
           h('td', {}, live ? h('div', {}, inr(live.price) + ' · ' + live.range, h('div', { class: 'mut' },
             (live.volumePace == null ? 'Volume pace unavailable' : ratio(live.volumePace) + ' usual pace') + ' · ' + tm(live.at))) : '–'),
+          h('td', {}, h('button', { onclick: () => results(item) }, 'Outcomes'),
+            h('div', { class: 'mut' }, evidence.count + ' resolved · ' + (evidence.avgR == null ? 'Need ' + state.minSample + ' to rank' : netR(evidence.avgR)))),
           h('td', {}, h('button', { onclick: () => { S.selected = item; go('chart'); } }, 'Chart'),
             h('button', { onclick: () => { S.selected = item; go('intel'); } }, 'Setup'),
             h('button', { disabled: !history.length, onclick: () => timeline(item, history) }, 'History'),
@@ -82,8 +106,8 @@
     }
     root.append(card('Stock Study',
       h('div', { class: 'row' }, symbolPicker((item) => { chosen = item; add.disabled = !item; }, 'Search NSE or BSE equity'), add, scan),
-      h('div', { class: 'row' }, h('label', {}, watch, ' Include watchlists'), h('label', {}, alerts, ' Alert on prior high or low breaks')),
-      h('p', { class: 'mut' }, 'Jiv studies completed sessions with Kite connected. Live volume pace compares today with the same time in previous sessions. Use Setup to review a trade or prepare a rule.'),
+      h('div', { class: 'row' }, h('label', {}, watch, ' Include watchlists'), h('label', {}, alerts, ' Alert on prior high or low breaks'), h('label', {}, learn, ' Track signal outcomes'), h('label', {}, rank, ' Rank by observed results')),
+      h('p', { class: 'mut' }, 'Jiv studies completed sessions with Kite connected. Live volume pace compares today with the same time in previous sessions. Jiv tracks first observed prior-range breaks and reviews them after the close. Use Setup to review a trade or prepare a rule.'),
       message, progress, body));
     await load();
     const timer = setInterval(() => {
