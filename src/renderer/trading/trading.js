@@ -346,15 +346,27 @@
     V.chart.onSelect = () => render();
   };
   async function analyseAI(i) {
-    const body = h('div', { role: 'status' }, 'Loading market snapshot…');
+    const body = h('div', {}, 'Loading market snapshot…');
     showModal(`Market brief – ${i.tradingsymbol}`, body);
-    try {
-      const { data, text, provider, note } = await T.invoke('analyse', { token: i.instrument_token });
-      const time = (ts) => ts == null ? 'Unavailable' : new Date(ts).toLocaleString('en-IN', {
-        timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
-      }) + ' IST';
-      const money = (n) => n == null ? 'Unavailable' : inr(n);
+    const token = i.instrument_token;
+    const time = (ts) => ts == null ? 'Unavailable' : new Date(ts).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }) + ' IST';
+    const money = (n) => n == null ? 'Unavailable' : inr(n);
+    const status = h('p', { class: 'mut', role: 'status' });
+    const commentary = h('div', { role: 'status' });
+    const renderSnapshot = ({ data, historyAt, snapshotId }, waitingForHistory) => {
       const { quote, daily, intraday } = data;
+      const explain = snapshotId ? h('button', { disabled: waitingForHistory, onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        commentary.textContent = 'Preparing AI explanation…';
+        try {
+          const { text, provider, note } = await T.invoke('analyse', { token, snapshotId });
+          put(commentary, text ? card('AI explanation', h('p', {}, text), h('div', { class: 'mut' }, provider)) : h('p', {}, note));
+        } catch (e) { commentary.textContent = errText(e); }
+        finally { button.disabled = false; }
+      } }, 'Explain with AI') : null;
       put(body,
         h('p', { class: 'mut' }, `${data.exchange} · ${data.session} · ${data.source} · Snapshot ${time(data.at)}`),
         card('Latest quote', quote
@@ -364,12 +376,26 @@
         card('Daily chart', daily
           ? h('div', {}, `Latest candle ${daily.date} · Close ${money(daily.close)} · SMA 20 ${money(daily.sma20)}`,
             h('div', {}, `Range across ${daily.count} daily candles ${money(daily.rangeLow)} to ${money(daily.rangeHigh)}`))
-          : h('div', {}, 'No daily history available.')),
+          : h('div', {}, waitingForHistory ? 'Loading daily history…' : 'No daily history available.')),
         card('Five-minute chart', intraday
           ? h('div', {}, `${intraday.count} completed bars · ${time(intraday.firstBar)} to ${time(intraday.through)}`,
             h('div', {}, `RSI 14 ${intraday.rsi14 ?? 'Unavailable'} · VWAP for the available bars ${money(intraday.vwap)}`))
-          : h('div', {}, 'No completed intraday bars available.')),
-        text ? card('AI explanation', h('p', {}, text), h('div', { class: 'mut' }, provider)) : h('p', { class: 'mut' }, note));
+          : h('div', {}, waitingForHistory ? 'Loading intraday history…' : 'No completed intraday bars available.')),
+        status, explain, commentary);
+      status.textContent = waitingForHistory ? 'Refreshing chart data…' : historyAt && (daily || intraday) ? 'Chart history checked ' + time(historyAt) : '';
+    };
+
+    try {
+      const initial = await T.invoke('analyse', { token });
+      renderSnapshot(initial, initial.needsHistory);
+      if (!initial.needsHistory) return;
+      try {
+        const fresh = await T.invoke('analyse', { token, refresh: true });
+        renderSnapshot(fresh, false);
+      } catch (e) {
+        renderSnapshot(initial, false);
+        status.textContent = errText(e);
+      }
     } catch (e) { body.textContent = errText(e); }
   }
 
@@ -394,20 +420,42 @@
     root.append(h('button', { onclick: async () => {
       const body = h('div', { role: 'status' }, 'Loading executions…');
       showModal('End-of-day execution review', body);
-      const draw = async (explain) => {
+      const status = h('p', { role: 'status' });
+      const draw = async () => {
         try {
-          const review = await T.invoke('journal', { executionReview: true, explain });
+          const review = await T.invoke('journal', { executionReview: true });
           const fmt = (value) => value == null ? 'Unavailable' : inr(value);
           const lines = review.rows.map((x) => h('p', {}, h('b', {}, x.symbol + ' · ' + x.side),
             ` · Filled ${x.qty}/${x.requested} · Reference ${fmt(x.expected)} · Average fill ${fmt(x.actual)} · Slippage ${fmt(x.slip)} · Estimated charges ${fmt(x.fees)}`));
+          const refresh = h('button', { onclick: async () => {
+            refresh.disabled = true;
+            if (explain) explain.disabled = true;
+            status.textContent = 'Refreshing orders…';
+            await draw();
+            refresh.disabled = false;
+            if (explain) explain.disabled = false;
+          } }, 'Refresh orders');
+          const explain = lines.length ? h('button', { onclick: async () => {
+            explain.disabled = true;
+            refresh.disabled = true;
+            status.textContent = 'Preparing AI explanation…';
+            try {
+              const result = await T.invoke('journal', { executionReview: true, explain: true, snapshotId: review.snapshotId });
+              status.textContent = result.note;
+            } catch (e) { status.textContent = errText(e); }
+            finally { explain.disabled = false; refresh.disabled = false; }
+          } }, 'Explain execution quality with AI') : null;
+          status.textContent = '';
           put(body, h('b', {}, review.mode.toUpperCase() + ' · ' + review.date + ' IST'),
             h('p', {}, 'Reference is the recorded limit, trigger or placement quote. Positive slippage is an extra cost. Charges are equity estimates.'),
             ...lines, !lines.length ? h('p', {}, 'No filled orders for this session.') : null,
-            review.note ? h('p', {}, review.note) : null,
-            lines.length && !explain ? h('button', { onclick: (e) => { e.currentTarget.disabled = true; draw(true); } }, 'Explain execution quality with AI') : null);
-        } catch (e) { body.textContent = errText(e); }
+            h('div', { class: 'row' }, refresh, explain), status);
+        } catch (e) {
+          if (status.isConnected) status.textContent = errText(e);
+          else body.textContent = errText(e);
+        }
       };
-      await draw(false);
+      await draw();
     } }, 'End-of-day execution review'));
     const heads = ['Time', 'Type', 'Instrument', 'Product', 'Qty', 'Order', 'Price', 'Avg. price', 'Status', 'Tag', ''];
     // v0.12 QA (#6): a plan's SL / target legs sit under their entry as pending child rows until the entry fills
