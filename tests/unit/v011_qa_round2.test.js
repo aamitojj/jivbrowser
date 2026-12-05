@@ -113,8 +113,10 @@ test('QA seed: PAPER gets INFY/SBIN/TCS positions (SBIN with a SL-M), the watchl
     const sl = t._internals.paper.openOrders(); assert.equal(sl.length, 1); assert.equal(sl[0].tradingsymbol, 'SBIN'); assert.equal(sl[0].order_type, 'SL-M'); assert.equal(sl[0].status, 'TRIGGER PENDING');
     assert.ok(sl[0].trigger_price < 812.35 && Math.abs(Math.round(sl[0].trigger_price / 0.05) * 0.05 - sl[0].trigger_price) < 1e-9);
     assert.deepEqual(t.state().watchlists[0].items.map((i) => i.tradingsymbol), ['INFY', 'SBIN', 'TCS']);
-    // where the UI reads positions in PAPER: the paper book (not the mock)
-    assert.match(read('src/main/trading/host.js'), /if \(!\(S\.mode === 'live' && kite\)\) \{ const net = paperPositions\(\);/);
+    t._internals.S.mode = 'live';
+    await assert.rejects(t.H.positions({}), /Connect Kite to refresh live positions/);
+    await assert.rejects(t.H.orders({}), /Connect Kite to refresh live orders/);
+    t._internals.S.mode = 'paper';
     // second launch on the same profile: exited TCS comes back, nothing is doubled
     const p2 = t._internals.paper; p2.place({ exchange: 'NSE', tradingsymbol: 'TCS', transaction_type: 'BUY', quantity: 5, product: 'MIS', order_type: 'MARKET' });
     assert.ok(!p2.positions().find((p) => p.tradingsymbol === 'TCS').quantity);
