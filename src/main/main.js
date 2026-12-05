@@ -1838,7 +1838,7 @@ function registerIpc() {
       const s = store.getSettings();
       let prov = s.providers.find((x) => x.presetId === 'ollama' && x.baseUrl === localAi.OLLAMA);
       if (prov) prov.model = model; else { prov = { id: `p${Date.now()}`, presetId: 'ollama', name: 'Ollama (this PC)', type: 'ollama', baseUrl: localAi.OLLAMA, model, deployment: '', apiVersion: '', jsonMode: false }; s.providers.push(prov); }
-      s.activeProviderId = prov.id; store.saveSettings(s); router().moveToTop(prov.id); // "Install & use" = put it first in the backup list
+      s.activeProviderId = prov.id; store.saveSettings(s); router().markOk(prov.id); router().moveToTop(prov.id); // "Install & use" = put it first in the backup list
       send('ai:pullProgress', { model, status: 'success', pct: 100, done: true });
       return { ok: true, provider: { ...prov, hasKey: false } };
     } catch (e) {
