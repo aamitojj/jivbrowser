@@ -19,7 +19,7 @@ const V = require('../shared/updateVerify');
 const PUBLIC_KEYS_FILE = path.join(__dirname, 'update-public-keys.json');
 function publicKeys() { try { return JSON.parse(fs.readFileSync(PUBLIC_KEYS_FILE, 'utf8')).keys.map((k) => k.pem); } catch { return []; } }
 
-const DEFAULTS = { provider: 'none', owner: '', repo: '', url: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false };
+const DEFAULTS = { ...require('./update-feed.json'), owner: '', repo: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false };
 
 class Updater {
   constructor({ getSettings, send, win }) {
