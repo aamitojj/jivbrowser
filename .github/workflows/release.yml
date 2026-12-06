@@ -62,7 +62,7 @@ jobs:
         if: steps.version.outputs.publish == 'true'
         shell: bash
         env:
-          FEED_URL: ${{ vars.JIV_UPDATE_FEED_URL }}
+          FEED_URL: https://github.com/aamitojj/jivbrowser-downloads/releases/latest/download
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -139,3 +139,21 @@ jobs:
             gh release create "$TAG" "${files[@]}" --verify-tag --title "Jiv Browser ${TAG#v}" \
               --notes "Windows build of $TAG. Unsigned (no Windows code-signing certificate). See CHANGELOG.md."
           fi
+      - name: Publish signed Windows files to the public feed
+        if: steps.version.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.JIV_DOWNLOADS_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          repo=aamitojj/jivbrowser-downloads
+          installer="dist/Jiv-Browser-Setup-${TAG#v}.exe"
+          files=("$installer" "$installer.sha256" "$installer.sig.json" dist/latest.yml)
+          if gh release view "$TAG" --repo "$repo" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --repo "$repo" --json isDraft --jq .isDraft)" = true
+          else
+            gh release create "$TAG" --repo "$repo" --draft --title "Jiv Browser ${TAG#v}" --notes "Windows installer and signed update files."
+          fi
+          gh release upload "$TAG" --repo "$repo" --clobber "${files[@]}"
+          gh release edit "$TAG" --repo "$repo" --draft=false --latest
