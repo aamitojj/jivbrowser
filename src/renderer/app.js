@@ -664,34 +664,65 @@ async function connectAiCard() {
 }
 let pullListener = null;
 aib.on('ai:pullProgress', (p) => { if (pullListener) pullListener(p); });
-async function localAiPanel(box, onDone) {
+async function localAiPanel(box, onDone, options = {}) {
   box.textContent = ''; box.append(el('p', { class: 'note', text: 'Checking memory, graphics card and Ollama…' }));
-  let info; try { info = await aib.invoke('ai:localInfo'); } catch (e) { box.textContent = 'Could not check this PC: ' + cleanErr(e); return; }
+  let info; try { info = await aib.invoke('ai:localInfo', options); } catch (e) { box.textContent = 'Could not check this PC: ' + cleanErr(e); return; }
   const { hardware: hw, recommendation: r, ollama } = info;
   const gpuTxt = hw.gpus.length ? hw.gpus.map((g) => `${g.name}${g.vramGB ? ` (${g.vramGB} GB)` : ''}${g.dedicated ? '' : ' · integrated'}`).join(', ') : 'none detected';
   const bar = el('div', { class: 'pbar' }, el('div', { class: 'pfill', style: 'width:0%' })); const ptxt = el('span', { class: 'note', id: 'ai-pull-txt' });
   const prog = el('div', { class: 'pull', hidden: true }, bar, ptxt);
   const msg = el('div', { class: 'ai-result', hidden: true });
-  const pick = el('select', { id: 'ai-model-pick' }, [r.model, r.alt].filter(Boolean).map((m, i) => el('option', { value: m, text: `${m}${i === 0 ? ' (recommended)' : ' (lighter / alternative)'}` })));
-  const have = (m) => ollama.models.some((x) => x === m || x === m + ':latest');
+  const candidates = options.agent
+    ? info.agentModels.filter((m) => m.availability !== 'missing' && m.availability !== 'disk')
+    : [r.model, r.alt].filter(Boolean).map((model) => ({ model }));
+  const pick = el('select', { id: 'ai-model-pick', 'aria-label': 'Local model' }, candidates.map((m, i) => el('option', {
+    value: m.model, text: options.agent
+      ? `${m.model} · ${m.installed ? 'installed' : '~' + m.sizeGB + ' GB' + (m.availability === 'unknown' ? ' · availability unchecked' : '')}${i === 0 ? ' · recommended' : ''}`
+      : `${m.model}${i === 0 ? ' (recommended)' : ' (lighter / alternative)'}`,
+  })));
+  const have = (m) => !!m && ollama.models.some((x) => x.replace(/:latest$/, '') === m.replace(/:latest$/, ''));
   const installBtn = el('button', { class: 'primary', id: 'ai-install-btn', text: '⬇ Install & use', onclick: async () => {
-    const m = pick.value; installBtn.disabled = true; cancel.hidden = false; prog.hidden = false; msg.hidden = true;
+    const m = pick.value; if (!m) return;
+    if (pullListener) {
+      msg.hidden = false; msg.className = 'ai-result badbox';
+      msg.textContent = 'A model download or activation is already in progress.';
+      return;
+    }
+    ptxt.textContent = ''; bar.firstChild.style.width = '0%';
+    const useInstalled = options.agent === true && have(m);
+    installBtn.disabled = true; pick.disabled = true; cancel.hidden = useInstalled; prog.hidden = useInstalled; msg.hidden = true;
     pullListener = (p) => { if (p.model !== m) return; if (p.pct != null) bar.firstChild.style.width = p.pct + '%'; ptxt.textContent = p.error ? p.error : `${p.status}${p.pct != null ? ` · ${p.pct}%` : ''}`; };
-    const res = await aib.invoke('ai:pull', m).catch((e) => ({ ok: false, message: cleanErr(e) }));
-    pullListener = null; installBtn.disabled = false; cancel.hidden = true;
+    const res = await aib.invoke('ai:pull', m, { useInstalled }).catch((e) => ({ ok: false, message: cleanErr(e) }));
+    pullListener = null; installBtn.disabled = false; pick.disabled = false; cancel.hidden = true;
     msg.hidden = false; msg.className = 'ai-result ' + (res.ok ? 'okbox' : 'badbox');
     msg.textContent = res.ok ? `✓ ${m} is installed and is now the AI Jiv uses (runs on this PC, free, private).` : res.message;
-    if (res.ok) { bar.firstChild.style.width = '100%'; await refreshProviders(); if (onDone) onDone(); }
+    if (res.ok) {
+      bar.firstChild.style.width = '100%';
+      if (!have(m)) ollama.models.push(m);
+      if (options.agent) {
+        const opt = pick.selectedOptions[0];
+        if (opt && opt.value === m) opt.textContent = `${m} · installed${opt.index === 0 ? ' · recommended' : ''}`;
+        pick.dispatchEvent(new Event('change'));
+      }
+      await refreshProviders(); if (onDone) onDone();
+    }
   } });
   const cancel = el('button', { text: 'Cancel', hidden: true, onclick: () => aib.invoke('ai:pullCancel') });
+  if (options.agent) {
+    const updateButton = () => { installBtn.textContent = have(pick.value) ? 'Use this model' : 'Download & use'; };
+    pick.addEventListener('change', updateButton);
+    updateButton();
+  }
   box.textContent = '';
   box.append(el('div', { class: 'card ai-local', id: 'ai-local-card' },
     el('div', { class: 'row' }, el('b', { text: '💡 Local AI for this PC' })),
     el('div', { class: 'hw' }, el('span', { class: 'aichip', text: `RAM ${hw.ramGB} GB` }), el('span', { class: 'aichip', text: `GPU: ${gpuTxt}` }), hw.cpu ? el('span', { class: 'aichip', text: hw.cpu }) : null),
-    el('p', { id: 'ai-rec' }, el('b', { text: `Recommended: ${r.label} (${r.model}, ~${r.sizeGB} GB download)` }), el('br'), el('span', { class: 'note', text: r.reason })),
+    options.agent ? el('p', { id: 'ai-rec', class: 'note', text: candidates.length
+      ? `Model fit is estimated from your hardware. ${info.freeGB == null ? 'Model drive space unavailable.' : Math.floor(info.freeGB) + ' GB free on the detected model drive.'}`
+      : 'No recommended Agent model is available for the detected hardware or free disk space.' }) : el('p', { id: 'ai-rec' }, el('b', { text: `Recommended: ${r.label} (${r.model}, ~${r.sizeGB} GB download)` }), el('br'), el('span', { class: 'note', text: r.reason })),
     ollama.running
-      ? el('div', { class: 'row' }, el('span', { class: 'ok', text: `Ollama ${ollama.version || ''} is running ✓` }), pick, have(pick.value) ? el('span', { class: 'note', text: 'already downloaded' }) : null, installBtn, cancel)
-      : el('div', { class: 'row' }, el('span', { class: 'bad', text: ollama.installed ? 'Ollama is installed but not running. Start it from the Start menu, then click Recommend again.' : 'Ollama is not installed.' }),
+      ? el('div', { class: 'row' }, el('span', { class: 'ok', text: `Ollama ${ollama.version || ''} is running ✓` }), candidates.length ? pick : null, !options.agent && have(pick.value) ? el('span', { class: 'note', text: 'already downloaded' }) : null, candidates.length ? installBtn : null, cancel)
+      : el('div', { class: 'row' }, options.agent ? el('button', { text: 'Recheck Ollama', onclick: () => localAiPanel(box, onDone, options) }) : null, el('span', { class: 'bad', text: ollama.installed ? 'Ollama is installed but not running. Start it from the Start menu, then click Recommend again.' : 'Ollama is not installed.' }),
         el('a', { href: '#', id: 'ollama-dl', text: 'Download Ollama for Windows ↗', onclick: (e) => { e.preventDefault(); closeModal(); navigate(info.downloadUrl); } }),
         el('span', { class: 'note', text: 'After installing, come back here and click Install & use.' })),
     prog, msg));

@@ -8,6 +8,7 @@ const safety = require('../shared/safety');
 const { JivAgent } = require('../shared/jivAgent');
 const mockAgent = require('../shared/mockAgent');
 const bridge = require('./bridge');
+const localAi = require('./localAi');
 
 function createAgentHost(ctx) {
   // ctx: {store, kb, providers, files, send, activeTab(), createTab(url), scan(), plan(o), fill(items), click(bid, ok),
@@ -114,7 +115,8 @@ function createAgentHost(ctx) {
   async function llm(messages, { native, signal }) {
     if (!allowed()) throw Object.assign(new Error(OFF), { code: 'AI_MODE_OFF' });
     const prov = ctx.activeProvider();
-    if (!prov || prov.type === 'mock') return mockAgent.next(messages);
+    if (ctx.SMOKE && (!prov || prov.type === 'mock')) return mockAgent.next(messages);
+    if (!prov || prov.type === 'mock') throw new Error('No AI model is available. Open Local AI setup or switch providers.');
     const local = ctx.providers.isLocalProvider(prov);
     const share = local || ctx.store.getSettings().shareProfileWithCloud;
     const pr = profile() || {};
@@ -134,16 +136,27 @@ function createAgentHost(ctx) {
     if (!allowed()) throw new Error(OFF);
     if (agent && ['thinking', 'working', 'needs-you', 'paused'].includes(agent.state)) throw new Error('Jiv is already working. Stop it first.');
     const prov = ctx.activeProvider();
+    if (!ctx.SMOKE && (!prov || !prov.model || prov.type === 'mock')) return { needsModel: true, message: 'Choose an AI model to start the Agent.' };
+    if (!ctx.SMOKE && prov?.type === 'ollama' && /^http:\/\/(?:localhost|127\.0\.0\.1):11434\/?$/.test(prov.baseUrl || '')) {
+      const local = await localAi.ollamaStatus(fetch, prov.baseUrl.replace(/\/$/, ''));
+      if (!local.running || (local.modelsKnown && !localAi.hasModel(local.models, prov.model))) {
+        return { needsModel: true, message: !local.running ? 'Ollama is not running. Open Local AI setup to reconnect.' : 'The selected Ollama model is missing. Open Local AI setup to download or choose a model.' };
+      }
+      if (!allowed()) throw new Error(OFF);
+      if (running()) throw new Error('Jiv is already working. Stop it first.');
+    }
     const nativeOk = prov && prov.type !== 'mock' && !(ctx.store.getSettings().agent || {}).noNativeTools?.includes(prov.id);
-    agent = new JivAgent({ llm, exec, context, audit, parseJsonLoose: ctx.providers.parseJsonLoose, native: !!nativeOk || !prov || prov.type === 'mock',
+    const runAgent = new JivAgent({ llm, exec, context, audit, parseJsonLoose: ctx.providers.parseJsonLoose, native: !!nativeOk || !prov || prov.type === 'mock',
       approve: (req) => request('approve', req), ask: (q) => request('ask', { question: q }) });
+    agent = runAgent;
     const brain = !prov ? 'Built-in rule-based agent (no AI connected)' : prov.type === 'mock' ? 'Mock provider (offline test agent)' : `${prov.name}${prov.model ? ' / ' + prov.model : ''}`;
     lastInfo = { state: 'thinking', steps: [], goal: String(goal).slice(0, 300), brain, plan: [], answer: null };
-    agent.on('state', (s) => publish({ state: s.state, note: s.note, steps: agent.steps }));
-    agent.on('step', () => publish({ steps: agent.steps }));
+    runAgent.on('state', (s) => { if (agent === runAgent) publish({ state: s.state, note: s.note, steps: runAgent.steps }); });
+    runAgent.on('step', () => { if (agent === runAgent) publish({ steps: runAgent.steps }); });
     publish();
-    const run = agent.run(goal).then((r) => {
-      if (!agent.native && nativeOk) { const s = ctx.store.getSettings(); s.agent = s.agent || {}; s.agent.noNativeTools = [...new Set([...(s.agent.noNativeTools || []), prov.id])]; ctx.store.saveSettings(s); }
+    const run = runAgent.run(goal).then((r) => {
+      if (agent !== runAgent) return r;
+      if (!runAgent.native && nativeOk) { const s = ctx.store.getSettings(); s.agent = s.agent || {}; s.agent.noNativeTools = [...new Set([...(s.agent.noNativeTools || []), prov.id])]; ctx.store.saveSettings(s); }
       for (const [id] of pending) respond(id, null);
       publish({ answer: r.answer || (r.stopped ? 'Stopped.' : r.error), result: r.ok ? 'done' : (r.stopped ? 'stopped' : 'error') });
       return r;

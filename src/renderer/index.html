@@ -135,9 +135,17 @@
   <div id="dock-body">
     <div id="messages" aria-live="polite"><div id="chat-empty">How can Jiv help?<button id="chat-guides" class="sm">Browse guides</button></div></div>
     <div id="agent-panel" hidden>
-      <div class="ag-head"><span id="ag-state" class="ag-chip s-idle">Ready</span><span class="shield" title="Guard on: never submits, pays, signs or books; never types passwords, OTPs or card numbers">&#128737; Guard on</span><span id="ag-brain" class="muted"></span><span class="spacer"></span>
-        <button id="ag-pause" disabled>&#9208; Pause</button><button id="ag-stop" class="danger" disabled title="Stop (Esc)">&#9632; Stop</button><button id="ag-audit">Audit log</button></div>
-      <div class="ag-goalrow"><textarea id="ag-goal" rows="2" placeholder="Tell Jiv what to do, e.g. &quot;Fill this IRCC visitor visa form from my profile and stop before submit&quot; (Enter to start, Esc to stop)"></textarea><button id="ag-run" class="primary">&#9654; Start</button></div>
+      <div class="ag-head"><span id="ag-state" class="ag-chip s-idle">Ready</span><span class="shield" title="Guard on: never submits, pays, signs or books; never types passwords, OTPs or card numbers">&#128737; Guard on</span></div>
+      <div class="ag-controls">
+        <button id="ag-local-ai" type="button">Local AI setup</button><button id="ag-audit" type="button">Audit log</button>
+        <button id="ag-pause" disabled>&#9208; Pause</button><button id="ag-stop" class="danger" disabled title="Stop (Esc)">&#9632; Stop</button>
+      </div>
+      <div id="ag-model-status" role="status">
+        <div id="ag-brain" class="muted" hidden></div>
+        <div id="ag-switch" class="ag-switch" hidden></div>
+        <div id="ag-model-needed" class="note" hidden></div>
+      </div>
+      <div class="ag-goalrow"><textarea id="ag-goal" rows="2" aria-label="Agent task" placeholder="What should Jiv do?"></textarea><button id="ag-run" class="primary">&#9654; Start</button></div>
       <div id="ag-examples" class="row">
         <button data-goal="Fill this application form from my profile page by page and stop before submit.">Fill this form</button>
         <button data-goal="Open the official DS-160 site https://ceac.state.gov/genniv/ and tell me what I need before starting.">Start DS-160</button>

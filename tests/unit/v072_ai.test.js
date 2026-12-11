@@ -69,7 +69,7 @@ test('Ollama pull: streams /api/pull NDJSON progress, finishes on "success", sur
   await assert.rejects(localAi.pullModel(fetchImpl, 'evil; rm -rf'), /Invalid model name/);
   for (const n of ['../x', 'a b', 'https://evil/x', '']) assert.ok(!ac.validModelName(n), n);
   const st = await localAi.ollamaStatus(async (u) => ({ ok: true, json: async () => (u.endsWith('/api/version') ? { version: '0.12.0' } : { models: [{ name: 'qwen3.5:4b' }] }) }));
-  assert.deepStrictEqual(st, { running: true, version: '0.12.0', models: ['qwen3.5:4b'] });
+  assert.deepStrictEqual(st, { running: true, version: '0.12.0', modelsKnown: true, models: ['qwen3.5:4b'] });
   assert.strictEqual((await localAi.ollamaStatus(async () => { throw new Error('ECONNREFUSED'); })).running, false);
 });
 
@@ -135,4 +135,33 @@ test('AI keys: stored encrypted with store.setKey, settings:get / aiStatus / ai:
   const host = read('src/main/trading/host.js'); const ai = host.slice(host.indexOf('aiStatus: () =>'), host.indexOf('openConnectAI: () =>'));
   assert.ok(!/getKey|apiKey|hasKey/.test(ai)); assert.match(ai, /connected: true, name: .*model: .*local: /);
   const app = read('src/renderer/app.js'); assert.ok(!/getKey|secrets\.bin/.test(app));
+});
+
+test('Agent model setup checks the official model library, disk and installed models', async () => {
+  const requested = [];
+  const fetchImpl = async (url) => { requested.push(url); return { ok: !url.endsWith(':8b'), status: url.endsWith(':8b') ? 404 : 200 }; };
+  const gpu = { ramGB: 32, gpus: [{ dedicated: true, vramGB: 8 }] };
+  const all = await localAi.agentModels(fetchImpl, gpu, { models: ['qwen3:1.7b'] }, 20);
+  assert.deepStrictEqual(all.map((m) => [m.model, m.availability]), [
+    ['qwen3:8b', 'missing'], ['qwen3:4b-instruct', 'online'], ['qwen3:1.7b', 'local'],
+  ]);
+  assert.ok(requested.every((url) => url.startsWith('https://ollama.com/library/qwen3:')));
+  const small = await localAi.agentModels(async () => { throw new Error('offline'); }, { ramGB: 8, gpus: [] }, { models: [] }, 3);
+  assert.deepStrictEqual(small.map((m) => m.availability), ['disk', 'unknown']);
+  assert.deepStrictEqual(await localAi.agentModels(fetchImpl, { ramGB: 4, gpus: [] }, { models: [] }, 50), []);
+  assert.ok(localAi.hasModel(['qwen3:latest'], 'qwen3'));
+  assert.ok(!localAi.hasModel(['qwen3:8b'], 'qwen3:4b-instruct'));
+});
+
+test('Ollama model status tolerates malformed entries and uses the selected loopback endpoint', async () => {
+  const seen = [];
+  const result = await localAi.ollamaStatus(async (url) => {
+    seen.push(url);
+    return { ok: true, json: async () => url.endsWith('/api/version') ? { version: 'test' } :
+      { models: [null, {}, { name: 123 }, { model: 'qwen3:4b-instruct' }] } };
+  }, 'http://localhost:11434');
+  assert.deepStrictEqual(seen, ['http://localhost:11434/api/version', 'http://localhost:11434/api/tags']);
+  assert.strictEqual(result.modelsKnown, true);
+  assert.deepStrictEqual(result.models, ['qwen3:4b-instruct']);
+  assert.strictEqual(localAi.hasModel([null, 123], 'qwen3'), false);
 });
