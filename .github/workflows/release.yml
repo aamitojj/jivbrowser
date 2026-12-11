@@ -117,6 +117,7 @@ jobs:
           test -s "$installer"
           test -s "$installer.sha256"
           test -s dist/latest.yml
+          if [ -s "$installer.sig.json" ]; then
           node - "$installer" "$TAG" <<'NODE'
           const fs = require('node:fs');
           const path = require('node:path');
@@ -129,6 +130,9 @@ jobs:
             throw new Error('Installer requires a valid signature from the trusted Jiv release key.');
           }
           NODE
+          else
+            echo "::notice::No update signature (.sig.json): UPDATE_SIGNING_KEY secret not set. Publishing the unsigned installer assets."
+          fi
           files=(dist/*.exe dist/*.zip dist/*.sha256 dist/*.sig.json dist/latest.yml)
           if [ "$GITHUB_REF_TYPE" = branch ]; then
             gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "Jiv Browser ${TAG#v}" \
@@ -147,9 +151,14 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::JIV_DOWNLOADS_TOKEN secret not set: skipping the upload to aamitojj/jivbrowser-downloads. The release on this repository is unaffected."
+            exit 0
+          fi
           repo=aamitojj/jivbrowser-downloads
           installer="dist/Jiv-Browser-Setup-${TAG#v}.exe"
-          files=("$installer" "$installer.sha256" "$installer.sig.json" dist/latest.yml)
+          files=("$installer" "$installer.sha256" dist/latest.yml)
+          if [ -s "$installer.sig.json" ]; then files+=("$installer.sig.json"); else echo "::warning::Publishing to the feed without a signature: installed copies that require signatures will not accept this update."; fi
           if gh release view "$TAG" --repo "$repo" >/dev/null 2>&1; then
             test "$(gh release view "$TAG" --repo "$repo" --json isDraft --jq .isDraft)" = true
           else

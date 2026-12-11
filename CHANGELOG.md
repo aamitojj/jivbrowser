@@ -1,4 +1,4 @@
-## 0.14.0 — unreleased (local integration build, not published)
+## 0.14.0 — 11 Dec 2026
 
 ### Privacy Shield
 - **Settings → Privacy Shield:** Off / Standard / Strict for normal windows, and a separate level for Incognito and Tor windows (Strict by default). Standard blocks ads and trackers (bundled EasyList + EasyPrivacy, works offline), hides empty ad slots and skips click-tracking redirects (Google, Facebook, Instagram, YouTube, Reddit, Steam, Outlook Safe Links, Slack, Tumblr). Strict adds fingerprinting protection, third-party cookie blocking, tracking-parameter removal, referrer trimming and generic ad hiding.
