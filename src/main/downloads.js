@@ -500,6 +500,8 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     liveCount: () => live.size,
     reconcile,
     pump,
+    /** v0.14: Settings → Downloads speed limit changed: apply it to running engine downloads now. */
+    refreshGlobalLimit: () => { try { refreshGlobalLimit(); } catch { /* */ } },
     onSuspend() {
       for (const [id] of live) {
         const r = rec(id);

@@ -15,7 +15,7 @@
  */
 
 const LEVELS = Object.freeze(['off', 'standard', 'strict']);
-const DEFAULTS = Object.freeze({ level: 'off', privateLevel: 'strict', levelExplicit: false, cosmetic: true, fingerprint: true });
+const DEFAULTS = Object.freeze({ level: 'off', privateLevel: 'strict', levelExplicit: false, cosmetic: true, fingerprint: true, thirdPartyCookies: true, stripTrackers: true, autoUpdateLists: false });
 
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
 const lvl = (v, d) => (LEVELS.includes(v) ? v : d);
@@ -32,6 +32,9 @@ function normalize(cur, patch) {
     levelExplicit,
     cosmetic: bool(pick('cosmetic'), DEFAULTS.cosmetic),
     fingerprint: bool(pick('fingerprint'), DEFAULTS.fingerprint),
+    thirdPartyCookies: bool(pick('thirdPartyCookies'), DEFAULTS.thirdPartyCookies), // Strict: block third-party cookies
+    stripTrackers: bool(pick('stripTrackers'), DEFAULTS.stripTrackers),             // unwrap redirects (+ strip tracking params on Strict)
+    autoUpdateLists: bool(pick('autoUpdateLists'), DEFAULTS.autoUpdateLists),       // opt-in filter list updates (never in Tor)
   };
 }
 
@@ -55,9 +58,9 @@ function effective(b, { privateWindow = false } = {}) {
     genericCosmetic: strict && s.cosmetic,
     // Fingerprinting protection is a strict-level feature (it can disturb canvas apps); the sub-toggle turns it off.
     fingerprint: strict && s.fingerprint,
-    blockThirdPartyCookies: strict,
-    unwrapRedirects: on,
-    stripTracking: strict,
+    blockThirdPartyCookies: strict && s.thirdPartyCookies,
+    unwrapRedirects: on && s.stripTrackers,
+    stripTracking: strict && s.stripTrackers,
     trimReferrer: strict,
     forcedPrivate: !!privateWindow,
   };
@@ -96,4 +99,22 @@ function siteExempt(data, origin) {
   try { return !!(data && origin && data.getPerm && data.getPerm(origin, SITE_PERM) === 'allow'); } catch { return false; }
 }
 
-module.exports = { LEVELS, DEFAULTS, normalize, effective, unwrapRedirect, SITE_PERM, siteExempt };
+/** Origins with the shield turned off (site permission shield = allow), sorted. */
+function exemptSites(data) {
+  try { const perms = (data && data.listSites && data.listSites().perms) || {}; return Object.keys(perms).filter((o) => perms[o] && perms[o][SITE_PERM] === 'allow').sort(); } catch { return []; }
+}
+
+/** http(s) origin of a URL or a typed site ("example.com" → "https://example.com"); '' when it isn't one. */
+function originFor(input) {
+  let s = String(input || '').trim();
+  if (!s || s.length > 2000) return '';
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) && u.hostname && !u.username && !u.password ? u.origin : ''; } catch { return ''; }
+}
+
+/** Trading sites (Zerodha / Kite): no fingerprint noise or cosmetic hiding there, so charts and the order ticket stay exact. */
+function isTradingSite(url) {
+  try { const h = new URL(String(url || '')).hostname.toLowerCase(); return /(^|\.)zerodha\.com$/.test(h) || /(^|\.)kite\.trade$/.test(h); } catch { return false; }
+}
+
+module.exports = { LEVELS, DEFAULTS, normalize, effective, unwrapRedirect, SITE_PERM, siteExempt, exemptSites, originFor, isTradingSite };

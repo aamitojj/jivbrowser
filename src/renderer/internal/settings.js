@@ -414,6 +414,7 @@ async function downloadsSection() {
     }),
     row('Connections per download', 'Used only when parallel downloads are on and the server allows it. 3 is Chromium’s default. More connections can help when a server limits each connection; it cannot go faster than your internet line, and some servers refuse or slow down many connections. Needs a restart.', parConn),
     row('Parallel downloads status', null, parStat)),
+    engineCard(),
     card(
       toggleRow('Keep awake while downloading', 'Off by default. Asks the operating system to keep the computer from sleeping (no display wake lock) only while a file is actively transferring, so the screen can turn off but the PC may stay awake. Lid-close, hibernate, forced sleep and OS policy still win. Nothing downloads while the laptop is actually asleep or powered off.', () => !!(B.downloadPower && B.downloadPower.keepAwakeWhileDownloading), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeWhileDownloading: v } }, 'Saved')),
       toggleRow('Also keep awake on battery', 'Off by default. Only matters when “Keep awake while downloading” is on. Uses more battery; leave off unless you need it.', () => !!(B.downloadPower && B.downloadPower.keepAwakeOnBattery), (v) => save({ downloadPower: { ...(B.downloadPower || {}), keepAwakeOnBattery: v } }, 'Saved')),
@@ -421,7 +422,21 @@ async function downloadsSection() {
         await save({ downloadPower: { ...(B.downloadPower || {}), continueInTray: v } }, 'Saved');
         if (v) await safe(api('downloads:trayExplain'));
       })),
-    h('div', { class: 'note', text: 'Executables, scripts and files from look-alike sites are held with a warning until you choose Keep. Clearing the list never deletes files on disk. After a restart, unfinished downloads show as Failed — use Retry (a fresh download; Jiv does not resume mid-file across restarts). Speed depends on your network. Native downloads already continue while Jiv is minimised or in the background.' }));
+    h('div', { class: 'note', text: `Executables, scripts and files from look-alike sites are held with a warning until you choose Keep. Clearing the list never deletes files on disk. ${B.downloads.segmentedEngine && !B.tor ? 'With the Jiv download engine, unfinished downloads continue where they stopped after a restart (when the server supports it); others show as Failed – use Retry.' : 'After a restart, unfinished downloads show as Failed — use Retry (a fresh download).'} SHA-256 checks, the daily window and category folders work with both engines. Speed depends on your network.` }));
+}
+
+/** v0.14 Jiv download engine: multi-connection segments, resume across restarts, speed limit, auto-retry. */
+function engineCard() {
+  const D = B.downloads;
+  if (B.tor) return card(row('Jiv download engine', 'Off in Tor windows: files download over one Tor connection with Chromium’s own downloader.', h('span', { class: 'pill', text: 'Off in Tor' })));
+  const setD = (patch) => save({ downloads: { ...B.downloads, ...patch } }, 'Saved');
+  const limit = h('input', { type: 'number', min: '0', max: '10000000', step: '50', value: String(D.speedLimitKBps || 0), 'aria-label': 'Speed limit in KB/s (0 = unlimited)', class: 'speed-limit' });
+  limit.addEventListener('change', () => { const n = Math.max(0, Math.min(10000000, Math.round(Number(limit.value) || 0))); limit.value = String(n); setD({ speedLimitKBps: n }); });
+  return card(
+    toggleRow('Jiv download engine (multi-connection, resumable)', 'On by default. Splits large files into several parts downloaded at once when the server allows it, and continues where it stopped after a crash, restart or lost connection (the file is re-checked first; a changed file starts again). Uses this window’s cookies and proxy. Small files and servers without range support use one connection.', () => D.segmentedEngine !== false, (v) => setD({ segmentedEngine: v })),
+    row('Connections per file', '4 by default. More can help when a server limits each connection; some servers slow down or refuse many connections.', selectEl('Connections per file', [[2, '2'], [4, '4 (default)'], [6, '6'], [8, '8']], D.engineConnections || 4, (v) => setD({ engineConnections: Number(v) }))),
+    row('Speed limit for all downloads', 'KB/s, 0 = unlimited. Applies at once to running engine downloads.', limit),
+    toggleRow('Retry automatically', 'On by default. A dropped connection is retried a few times with a growing pause, trying mirror links if you added any, before the download is marked Failed.', () => D.autoRetry !== false, (v) => setD({ autoRetry: v })));
 }
 
 // ---------------- Extensions ----------------
@@ -439,17 +454,90 @@ async function extensionsSection() {
   return section('extensions', 'Extensions', box);
 }
 
-// ---------------- Ad blocker ----------------
-async function adblockSection() {
+// ---------------- Privacy Shield (v0.14) ----------------
+const selectEl = (label, options, value, onchange) => {
+  const sel = h('select', { 'aria-label': label }, options.map(([v, l]) => h('option', { value: String(v), text: l, selected: String(v) === String(value) })));
+  sel.addEventListener('change', () => onchange(sel.value, sel));
+  return sel;
+};
+const LEVEL_TEXT = {
+  off: 'Off – nothing is blocked. Pages load exactly as the site sends them.',
+  standard: 'Standard – blocks ads and trackers (EasyList + EasyPrivacy), hides empty ad slots, skips click-tracking redirects. Works on almost every site.',
+  strict: 'Strict – Standard plus fingerprinting protection, third-party cookie blocking, tracking-parameter removal, referrer trimming and generic ad hiding. Some sites may break; turn the shield off for those.',
+};
+async function shieldSection() {
   const box = h('div');
   async function render(r) {
-    r = r || await safe(api('adblock:info')) || { enabled: false };
+    r = r || await safe(api('shield:info'));
     box.textContent = '';
-    box.append(card(toggleRow('Block ads and trackers', 'Off by default. Uses the bundled EasyList + EasyPrivacy lists on this PC; it can break some sites.', () => r.enabled, async (v) => render(await safe(api('adblock:set', v)))),
-      row('Filter lists', r.lists && r.lists.lists ? r.lists.lists.map((l) => `${l.name} (${l.version}, ${l.license})`).join(' · ') + ` - bundled ${String(r.lists.builtAt || '').slice(0, 10)}; no automatic list updates` : (r.available ? 'Bundled list' : 'Filter list missing from this build'))));
+    if (!r) { box.append(card(row('Privacy Shield', 'Status unavailable'))); return; }
+    const S = r.settings; const E = r.effective;
+    const set = async (patch, msg = 'Saved') => { const x = await safe(api('shield:set', patch), msg); if (x) { B = await api('browser:get'); render(x); } };
+    const levelOpts = [['off', 'Off'], ['standard', 'Standard (recommended)'], ['strict', 'Strict']];
+    const normalLevel = S.levelExplicit ? S.level : (B.adblock ? 'standard' : S.level);
+    const mode = h('div', { class: 'card', 'data-testid': 'shield-mode' },
+      row('Protection in normal windows', LEVEL_TEXT[normalLevel], selectEl('Privacy Shield level', levelOpts, normalLevel, (v) => set({ level: v }))),
+      row('Protection in Incognito and Tor windows', `Strict by default. ${LEVEL_TEXT[S.privateLevel]}`, selectEl('Privacy Shield level in private windows', [['strict', 'Strict (default)'], ['standard', 'Standard']], S.privateLevel, (v) => set({ privateLevel: v }))),
+      r.privateWindow ? h('div', { class: 'row' }, h('div', { class: 'grow sub', text: `This is a private window: it uses the ${E.level} level.` })) : null);
+    const strictOnly = ' (Strict level)';
+    const toggles = card(
+      toggleRow('Fingerprinting protection' + strictOnly, 'Adds tiny, per-site noise to canvas, WebGL and audio readouts so sites can’t link your visits. A site sees stable values for the whole session; they change every time Jiv starts. Never applied on Zerodha / Kite, Google sign-in or human-verification checks.', () => S.fingerprint, (v) => set({ fingerprint: v })),
+      toggleRow('Hide ad slots (cosmetic filtering)', 'Hides the empty boxes left where ads were blocked. Site-specific rules on Standard, also generic rules on Strict.', () => S.cosmetic, (v) => set({ cosmetic: v })),
+      toggleRow('Block third-party cookies' + strictOnly, 'Cross-site cookies are dropped. Google sign-in and human-verification checks keep theirs so you can still sign in.', () => S.thirdPartyCookies, (v) => set({ thirdPartyCookies: v })),
+      toggleRow('Skip tracking redirects and remove tracking parameters', 'Opens the real link behind Google, Facebook, Instagram, YouTube, Reddit, Outlook Safe Links and Slack redirect wrappers. On Strict it also removes utm_ / fbclid style parameters.', () => S.stripTrackers, (v) => set({ stripTrackers: v })));
+    // site exceptions
+    const siteIn = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': 'Website to turn the shield off for', class: 'shield-site-input' });
+    const addSite = async () => { const v = siteIn.value.trim(); if (!v) return; const x = await safe(api('shield:siteAdd', v), 'Shield turned off for that site'); if (x) render(); };
+    siteIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') addSite(); });
+    const exc = r.exceptions || [];
+    const sites = card(
+      row('Sites where the shield is off', 'Nothing is blocked or changed on these sites. You can also use the 🛡 button in the address bar.', siteIn, h('button', { text: 'Add', onclick: addSite })),
+      ...(exc.length ? exc.map((o) => row(o.replace(/^https?:\/\//, ''), o, h('button', { text: 'Remove', 'aria-label': `Turn the shield back on for ${o}`, onclick: async () => { const x = await safe(api('shield:siteRemove', o), 'Shield back on for that site'); if (x) render(); } })))
+        : [h('div', { class: 'row' }, h('div', { class: 'grow sub', text: 'No exceptions.' }))]),
+      exc.length ? h('div', { class: 'row' }, h('button', { text: 'Remove all exceptions', onclick: async () => { if (!await confirmDlg('Remove all exceptions?', 'Privacy Shield will apply on every site again.', 'Remove all')) return; const x = await safe(api('shield:siteClear'), 'Exceptions removed'); if (x) render(); } })) : null);
+    // filter lists
+    const L = r.lists || {}; const meta = L.lists || {};
+    const listText = !L.available ? 'Filter lists are missing from this build.' : `${(meta.lists || []).map((l) => `${l.name} ${l.version || ''}`).join(' · ')} – ${L.source === 'updated' ? 'updated' : 'bundled'} ${String(meta.builtAt || '').slice(0, 10)}${r.updateDue ? ' · update due' : ''}`;
+    const lastTxt = r.lastUpdate && r.lastUpdate.at ? ` Last update attempt ${new Date(r.lastUpdate.at).toLocaleString()}: ${r.lastUpdate.ok ? 'OK' : `failed – ${r.lastUpdate.error}`}.` : '';
+    const upd = h('button', { text: 'Update now', 'data-testid': 'shield-update', disabled: !r.canUpdate, onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Updating…'; const x = await safe(api('shield:updateLists'), 'Filter lists updated'); render(x || undefined); } });
+    const lists = card(
+      row('Filter lists', listText + lastTxt, upd, L.source === 'updated' && r.canUpdate ? h('button', { text: 'Use bundled lists', onclick: async () => { const x = await safe(api('shield:resetLists'), 'Using the bundled lists'); if (x) render(x); } }) : null),
+      r.canUpdate ? toggleRow('Update filter lists automatically', 'Off by default. Checks every few hours and downloads EasyList + EasyPrivacy from easylist.to when the lists are more than 4 days old. Blocking always works offline with the bundled lists.', () => S.autoUpdateLists, (v) => set({ autoUpdateLists: v })) : h('div', { class: 'row' }, h('div', { class: 'grow sub', text: 'Lists are not downloaded in Incognito or Tor windows; update them from a normal window.' })));
+    const st = r.stats; const statText = st ? `On the current tab: ${st.ads || 0} ads/trackers blocked, ${st.unwrapped || 0} redirects skipped, ${st.fp || 0} fingerprinting attempts noised, ${st.cookies || 0} cookies blocked.` : '';
+    box.append(mode, h('h2', { text: 'Protections' }), toggles, h('h2', { text: 'Site exceptions' }), sites, h('h2', { text: 'Filter lists' }), lists,
+      h('div', { class: 'note', text: `${statText} Changes apply to new pages; reload open tabs to apply fingerprinting protection. Privacy Shield never touches Jiv Trade, and AI mode settings are separate.` }));
   }
   await render();
-  return section('adblock', 'Ad blocker', box);
+  return section('shield', 'Privacy Shield', box);
+}
+
+// ---------------- Sleeping tabs (v0.14) ----------------
+async function sleepSection() {
+  const box = h('div');
+  async function render() {
+    const st = await safe(api('sleep:status')) || {};
+    const C = (B && B.sleepingTabs) || { enabled: true, minutes: 30, memorySaver: true, neverSleepSites: [] };
+    const set = async (patch) => { const r = await save({ sleepingTabs: { ...C, ...patch } }, 'Saved'); if (r) render(); };
+    box.textContent = '';
+    const siteIn = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': 'Site that should never sleep', class: 'sleep-site-input' });
+    const add = () => { const v = siteIn.value.trim(); if (v) set({ neverSleepSites: [...(C.neverSleepSites || []), v] }); };
+    siteIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+    const sites = C.neverSleepSites || [];
+    const pressure = st.pressure ? ` Memory now: ${st.pressure.level}${st.pressure.browserMB ? `, Jiv uses about ${st.pressure.browserMB} MB` : ''}.` : '';
+    box.append(card(
+      toggleRow('Put inactive tabs to sleep', 'On by default. A background tab you haven’t used for a while is unloaded to free memory; its page, history and scroll position come back when you click it. Sleeping tabs show 💤 in the tab strip.', () => C.enabled, (v) => set({ enabled: v })),
+      row('Sleep after', 'Time since you last used the tab.', selectEl('Sleep after', [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes (default)'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours']], C.minutes, (v) => set({ minutes: Number(v) }))),
+      toggleRow('Sleep sooner when memory is low', 'On by default. When the PC is short of memory the wait is halved (or quartered when memory is critical, but never under 2 minutes).', () => C.memorySaver, (v) => set({ memorySaver: v })),
+      row('Status', `${st.sleeping || 0} of ${st.total || 0} tabs sleeping.${pressure}`, h('button', { text: 'Wake all tabs', disabled: !st.sleeping, onclick: async () => { await safe(api('sleep:wakeAll'), 'All tabs awake'); render(); } }))),
+    h('h2', { text: 'Never sleep' }),
+    card(
+      row('Always protected', 'Zerodha / Kite and Jiv Trade, Jiv pages, the active tab, pinned tabs, tabs playing audio or video, tabs with unsaved form input, tabs that are loading, and tabs with DevTools open never sleep.', h('span', { class: 'pill', text: 'Always' })),
+      row('Sites that never sleep', 'Add sites you need kept live (chat, dashboards, live scores). Subdomains are included. You can also right-click a tab → Never put this tab to sleep.', siteIn, h('button', { text: 'Add', onclick: add })),
+      ...(sites.length ? sites.map((s) => row(s, null, h('button', { text: 'Remove', 'aria-label': `Allow ${s} to sleep`, onclick: () => set({ neverSleepSites: sites.filter((x) => x !== s) }) })))
+        : [h('div', { class: 'row' }, h('div', { class: 'grow sub', text: 'No sites added.' }))])));
+  }
+  await render();
+  return section('sleep', 'Sleeping tabs', box);
 }
 
 // ---------------- Keyboard shortcuts ----------------
@@ -476,26 +564,61 @@ function shortcutsSection() {
 }
 
 // ---------------- Mouse gestures ----------------
+const GESTURE_ACTIONS = [['back', 'Back'], ['forward', 'Forward'], ['reload', 'Reload'], ['stop', 'Stop loading'], ['scrollTop', 'Scroll to top'], ['scrollBottom', 'Scroll to bottom'],
+  ['newTab', 'New tab'], ['closeTab', 'Close tab'], ['reopenTab', 'Reopen closed tab'], ['nextTab', 'Next tab'], ['prevTab', 'Previous tab'], ['duplicateTab', 'Duplicate tab'],
+  ['zoomIn', 'Zoom in'], ['zoomOut', 'Zoom out'], ['fullscreen', 'Full screen'], ['downloads', 'Downloads'], ['none', 'Do nothing']];
+const DIR_WORD = { up: 'Up', down: 'Down', left: 'Left', right: 'Right' };
+const ARROW = { up: '↑', down: '↓', left: '←', right: '→' };
+const DEFAULT_SHAPES = ['left', 'right', 'up', 'down', 'down-right', 'up-down'];
+const shapeLabel = (k) => k.split('-').map((d) => DIR_WORD[d]).join(' then ');
+const shapeArrows = (k) => k.split('-').map((d) => ARROW[d]).join('');
 function gesturesSection() {
-  const G = B.mouseGestures || { enabled: false, thresholdPx: 40 };
-  const thr = h('input', { type: 'number', min: '16', max: '120', step: '1', value: String(G.thresholdPx || 40), 'aria-label': 'Gesture distance in pixels', class: 'gesture-distance' });
-  thr.addEventListener('change', () => {
-    const n = Math.max(16, Math.min(120, Math.round(Number(thr.value) || 40)));
-    thr.value = String(n);
-    save({ mouseGestures: { ...(B.mouseGestures || {}), thresholdPx: n } }, 'Saved');
-  });
-  return section('gestures', 'Gestures', card(
-    toggleRow('Two-finger swipe to go Back / Forward', 'On by default. Swipe two fingers left or right on your touchpad, like Chrome. An arrow shows first; lift your fingers to go. Swiping back the other way or moving vertically cancels. It only works when the page cannot scroll further sideways, so carousels, tables and wide pages scroll normally. A mouse with a sideways-tilting wheel sends the same signal, so turn this off if that triggers it by accident.', () => !(B.touchpadSwipe && B.touchpadSwipe.enabled === false), (v) => save({ touchpadSwipe: { enabled: v } }, 'Saved'))),
-    card(
-    toggleRow('Enable mouse gestures', 'Off by default. Hold the right mouse button and drag. A short drag still opens the normal right-click menu.', () => !!(B.mouseGestures && B.mouseGestures.enabled), (v) => save({ mouseGestures: { ...(B.mouseGestures || { thresholdPx: 40 }), enabled: v } }, 'Saved')),
-    row('Minimum drag distance', 'Pixels before a gesture counts (16–120). Smaller = more sensitive.', thr),
-    row('Left', null, h('span', { class: 'mono sub', text: 'Back' })),
-    row('Right', null, h('span', { class: 'mono sub', text: 'Forward' })),
-    row('Up', null, h('span', { class: 'mono sub', text: 'Scroll to top' })),
-    row('Down', null, h('span', { class: 'mono sub', text: 'Scroll to bottom' })),
-    row('Down then Right', null, h('span', { class: 'mono sub', text: 'Close tab' })),
-    row('Up then Down', null, h('span', { class: 'mono sub', text: 'Reload' }))),
-    h('div', { class: 'note', text: 'Gestures never run on Google sign-in, US visa portals, payment/checkout pages, captcha frames, jiv:// pages, or while you are typing or selecting text. They never submit a form or confirm a trade. Mouse buttons 4 and 5 still go Back / Forward.' }));
+  const box = h('div');
+  const render = () => {
+    const G = B.mouseGestures || { enabled: false, thresholdPx: 40, trail: true, map: {}, rocker: { enabled: false } };
+    const setG = (patch, msg = 'Saved') => save({ mouseGestures: { ...(B.mouseGestures || {}), ...patch } }, msg).then((r) => { if (r) render(); });
+    const thr = h('input', { type: 'number', min: '16', max: '120', step: '1', value: String(G.thresholdPx || 40), 'aria-label': 'Gesture distance in pixels', class: 'gesture-distance' });
+    thr.addEventListener('change', () => {
+      const n = Math.max(16, Math.min(120, Math.round(Number(thr.value) || 40)));
+      thr.value = String(n);
+      setG({ thresholdPx: n });
+    });
+    const map = G.map || {};
+    const mapRows = Object.keys(map).sort((a, b) => a.split('-').length - b.split('-').length || a.localeCompare(b)).map((k) => row(shapeLabel(k), null,
+      h('span', { class: 'mono sub gesture-arrows', text: shapeArrows(k) }),
+      selectEl(`Action for ${shapeLabel(k)}`, GESTURE_ACTIONS, map[k], (v) => setG({ map: { ...map, [k]: v } })),
+      DEFAULT_SHAPES.includes(k) ? null : h('button', { text: 'Remove', 'aria-label': `Remove gesture ${shapeLabel(k)}`, onclick: () => { const m = { ...map }; delete m[k]; setG({ map: m }, 'Gesture removed'); } })));
+    // add a new shape: up to three strokes
+    const strokeSel = (label) => h('select', { 'aria-label': label }, [['', '—'], ['up', 'Up ↑'], ['down', 'Down ↓'], ['left', 'Left ←'], ['right', 'Right →']].map(([v, l]) => h('option', { value: v, text: l })));
+    const s1 = strokeSel('First stroke'); const s2 = strokeSel('Second stroke'); const s3 = strokeSel('Third stroke');
+    const act = selectEl('Action for the new gesture', GESTURE_ACTIONS, 'newTab', () => {});
+    const addShape = () => {
+      const k = [s1.value, s2.value, s3.value].filter(Boolean);
+      const dup = k.some((d, i) => i && d === k[i - 1]);
+      if (!k.length || dup) { toast(dup ? 'Two strokes in a row must go in different directions.' : 'Choose at least one stroke.'); return; }
+      setG({ map: { ...map, [k.join('-')]: act.value } }, 'Gesture saved');
+    };
+    const R = G.rocker || { enabled: false, leftThenRight: 'forward', rightThenLeft: 'back' };
+    box.textContent = '';
+    box.append(
+      card(toggleRow('Two-finger swipe to go Back / Forward', 'On by default. Swipe two fingers left or right on your touchpad, like Chrome. An arrow shows first; lift your fingers to go. Swiping back the other way or moving vertically cancels. It only works when the page cannot scroll further sideways, so carousels, tables and wide pages scroll normally. A mouse with a sideways-tilting wheel sends the same signal, so turn this off if that triggers it by accident.', () => !(B.touchpadSwipe && B.touchpadSwipe.enabled === false), (v) => save({ touchpadSwipe: { enabled: v } }, 'Saved'))),
+      card(
+        toggleRow('Enable mouse gestures', 'Off by default. Hold the right mouse button and drag. A short drag still opens the normal right-click menu.', () => !!G.enabled, (v) => setG({ enabled: v })),
+        toggleRow('Show the gesture trail', 'Draws a thin red line and the recognised action while you drag.', () => G.trail !== false, (v) => setG({ trail: v })),
+        row('Minimum drag distance', 'Pixels before a gesture counts (16–120). Smaller = more sensitive.', thr)),
+      h('h2', { text: 'Gesture actions' }),
+      card(...mapRows,
+        h('div', { class: 'row gesture-add' }, h('div', { class: 'grow' }, h('div', { text: 'Add a gesture' }), h('div', { class: 'sub', text: 'Up to three strokes, e.g. Up then Left. Saving an existing shape changes its action.' })), s1, s2, s3, act, h('button', { text: 'Add', onclick: addShape })),
+        h('div', { class: 'row' }, h('button', { text: 'Restore default gestures', onclick: () => setG({ map: {} }, 'Default gestures restored') }))),
+      h('h2', { text: 'Rocker gestures' }),
+      card(
+        toggleRow('Enable rocker gestures', 'Off by default. Hold one mouse button and click the other. Holding the left button never fires while you are selecting text.', () => !!R.enabled, (v) => setG({ rocker: { ...R, enabled: v } })),
+        row('Hold left, click right', null, selectEl('Action for hold left, click right', GESTURE_ACTIONS, R.leftThenRight, (v) => setG({ rocker: { ...R, leftThenRight: v } }))),
+        row('Hold right, click left', null, selectEl('Action for hold right, click left', GESTURE_ACTIONS, R.rightThenLeft, (v) => setG({ rocker: { ...R, rightThenLeft: v } })))),
+      h('div', { class: 'note', text: 'Gestures never run on Google sign-in, US visa portals, payment/checkout pages, captcha frames, jiv:// pages, in Incognito windows, or while you are typing or selecting text. They never submit a form or confirm a trade, and Jiv Trade hotkeys are separate. Mouse buttons 4 and 5 still go Back / Forward.' }));
+  };
+  render();
+  return section('gestures', 'Gestures', box);
 }
 
 // ---------------- Income tax (Jiv ITR) ----------------
@@ -521,7 +644,7 @@ async function aboutSection() {
 }
 
 // ---------------- page plumbing ----------------
-const ALIAS = { gestures: 'gestures', google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
+const ALIAS = { gestures: 'gestures', adblock: 'shield', fingerprint: 'shield', sleeping: 'sleep', engine: 'downloads', google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
 function show(id) {
   const anchor = id; id = ALIAS[id] || id;
   if (!$('#s-' + id)) id = 'you';
@@ -532,7 +655,7 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), torSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), adblockSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), torSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), shieldSection(), sleepSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
   main.textContent = '';
   if (B.tor) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in a Tor window. Browser settings changed here last only until this Tor window closes, and some are locked for privacy (no passwords, extensions, history or AI). Tor bridge settings are saved for the next Tor window.' }));
   else if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));

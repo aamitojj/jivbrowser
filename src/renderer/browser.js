@@ -50,7 +50,7 @@
       lastGroup = t.groupId || null;
       const myIndex = index++;
       if (g && g.collapsed && !t.active) continue;
-      const node = el('div', { class: 'tab' + (t.active ? ' active' : '') + (t.pinned ? ' pinned' : '') + (g ? ' grouped' : ''), role: 'tab', draggable: 'true', 'data-id': t.id, 'aria-selected': t.active ? 'true' : 'false', title: `${titleOf(t)}\n${t.url || ''}`,
+      const node = el('div', { class: 'tab' + (t.active ? ' active' : '') + (t.pinned ? ' pinned' : '') + (g ? ' grouped' : '') + (t.sleeping ? ' sleeping' : ''), role: 'tab', draggable: 'true', 'data-id': t.id, 'aria-selected': t.active ? 'true' : 'false', title: `${titleOf(t)}\n${t.url || ''}${t.sleeping ? '\nSleeping to save memory – click to wake' : t.neverSleep ? '\nNever sleeps' : ''}`,
         onmousedown: (e) => { if (e.button === 0 && !e.target.closest('button')) inv('tabs:activate', t.id); },
         onauxclick: (e) => { if (e.button === 1) inv('tabs:close', t.id); },
         oncontextmenu: (e) => { e.preventDefault(); inv('tabs:menu', { id: t.id, x: e.clientX, y: e.clientY }); },
@@ -61,6 +61,7 @@
         ondragend: () => { dragId = null; } },
       favEl(t),
       t.pinned ? null : el('span', { class: 't', text: titleOf(t) }),
+      t.sleeping ? el('span', { class: 'zz', 'aria-label': 'Sleeping tab', title: 'Sleeping to save memory – click to wake', text: '💤' }) : null,
       t.audible || t.muted ? el('button', { class: 'audio' + (t.muted ? ' muted' : ''), title: t.muted ? 'Unmute site' : 'Mute site', text: t.muted ? '🔇' : '🔊', onclick: (e) => { e.stopPropagation(); inv('tabs:mute', { id: t.id, value: !t.muted }); } }) : null,
       t.pinned ? null : el('button', { class: 'x', title: 'Close tab (Ctrl+W)', text: '✕', onclick: (e) => { e.stopPropagation(); inv('tabs:close', t.id); } }));
       if (g) node.style.setProperty('--gc', COLORS[g.color] || COLORS.grey);
@@ -91,8 +92,14 @@
     const st = $('#star'); st.textContent = a.bookmarked ? '★' : '☆'; st.classList.toggle('on', !!a.bookmarked); st.title = a.bookmarked ? 'Edit bookmark for this tab (Ctrl+D)' : 'Bookmark this tab (Ctrl+D)';
     st.hidden = !(/^(https?|file):/.test(a.url || ''));
     const blocked = a.blocked || {}; const bi = $('#blocked-ind');
-    bi.hidden = true;
-    if (blocked.ads) { bi.hidden = false; bi.textContent = `🛡 ${blocked.ads}`; bi.title = `Ad blocker: ${blocked.ads} request(s) blocked on this page`; }
+    bi.hidden = true; bi.classList.remove('shield-off');
+    // v0.14 Privacy Shield button: count of what was blocked here; click for details and the per-site switch
+    const sh = a.shield; const total = (blocked.ads || 0) + (blocked.unwrapped || 0) + (blocked.fp || 0);
+    if (sh && sh.level !== 'off' && sh.origin) {
+      bi.hidden = false; bi.classList.toggle('shield-off', !sh.on);
+      bi.textContent = sh.on ? `🛡 ${total}` : '🛡 off';
+      bi.title = sh.on ? `Privacy Shield: ${total} blocked on this page (ads/trackers ${blocked.ads || 0}, redirects ${blocked.unwrapped || 0}, fingerprinting ${blocked.fp || 0}). Click for details.` : 'Privacy Shield is off for this site. Click to turn it back on.';
+    } else if (blocked.ads) { bi.hidden = false; bi.textContent = `🛡 ${blocked.ads}`; bi.title = `Ad blocker: ${blocked.ads} request(s) blocked on this page`; }
     $('#blank').style.display = a.url && a.url !== 'about:blank' ? 'none' : 'flex';
     renderInfobars();
   }
@@ -118,7 +125,7 @@
   $('#zoom-ind').onclick = () => inv('zoom:set', 0);
   $('#btn-menu').onclick = () => { const r = $('#btn-menu').getBoundingClientRect(); inv('menu:app', { x: r.right - 310, y: r.bottom }); };
   $('#btn-tabsearch').onclick = () => openTabSearch();
-  $('#blocked-ind').onclick = () => inv('page:openInternal', { name: 'settings', hash: '#adblock' });
+  $('#blocked-ind').onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); inv('shield:menu', { x: r.left, y: r.bottom + 2 }).then((ok) => { if (!ok) inv('page:openInternal', { name: 'settings', hash: '#shield' }); }).catch(() => inv('page:openInternal', { name: 'settings', hash: '#shield' })); };
   async function openTabSearch() {
     const closed = (await inv('tabs:closed')) || [];
     const r = $('#btn-tabsearch').getBoundingClientRect();

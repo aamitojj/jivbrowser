@@ -9,7 +9,7 @@
  * Pure module: no Electron.
  */
 
-const DEFAULTS = Object.freeze({ enabled: true, minutes: 30, memorySaver: true });
+const DEFAULTS = Object.freeze({ enabled: true, minutes: 30, memorySaver: true, neverSleepSites: Object.freeze([]) });
 const MINUTE_CHOICES = Object.freeze([5, 15, 30, 60, 120, 240]);
 
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
@@ -23,7 +23,25 @@ function normalize(cur, patch) {
     enabled: bool(pick('enabled'), DEFAULTS.enabled),
     minutes: MINUTE_CHOICES.includes(m) ? m : DEFAULTS.minutes,
     memorySaver: bool(pick('memorySaver'), DEFAULTS.memorySaver),
+    neverSleepSites: cleanSites(pick('neverSleepSites')),
   };
+}
+
+/** "Never sleep" sites typed by the user: host names only (a URL is reduced to its host), lowercased, deduplicated, max 100. */
+function siteHost(v) {
+  let s = String(v || '').trim().toLowerCase();
+  if (!s || s.length > 300) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//.test(s)) s = 'https://' + s;
+  try { const h = new URL(s).hostname.replace(/^www\./, '').replace(/\.$/, ''); return /^[a-z0-9.-]+$/.test(h) && h.includes('.') ? h : ''; } catch { return ''; }
+}
+function cleanSites(list) {
+  return [...new Set((Array.isArray(list) ? list : []).slice(0, 200).map(siteHost).filter(Boolean))].slice(0, 100);
+}
+/** The URL's host is one of the never-sleep sites (or a subdomain of one). */
+function matchesSite(url, sites) {
+  let h = '';
+  try { h = new URL(String(url || '')).hostname.toLowerCase().replace(/^www\./, ''); } catch { return false; }
+  return !!h && (sites || []).some((s) => h === s || h.endsWith('.' + s));
 }
 
 /** Trading sites whose tabs are never slept (a sleeping Kite tab would drop its live feed / order ticket). */
@@ -75,6 +93,7 @@ function blockReason(t, cfg) {
   if (!u || u === 'about:blank') return 'blank';
   if (/^(jiv|chrome|devtools|chrome-extension):/i.test(u)) return 'internal';
   if (isTradingUrl(u)) return 'trading';
+  if (matchesSite(u, normalize(cfg).neverSleepSites)) return 'never-sleep-site';
   return null;
 }
 
@@ -86,4 +105,4 @@ function pickToSleep(list, cfg, pressure, now = Date.now()) {
     .sort((a, b) => (a.lastActive || 0) - (b.lastActive || 0));
 }
 
-module.exports = { DEFAULTS, MINUTE_CHOICES, normalize, isTradingUrl, memoryPressure, idleLimitMs, blockReason, pickToSleep };
+module.exports = { DEFAULTS, MINUTE_CHOICES, normalize, siteHost, cleanSites, matchesSite, isTradingUrl, memoryPressure, idleLimitMs, blockReason, pickToSleep };

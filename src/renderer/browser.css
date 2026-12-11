@@ -96,3 +96,7 @@ body.dark #quick button, body.dark .chip { background: #303134; color: #e8eaed; 
 body.dark .dtabs { background: #3c4043; }
 body.dark .dtabs button { background: transparent; color: #e8eaed; border: 0; }
 body.dark .dtabs button.on { background: #202124; color: #8ab4f8; }
+/* v0.14 sleeping tabs + Privacy Shield button */
+.tab.sleeping .fav, .tab.sleeping .t { opacity: .5; filter: grayscale(.6); }
+.tab .zz { flex: none; font-size: 10px; line-height: 1; opacity: .85; }
+#blocked-ind.shield-off { opacity: .55; text-decoration: line-through; }

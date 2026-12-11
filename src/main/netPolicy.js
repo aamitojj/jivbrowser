@@ -50,7 +50,7 @@ function chromeUA() { return uaHints.chromiumUA(process.versions.chrome, process
  */
 function applyPolicy(ses, o) {
   const stats = new Map(); // wcId -> {ads, cookies, unwrapped, fp}
-  const bump = (wc, k) => { if (!wc) return; const s = stats.get(wc.id) || { ads: 0, cookies: 0 }; s[k]++; stats.set(wc.id, s); };
+  const bump = (wc, k) => { if (!wc) return; const s = stats.get(wc.id) || { ads: 0, cookies: 0, unwrapped: 0, fp: 0 }; s[k] = (s[k] || 0) + 1; stats.set(wc.id, s); };
   const pendingUpgrades = new Map(); // wcId -> {http, https}
   const allowedOnce = new Set();
 

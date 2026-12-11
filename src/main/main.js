@@ -83,6 +83,7 @@ const { createJivSearchService } = require('./jivSearchService');
 const { createJivSearchHandlers } = require('./jivSearchHandlers');
 const torLib = require('../shared/torConfig');
 const sleepingLib = require('../shared/sleepingTabs');
+const shieldLib = require('../shared/privacyShield');
 const torMgrLib = require('./torManager');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
@@ -170,6 +171,7 @@ function tabOfWc(wc) { for (const t of tabs.values()) if (t.view && t.view.webCo
 /** webContents of a tab, or null while the tab sleeps (v0.14 sleeping tabs unload the page). */
 function wcOf(t) { try { return t && t.view && !t.view.webContents.isDestroyed() ? t.view.webContents : null; } catch { return null; } }
 let sleeper = null; // v0.14 sleeping tabs (created once the window exists)
+let shield = null; let shieldLists = null; // v0.14 Privacy Shield service + filter list manager
 function isTabWc(wc) { return !!tabOfWc(wc); }
 let torBrowserOverlay = null; // Tor windows: settings changes stay in this window's memory
 function bset() {
@@ -197,7 +199,7 @@ function tabInfo(t) {
   return {
     id: t.id, title: wc.getTitle() || (url && url !== 'about:blank' ? url : 'New tab'), url, loading: wc.isLoading(), canBack: wc.navigationHistory.canGoBack(), canForward: wc.navigationHistory.canGoForward(), active: t.id === activeTabId, domain: safety.domainVerdict(url, kb.data),
     pinned: !!t.pinned, muted: wc.isAudioMuted(), audible: !!t.audible, groupId: t.groupId || null, favicon: t.favicon || null, zoom: Math.round(wc.getZoomFactor() * 100) / 100,
-    sleeping: false, neverSleep: !!t.neverSleep,
+    sleeping: false, neverSleep: !!t.neverSleep, shield: shield && /^https?:/.test(url) ? shield.siteState(url) : null,
     bookmarked, crashed: !!t.crashed, blocked: policy ? policy.stats(wc.id) : { ads: 0, cookies: 0 }, internal: internal.pageOf(url), secure: /^(https|jiv|file):/.test(url),
   };
 }
@@ -575,6 +577,19 @@ function applyLiveSettings() {
       wc.send('jiv:gestures', gestureConfigFor(wc));
     }
   } catch { /* ignore */ }
+  try { if (downloads && downloads.refreshGlobalLimit) downloads.refreshGlobalLimit(); } catch { /* ignore */ }
+  broadcastShield();
+}
+/** v0.14: tell every open page (all frames) to re-read its Privacy Shield settings (cosmetic CSS updates live). */
+let lastShieldKey = '';
+function broadcastShield(force = false) {
+  const b = bset(); const key = JSON.stringify([b.privacyShield, b.adblock]);
+  if (!force && key === lastShieldKey) return;
+  lastShieldKey = key;
+  for (const tab of tabs.values()) {
+    const wc = wcOf(tab); if (!wc) continue;
+    try { for (const f of wc.mainFrame.framesInSubtree) { try { f.send('jiv:shield'); } catch { /* frame gone */ } } } catch { /* ignore */ }
+  }
 }
 function bmChanged() { pushTabs(); send('bookmarks:changed', null); sendInternal('bookmarks', 'bookmarks:changed', null); }
 function sendInternal(page, ch, payload) { for (const t of tabs.values()) { if (!t.view) continue; const wc = t.view.webContents; if (!wc.isDestroyed() && internal.pageOf(wc.getURL()) === page) wc.send('jiv:event', { ch, data: payload }); } }
@@ -956,8 +971,30 @@ function browserHandlers() {
     'extensions:remove': async (p) => { const ext = extList().find((e) => e.path === p); if (ext) { try { extApi().removeExtension(ext.id); } catch { /* ignore */ } } saveBset({ extensions: { ...b().extensions, paths: b().extensions.paths.filter((x) => x !== p) } }); return H['extensions:list'](); },
     'extensions:setEnabled': async (on) => { saveBset({ extensions: { ...b().extensions, enabled: !!on } }); if (on) await loadExtensions(); else for (const e of extList()) { try { extApi().removeExtension(e.id); } catch { /* ignore */ } } return H['extensions:list'](); },
     // ad & tracker blocker
-    'adblock:info': () => ({ enabled: b().adblock, ...netPolicy.adblockInfo(), stats: activeTab() ? policy.stats(activeTab().view.webContents.id) : { ads: 0, cookies: 0 } }),
+    'adblock:info': () => ({ enabled: b().adblock, ...netPolicy.adblockInfo(), stats: wcOf(activeTab()) ? policy.stats(wcOf(activeTab()).id) : { ads: 0, cookies: 0 } }),
     'adblock:set': (on) => { saveBset({ adblock: !!on }); if (on) netPolicy.loadEngine(); return H['adblock:info'](); },
+    // v0.14 Privacy Shield (Settings → Privacy Shield and the omnibox shield button)
+    'shield:info': () => shield.info({ wc: wcOf(activeTab()) }),
+    'shield:set': (patch) => {
+      const p = patch && typeof patch === 'object' ? patch : {};
+      const next = { privacyShield: p };
+      if ('level' in p && shieldLib.LEVELS.includes(p.level)) next.adblock = p.level !== 'off'; // the old ad-block switch follows the level
+      saveBset(next);
+      return shield.info({ wc: wcOf(activeTab()) });
+    },
+    'shield:updateLists': async () => { await shield.updateLists({ manual: true }); return shield.info({ wc: wcOf(activeTab()) }); },
+    'shield:resetLists': () => { shield.resetLists(); return shield.info({ wc: wcOf(activeTab()) }); },
+    'shield:siteAdd': (site) => shield.setSite(site, false),
+    'shield:siteRemove': (site) => shield.setSite(site, true),
+    'shield:siteClear': () => shield.clearSites(),
+    'shield:siteToggle': () => {
+      const wc = wcOf(activeTab()); const url = wc ? wc.getURL() : '';
+      const st = shield.siteState(url); if (!st.origin) throw new Error('Privacy Shield works on web pages only.');
+      const r = shield.setSite(st.origin, !st.on); if (wc) wc.reload(); pushTabs(); return r;
+    },
+    // v0.14 sleeping tabs
+    'sleep:status': () => (sleeper ? sleeper.status() : { config: sleepingLib.normalize(b().sleepingTabs), sleeping: 0, total: tabs.size }),
+    'sleep:wakeAll': () => { let n = 0; for (const t of ordered()) if (!t.view && sleeper && sleeper.wake(t)) n++; layout(); return { woke: n }; },
     // default browser (Windows: the user confirms it in Windows Settings)
     'default:status': () => ({ isDefault: SMOKE ? false : app.isDefaultProtocolClient('https'), platform: process.platform }),
     'default:set': () => {
@@ -1052,6 +1089,8 @@ function makeActions() {
     reloadTab: (id) => { const t = tabs.get(id); if (!t) return; if (!t.view && sleeper) sleeper.wake(t); if (t.view) t.view.webContents.reload(); },
     duplicate: (id) => { const t = tabs.get(id); if (!t) return; const s = snapshotTab(t); createTab(null, { restore: s, afterId: id, groupId: t.groupId }); },
     pin: (id, v) => { const t = tabs.get(id); if (t) { t.pinned = !!v; if (v) t.groupId = null; enforceOrder(); pushTabs(); } },
+    sleepTab: (id) => { const t = tabs.get(id); if (t && sleeper && t.id !== activeTabId) sleeper.sleep(t).then((ok) => { if (!ok) send('notice', { level: 'info', text: 'This tab can’t sleep right now (it is playing media, has unsaved input, is loading, or is protected).' }); }).catch(() => {}); },
+    neverSleep: (id, v) => { const t = tabs.get(id); if (t) { t.neverSleep = !!v; pushTabs(); } },
     mute: (id, v) => { const t = tabs.get(id); if (!t) return; if (t.view) t.view.webContents.setAudioMuted(!!v); else if (t.sleepSnap) t.sleepSnap.muted = !!v; pushTabs(); },
     closeTabId: (id) => closeTab(id),
     closeOthers: (id) => { for (const t of ordered()) if (t.id !== id && !t.pinned) closeTab(t.id); activate(id); },
@@ -1654,6 +1693,24 @@ function registerIpc() {
   handle('popup:update', (d) => popup.update(d));
   handle('popup:hide', () => popup.hide(false));
   handle('omnibox:suggest', (text) => omniboxSuggest(text));
+  // v0.14 Privacy Shield button in the address bar: what was blocked on this page + turn the shield off/on for this site
+  handle('shield:menu', ({ x, y } = {}) => {
+    const t = activeTab(); const wc = wcOf(t); if (!wc || !shield) return false;
+    const url = wc.getURL(); const st = shield.siteState(url); const n = policy ? policy.stats(wc.id) : {};
+    const levelName = { off: 'Off', standard: 'Standard', strict: 'Strict' }[st.level] || st.level;
+    const items = [
+      { label: `Privacy Shield: ${levelName}${INCOGNITO || TOR ? ' (private window)' : ''}`, enabled: false },
+      { label: `Ads and trackers blocked: ${n.ads || 0}`, enabled: false },
+      { label: `Tracking redirects skipped: ${n.unwrapped || 0}`, enabled: false },
+      { label: `Fingerprinting attempts noised: ${n.fp || 0}`, enabled: false },
+      { label: `Cookies blocked: ${n.cookies || 0}`, enabled: false },
+      { type: 'separator' },
+      ...(st.origin && st.level !== 'off' ? [{ label: st.on ? `Turn off for ${st.origin.replace(/^https?:\/\//, '')}` : `Turn on for ${st.origin.replace(/^https?:\/\//, '')}`, click: () => { try { shield.setSite(st.origin, !st.on); wc.reload(); pushTabs(); } catch { /* ignore */ } } }] : []),
+      { label: 'Privacy Shield settings…', click: () => openInternal('settings', '#shield') },
+    ];
+    Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) });
+    return true;
+  });
   handle('infobar:respond', ({ kind, id, answer, tabId } = {}) => {
     if (kind === 'permission') { const fn = pendingPerm.get(id); pendingPerm.delete(id); if (fn) fn(['allow', 'block'].includes(answer) ? answer : 'dismiss'); return true; }
     if (kind === 'popup') { const t = tabs.get(tabId); if (!t) return false; const origin = BrowserData.originOf(t.view.webContents.getURL()); if (answer === 'always' && origin && !INCOGNITO) data.setPerm(origin, 'popups', 'allow'); if (answer === 'open' || answer === 'always') for (const u of t.blockedPopups || []) createTab(u, { afterId: t.id, openerId: t.id }); t.blockedPopups = []; return true; }
@@ -2107,6 +2164,25 @@ function setupSession() {
     ipcMain, isTabSender: (e) => isTabWc(e.sender) && e.senderFrame && e.senderFrame === e.sender.mainFrame, app, pushTabs,
   });
   if (!SMOKE) sleeper.start();
+  // v0.14 Privacy Shield: filter lists (bundled first, offline; optional updates) + page IPC (fingerprint / cosmetic)
+  if (!shield) {
+    shieldLists = require('./shieldLists').createShieldLists({
+      bundledDir: path.join(ROOT, 'assets', 'adblock'),
+      storeDir: path.join(app.getPath('userData'), 'shield-lists'),
+      // fetched through this window's session, so its proxy applies (updates never run in Tor or Incognito windows)
+      fetchText: async (u) => { const r = await ses.fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); },
+    });
+    netPolicy.setShieldLists(shieldLists);
+    shield = require('./shieldService').createShieldService({
+      getSettings: bset, privateWindow: INCOGNITO || TOR, tor: TOR, data, lists: shieldLists, policy, isTab: isTabWc,
+      isChallengeUrl: (u) => { try { return !!botBlock.isChallengeUrl(u); } catch { return false; } },
+      isNoActHost: (u) => { try { return !!gacctLib.isNoActHost(u); } catch { return false; } },
+      broadcast: () => { broadcastShield(true); pushTabs(); }, smoke: SMOKE,
+      log: (m) => { if (SMOKE) try { console.log(m); } catch { /* ignore */ } },
+    });
+    shield.register(ipcMain);
+    shield.start();
+  }
   if (!downloadPower) {
     downloadPower = createDownloadPower({
       powerSaveBlocker, powerMonitor,

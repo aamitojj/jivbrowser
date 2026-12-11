@@ -292,6 +292,29 @@ async function runBrowser(ctx, { step, shot }) {
   sText += '\n' + await tS.view.webContents.executeJavaScript('document.body.innerText', true);
   step('jiv://settings: search engine, on startup, appearance, privacy, passwords sections', ['Search engine', 'On startup', 'Appearance', 'Privacy', 'passwords'].every((k) => sText.includes(k)), sText.slice(0, 200));
   await shot('ui-settings.png');
+
+  // ---- v0.14 Settings sections + Privacy Shield in a real page ----
+  const v14 = await tS.view.webContents.executeJavaScript(`(() => {
+    const t = (id) => (document.getElementById('s-' + id) || {}).textContent || '';
+    return { ready: document.body.dataset.ready === '1', shield: t('shield'), sleep: t('sleep'), dl: t('downloads'), g: t('gestures') };
+  })()`, true);
+  step('v0.14 settings: Privacy Shield, Sleeping tabs, download engine and gesture editors render',
+    v14.ready && /Fingerprinting protection/.test(v14.shield) && /Sites where the shield is off/.test(v14.shield) && /Filter lists/.test(v14.shield)
+    && /Sleep after/.test(v14.sleep) && /Zerodha \/ Kite and Jiv Trade/.test(v14.sleep)
+    && /Jiv download engine/.test(v14.dl) && /Connections per file/.test(v14.dl) && /Daily download window|Organize downloads/.test(v14.dl)
+    && /Rocker gestures/.test(v14.g) && /Show the gesture trail/.test(v14.g) && /Add a gesture/.test(v14.g), { ready: v14.ready, shield: v14.shield.length, sleep: v14.sleep.length, dl: v14.dl.length, g: v14.g.length });
+  const prevShield = B.bset().privacyShield; const prevAdblock = B.bset().adblock;
+  const si = H['shield:set']({ level: 'strict' });
+  const tShield = await openTab(ctx, pageUrl); await sleep(500);
+  const fp = await tShield.view.webContents.executeJavaScript("Object.getOwnPropertyNames(window).some((n) => n.startsWith('__jiv_')) && /\\[native code\\]/.test(HTMLCanvasElement.prototype.toDataURL.toString())", true).catch(() => false);
+  step('v0.14 Privacy Shield: Strict injects fingerprint protection into pages (native-looking functions) via shield:frameConfig', si.effective.level === 'strict' && si.effective.fingerprint === true && fp === true, { level: si.effective.level, fp });
+  const off = H['shield:siteAdd'](pageUrl);
+  tShield.view.webContents.reload(); await waitLoad(tShield.view.webContents); await sleep(500);
+  const fpOff = await tShield.view.webContents.executeJavaScript("Object.getOwnPropertyNames(window).some((n) => n.startsWith('__jiv_'))", true).catch(() => null);
+  step('v0.14 Privacy Shield: a site exception turns the shield off for that site', off.exceptions.length === 1 && fpOff === false, { exceptions: off.exceptions, fpOff });
+  H['shield:siteClear']();
+  B.saveBset ? B.saveBset({ privacyShield: prevShield, adblock: prevAdblock }) : H['shield:set']({ level: prevShield.level });
+  B.closeTab(tShield.id);
   const tB = B.openInternal('bookmarks'); await waitLoad(tB.view.webContents); await sleep(900);
   const bText = await tB.view.webContents.executeJavaScript('document.body.innerText', true);
   step('jiv://bookmarks manager lists the bar folder and its links', /Visa sites/.test(bText) && /Travel\.State\.Gov/.test(bText), bText.slice(0, 200));

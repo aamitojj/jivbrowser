@@ -20,3 +20,8 @@ main section.page h1 { font-size: 22px; font-weight: 400; margin: 8px 0 16px; }
 .shortcuts-filter { max-width: 280px; }
 .shortcuts-filter-row { margin-bottom: 10px; }
 .gesture-distance { width: 5em; }
+/* v0.14 Privacy Shield / Sleeping tabs / Download engine / Gestures */
+.shield-site-input, .sleep-site-input { width: 220px; }
+.speed-limit { width: 8em; }
+.gesture-arrows { min-width: 3.5em; text-align: right; letter-spacing: 2px; }
+.gesture-add { flex-wrap: wrap; gap: 6px; }

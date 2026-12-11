@@ -251,3 +251,7 @@ body.hud .ai-bulk-text:focus { border-color: var(--hud-acc); }
 body.hud .ai-revealed { color: var(--hud-warn); }
 body.hud .ai-feat-name { font-family: var(--hud-head); font-size: 11px; letter-spacing: .6px; text-transform: uppercase; }
 body.hud .ai-tier-sel, body.hud .ai-tier-pick, body.hud .ai-feat-prov, body.hud .ai-feat-policy, body.hud .ai-feat-model { background: #07080a; color: var(--hud-ink); border: 1px solid var(--hud-edge); border-radius: 0; }
+/* v0.14 sleeping tabs: dimmed, with a HUD-red 💤 marker; Privacy Shield button off-state */
+body.hud .tab.sleeping { color: #6f7781; }
+body.hud .tab.sleeping .zz { filter: drop-shadow(0 0 3px var(--hud-glow, rgba(255,26,26,.5))); }
+body.hud #blocked-ind.shield-off { color: #8a929c; }
