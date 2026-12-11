@@ -70,3 +70,28 @@ test('v014 engine: segmented download over Range completes and matches the sourc
     assert.ok(Buffer.compare(fs.readFileSync(part), srv.data) === 0);
   } finally { await srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('v014 engine: servers without Range support (known and unknown size) finish once instead of re-downloading forever', async () => {
+  const http = require('node:http');
+  let hits = 0;
+  const srv = http.createServer((req, res) => {
+    hits++;
+    if (req.url === '/nolen') { res.writeHead(200, {}); return res.end(Buffer.alloc(1024, 1)); }
+    res.writeHead(200, { 'content-length': 300000 }); res.end(Buffer.alloc(300000, 2));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jiv-eng-'));
+  try {
+    for (const [u, size] of [['/nolen', 1024], ['/len', 300000]]) {
+      hits = 0;
+      const part = path.join(dir, u.slice(1) + '.jivpart');
+      const e = new EngineDownload({ url: `http://127.0.0.1:${srv.address().port}${u}`, partPath: part, connections: 4, request: nodeRequest, limiters: () => [] });
+      await e.prepare();
+      const r = await Promise.race([e.run(), new Promise((res) => setTimeout(() => res('timeout'), 5000))]);
+      await e.close();
+      assert.deepStrictEqual(r, { ok: true }, u);
+      assert.strictEqual(fs.statSync(part).size, size, u + ' size');
+      assert.ok(hits <= 2, `${u}: one probe + one download (got ${hits})`);
+    }
+  } finally { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

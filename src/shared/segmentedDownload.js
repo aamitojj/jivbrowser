@@ -36,7 +36,8 @@ function planSegments(size, connections) {
 }
 
 const remaining = (s) => (s.end < 0 ? Infinity : Math.max(0, s.end - s.pos + 1));
-const isDone = (s) => s.end >= 0 && s.pos > s.end;
+// an open-ended segment (size unknown, no ranges) is done once its stream ended cleanly (`complete`)
+const isDone = (s) => !!s.complete || (s.end >= 0 && s.pos > s.end);
 
 /**
  * Give a free connection part of the running segment that would finish last (remaining / speed).

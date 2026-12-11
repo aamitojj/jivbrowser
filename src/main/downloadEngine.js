@@ -74,7 +74,8 @@ class EngineDownload {
     } else if (this.resumed) { restarted = true; this.segments = []; }
     if (!this.segments.length) {
       this.size = p.size; this.ranged = p.ranged; this.validator = p.validator;
-      this.segments = p.ranged && p.size ? S.planSegments(p.size, this.connections) : [{ start: 0, end: -1, pos: 0, durable: 0 }];
+      // no ranges: one connection; with a known size its end is checked, so a cut connection is retried from zero
+      this.segments = p.ranged && p.size ? S.planSegments(p.size, this.connections) : [{ start: 0, end: p.size ? p.size - 1 : -1, pos: 0, durable: 0 }];
     }
     this.fd = await fs.promises.open(this.partPath, haveFile && !restarted && this.resumed ? 'r+' : 'w');
     if (restarted) await this.fd.truncate(0);
@@ -130,7 +131,7 @@ class EngineDownload {
       try {
         await this.fetchInto(seg);
         attempt = 0;
-        if (seg.end < 0) break; // open-ended stream finished
+        if (seg.end < 0) { if (!this.stopped) seg.complete = true; break; } // open-ended stream finished (v0.14 fix: was re-fetched forever)
       } catch (e) {
         if (this.stopped) return;
         if (e.restart) continue;
