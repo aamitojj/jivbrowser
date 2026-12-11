@@ -3,6 +3,8 @@
 // model pull via the Ollama HTTP API (/api/pull, NDJSON progress). No shell strings:
 // execFile with fixed argv and short timeouts. Everything is injectable for tests.
 const os = require('os');
+const path = require('path');
+const { statfs } = require('fs/promises');
 const { execFile } = require('child_process');
 const ac = require('../shared/aiConnect');
 
@@ -39,7 +41,49 @@ async function ollamaStatus(fetchImpl, baseUrl = OLLAMA) {
   const v = await get('/api/version');
   if (!v) return { running: false, version: null, models: [] };
   const tags = await get('/api/tags');
-  return { running: true, version: v.version || '', models: ((tags && tags.models) || []).map((m) => m.name || m.model).filter(Boolean) };
+  const modelsKnown = Array.isArray(tags?.models);
+  const models = modelsKnown ? tags.models.map((m) => m?.name || m?.model).filter((name) => typeof name === 'string' && name.trim()) : [];
+  return { running: true, version: v.version || '', modelsKnown, models };
+}
+
+function hasModel(models, model) {
+  if (!model) return false;
+  const canonical = (name) => name.replace(/:latest$/, '');
+  return typeof model === 'string' && models.some((name) => typeof name === 'string' && canonical(name) === canonical(model));
+}
+
+async function modelDriveFreeGB() {
+  let dir = path.resolve(process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models'));
+  for (;;) {
+    try { const { bavail, bsize } = await statfs(dir); return bavail * bsize / 1e9; }
+    catch (e) { if (e.code !== 'ENOENT') return null; }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// Models from the official Ollama library with tool support and modest memory requirements.
+const AGENT_MODELS = [
+  { tag: '1.7b', sizeGB: 1.4, minRam: 6 },
+  { tag: '4b-instruct', sizeGB: 2.5, minRam: 8 },
+  { tag: '8b', sizeGB: 5.2, minRam: 16 },
+];
+async function agentModels(fetchImpl, hardware, ollama, freeGB) {
+  const vram = Math.max(0, ...hardware.gpus.filter((gpu) => gpu.dedicated && !gpu.vramCapped).map((gpu) => Number(gpu.vramGB) || 0));
+  const max = vram >= 8 || hardware.ramGB >= 24 ? 2 : 1;
+  const models = AGENT_MODELS.slice(0, max + 1).filter((entry) => hardware.ramGB >= entry.minRam).reverse();
+  return Promise.all(models.map(async ({ tag, sizeGB }) => {
+    const model = 'qwen3:' + tag;
+    const installed = hasModel(ollama.models, model);
+    if (installed) return { model, sizeGB, installed, availability: 'local' };
+    if (freeGB != null && freeGB < sizeGB + 1) return { model, sizeGB, installed, availability: 'disk' };
+    try {
+      const response = await fetchImpl('https://ollama.com/library/' + model, { redirect: 'error', signal: AbortSignal.timeout(4500) });
+      if (response.body) await response.body.cancel().catch(() => {});
+      return { model, sizeGB, installed, availability: response.ok ? 'online' : response.status === 404 ? 'missing' : 'unknown' };
+    } catch { return { model, sizeGB, installed, availability: 'unknown' }; }
+  }));
 }
 
 // Streams /api/pull. onProgress({status,total,completed,pct}). Resolves when "success".
@@ -81,4 +125,4 @@ function smokeFakes() {
   return { fetchImpl, hardware, state };
 }
 
-module.exports = { detectHardware, ollamaStatus, pullModel, smokeFakes, OLLAMA };
+module.exports = { detectHardware, ollamaStatus, pullModel, smokeFakes, OLLAMA, hasModel, agentModels, modelDriveFreeGB };

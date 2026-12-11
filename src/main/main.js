@@ -1816,25 +1816,30 @@ function registerIpc() {
     const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
     return testProvider(p);
   });
-  handle('ai:localInfo', async () => {
+  handle('ai:localInfo', async (options) => {
     const fake = SMOKE ? (global.__localAiFake || (global.__localAiFake = localAi.smokeFakes())) : null;
     const [hardware, ollama] = await Promise.all([fake ? fake.hardware() : localAi.detectHardware(), localAi.ollamaStatus(fake ? fake.fetchImpl : fetch)]);
     let installed = ollama.running;
     if (!installed && process.platform === 'win32') { try { installed = (await detectLocalAI()).found.some((f) => f.presetId === 'ollama'); } catch { /* ignore */ } }
-    return { hardware, recommendation: aiConnect.recommendLocal(hardware), ollama: { ...ollama, installed }, downloadUrl: aiConnect.OLLAMA_DOWNLOAD };
+    const freeGB = options?.agent === true ? (fake ? 32 : await localAi.modelDriveFreeGB()) : null;
+    const agentModels = options?.agent === true ? await localAi.agentModels(fake ? async () => ({ ok: true }) : fetch, hardware, ollama, freeGB) : null;
+    return { hardware, recommendation: aiConnect.recommendLocal(hardware), ollama: { ...ollama, installed }, downloadUrl: aiConnect.OLLAMA_DOWNLOAD, freeGB, agentModels };
   });
   let pullCtrl = null;
-  handle('ai:pull', async (model) => {
+  handle('ai:pull', async (model, options) => {
     if (!aiConnect.validModelName(model)) throw new Error('Invalid model name');
     if (pullCtrl) throw new Error('A download is already running');
     const fake = SMOKE ? (global.__localAiFake || (global.__localAiFake = localAi.smokeFakes())) : null;
     pullCtrl = new AbortController();
     try {
-      await localAi.pullModel(fake ? fake.fetchImpl : fetch, model, { signal: pullCtrl.signal, onProgress: (pr) => send('ai:pullProgress', { model, ...pr }) });
+      const fetchOllama = fake ? fake.fetchImpl : fetch;
+      const status = options?.useInstalled === true ? await localAi.ollamaStatus(fetchOllama) : null;
+      if (status && !localAi.hasModel(status.models, model)) throw new Error('This model is no longer installed. Recheck Ollama.');
+      if (!status) await localAi.pullModel(fetchOllama, model, { signal: pullCtrl.signal, onProgress: (pr) => send('ai:pullProgress', { model, ...pr }) });
       const s = store.getSettings();
       let prov = s.providers.find((x) => x.presetId === 'ollama' && x.baseUrl === localAi.OLLAMA);
       if (prov) prov.model = model; else { prov = { id: `p${Date.now()}`, presetId: 'ollama', name: 'Ollama (this PC)', type: 'ollama', baseUrl: localAi.OLLAMA, model, deployment: '', apiVersion: '', jsonMode: false }; s.providers.push(prov); }
-      s.activeProviderId = prov.id; store.saveSettings(s); router().moveToTop(prov.id); // "Install & use" = put it first in the backup list
+      s.activeProviderId = prov.id; store.saveSettings(s); router().markOk(prov.id); router().moveToTop(prov.id); // "Install & use" = put it first in the backup list
       send('ai:pullProgress', { model, status: 'success', pct: 100, done: true });
       return { ok: true, provider: { ...prov, hasKey: false } };
     } catch (e) {
