@@ -1,3 +1,19 @@
+## 0.14.0 — unreleased (local integration build, not published)
+
+### Seeker upgrades (better versions of Seeker Browser features)
+- **Privacy Shield:** Off / Standard / Strict. Standard blocks ad and tracker requests, hides ad slots (cosmetic filtering) and unwraps click-tracking redirects (Google, Facebook, Instagram, YouTube, Reddit, Steam, Outlook Safe Links, Slack, Tumblr). Strict adds fingerprinting protection (canvas, WebGL and audio "farbling" per site and per session), blocks third-party cookies, strips tracking parameters and trims referrers. Private and Tor windows use Strict by default. The old ad-block switch still means at least Standard. Sites can be exempted. Filter lists are bundled and refreshed every 4 days.
+- **Jiv download engine:** multi-connection (2/4/6/8) segmented downloads with resume across restarts (ETag/Last-Modified checked; a changed file restarts), auto-retry with back-off, mirror rotation and per-download/global speed limits. It runs in the tab's own session, so cookies, proxy and Tor's fail-closed proxy apply. Small files and servers without Range support use one connection.
+- **Sleeping tabs:** idle background tabs (30 min by default, sooner under memory pressure) are unloaded to free memory and come back with their history and scroll position. Active, pinned, playing, unsaved-form, loading, DevTools, internal and Zerodha/Kite tabs never sleep.
+- **More mouse gestures:** new tab, reopen closed tab, next/previous tab, duplicate, stop, full screen, zoom in/out, downloads, plus rocker gestures (left-then-right = Forward, right-then-left = Back).
+
+### Merged pull requests
+- **#16** Zerodha setup follow-ups stay in Jiv chat, with a button that opens the Kite Connect form.
+- **#17** Agent panel layout fix and guided local model setup (Ollama / LM Studio).
+- **#19** Packaged Windows builds use the official update feed (`aamitojj/jivbrowser-downloads`) and the release workflow publishes signed update assets.
+
+### Integration fixes
+- Page scan/export and chat page context read the tab safely while a tab sleeps.
+
 ## 0.13.3 — 5 Dec 2026
 
 ### Jiv Trade
