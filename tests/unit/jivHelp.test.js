@@ -66,3 +66,18 @@ test('two different help questions ask for a topic and ordinary conversation sta
     'How do I export this page to PDF? What is the temperature on Mars?',
   ]) assert.equal(findGuide(q), null, q);
 });
+
+test('Zerodha setup follow-ups stay with the setup guide and keep keys out of chat', () => {
+  const setup = findGuide('how to connect zerodha API');
+  assert.equal(setup.id, 'kite');
+  for (const query of ['can you add it', 'Could you set it up for me?', 'Where do I paste the API secret?']) {
+    const result = findGuide(query, setup.id);
+    assert.equal(result?.id, 'kite', query);
+    assert.match(result.steps.join(' '), /Open Zerodha setup.*Keep both out of chat/);
+  }
+  assert.equal(findGuide('can you add it'), null);
+  assert.equal(findGuide('can you add it', 'export'), null);
+  assert.equal(findGuide('Can you add it to my visa application?', setup.id), null);
+  assert.equal(findGuide('Buy 1 INFY in paper mode', setup.id), null);
+  assert.equal(findGuide('How do I connect Groq?', setup.id)?.id, 'ai-setup');
+});
