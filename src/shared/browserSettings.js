@@ -14,6 +14,9 @@ const THEME_V = 2;
 const COOKIE_MODES = ['allow', 'block3p', 'block3pIncognito', 'blockAll'];
 const STARTUP = ['newtab', 'continue', 'pages'];
 const { normalizeSchedule } = require('./downloadSchedule');
+const privacyShield = require('./privacyShield');
+const sleepingTabs = require('./sleepingTabs');
+const gesturesLib = require('./gestures');
 
 function defaults() {
   return {
@@ -33,7 +36,7 @@ function defaults() {
     passwords: { offer: true, autofill: true },
     addressAutofill: false,
     spellcheck: true, spellLangs: ['en-US'],
-    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false, categoryFolders: false, schedule: normalizeSchedule() },
+    downloads: { dir: '', ask: false, maxConcurrent: 3, parallelAccelerated: false, categoryFolders: false, schedule: normalizeSchedule(), segmentedEngine: true },
     mouseGestures: { enabled: false, thresholdPx: 40 },
     touchpadSwipe: { enabled: true },
     itr: { autoCheckRules: true },
@@ -41,6 +44,8 @@ function defaults() {
     doNotTrack: false,
     stripTrackingParams: false,
     trimCrossSiteReferrer: false,
+    privacyShield: privacyShield.normalize(),        // v0.14 Privacy Shield (Normal: off unless chosen; Private/Tor: strict)
+    sleepingTabs: sleepingTabs.normalize(),          // v0.14 sleeping tabs
   };
 }
 
@@ -109,6 +114,11 @@ function merge(cur, partial = {}) {
         const n = Number(raw); return Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 3;
       })(),
       categoryFolders: bool(p.downloads?.categoryFolders, bool(c.downloads?.categoryFolders, false)),
+      // v0.14 Jiv download engine: multi-connection segments, resume across restarts, per-download limits, mirrors, auto-retry
+      segmentedEngine: bool(p.downloads?.segmentedEngine, bool(c.downloads?.segmentedEngine, true)),
+      engineConnections: (() => { const raw = p.downloads && 'engineConnections' in p.downloads ? p.downloads.engineConnections : c.downloads?.engineConnections; const n = Math.round(Number(raw)); return [2, 4, 6, 8].includes(n) ? n : 4; })(),
+      speedLimitKBps: (() => { const raw = p.downloads && 'speedLimitKBps' in p.downloads ? p.downloads.speedLimitKBps : c.downloads?.speedLimitKBps; const n = Math.round(Number(raw)); return Number.isFinite(n) && n > 0 ? Math.min(n, 10_000_000) : 0; })(),
+      autoRetry: bool(p.downloads?.autoRetry, bool(c.downloads?.autoRetry, true)),
       schedule: normalizeSchedule(c.downloads?.schedule, p.downloads?.schedule),
       parallelAccelerated: bool(
         p.downloads && 'parallelAccelerated' in p.downloads ? p.downloads.parallelAccelerated : undefined,
@@ -119,15 +129,7 @@ function merge(cur, partial = {}) {
         const n = Math.round(Number(raw)); return [3, 4, 6, 8].includes(n) ? n : 3;
       })(),
     },
-    mouseGestures: (() => {
-      const base = { enabled: false, thresholdPx: 40 };
-      const cur = (c.mouseGestures && typeof c.mouseGestures === 'object') ? c.mouseGestures : {};
-      const partial = (p.mouseGestures && typeof p.mouseGestures === 'object') ? p.mouseGestures : {};
-      const enabled = bool(partial.enabled, bool(cur.enabled, base.enabled));
-      const thrRaw = 'thresholdPx' in partial ? partial.thresholdPx : cur.thresholdPx;
-      const thr = Number(thrRaw); const thresholdPx = Number.isFinite(thr) ? Math.max(16, Math.min(120, Math.round(thr))) : base.thresholdPx;
-      return { enabled, thresholdPx };
-    })(),
+    mouseGestures: gesturesLib.sanitizeConfig(p.mouseGestures, gesturesLib.sanitizeConfig(c.mouseGestures, gesturesLib.defaults())),
     touchpadSwipe: (() => {
       const cur = (c.touchpadSwipe && typeof c.touchpadSwipe === 'object') ? c.touchpadSwipe : {};
       const partial = (p.touchpadSwipe && typeof p.touchpadSwipe === 'object') ? p.touchpadSwipe : {};
@@ -149,6 +151,8 @@ function merge(cur, partial = {}) {
         continueInTray: bool(partial.continueInTray, bool(cur.continueInTray, base.continueInTray)),
       };
     })(),
+    privacyShield: privacyShield.normalize(c.privacyShield, p.privacyShield),
+    sleepingTabs: sleepingTabs.normalize(c.sleepingTabs, p.sleepingTabs),
     doNotTrack: bool(p.doNotTrack, bool(c.doNotTrack, false)),
     stripTrackingParams: bool(p.stripTrackingParams, bool(c.stripTrackingParams, false)),
     trimCrossSiteReferrer: bool(p.trimCrossSiteReferrer, bool(c.trimCrossSiteReferrer, false)),

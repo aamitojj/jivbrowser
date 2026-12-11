@@ -5,7 +5,8 @@
  * Gestures never submit forms, confirm trades, or click buttons.
  */
 
-const ALLOWED_ACTIONS = Object.freeze(['back', 'forward', 'reload', 'scrollTop', 'scrollBottom', 'closeTab']);
+const ALLOWED_ACTIONS = Object.freeze(['back', 'forward', 'reload', 'scrollTop', 'scrollBottom', 'closeTab',
+  'newTab', 'reopenTab', 'nextTab', 'prevTab', 'duplicateTab', 'stop', 'fullscreen', 'zoomIn', 'zoomOut', 'downloads', 'none']);
 
 /** Default mapping: primary direction (and a couple of simple two-stroke shapes). */
 const DEFAULT_MAP = Object.freeze({
@@ -24,12 +25,54 @@ const ACTION_LABELS = Object.freeze({
   scrollTop: 'Scroll to top',
   scrollBottom: 'Scroll to bottom',
   closeTab: 'Close tab',
+  newTab: 'New tab',
+  reopenTab: 'Reopen closed tab',
+  nextTab: 'Next tab',
+  prevTab: 'Previous tab',
+  duplicateTab: 'Duplicate tab',
+  stop: 'Stop loading',
+  fullscreen: 'Full screen',
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  downloads: 'Downloads',
+  none: 'Do nothing',
 });
+
+/** v0.14: rocker gestures (hold one mouse button, click the other). */
+const ROCKER_DEFAULTS = Object.freeze({ leftThenRight: 'forward', rightThenLeft: 'back' });
 
 function clampThreshold(n, fallback = 40) {
   const x = Number(n);
   if (!Number.isFinite(x)) return fallback;
   return Math.max(16, Math.min(120, Math.round(x)));
+}
+
+const boolOr = (v, d) => (typeof v === 'boolean' ? v : d);
+
+/** Shape keys: 1–3 strokes of up/down/left/right, e.g. "down-right". */
+function validShape(k) { return /^(up|down|left|right)(-(up|down|left|right)){0,2}$/.test(String(k || '')); }
+
+/** Custom mapping: only valid shapes and allowlisted actions; unknown entries are dropped. */
+function sanitizeMap(raw, fallback = DEFAULT_MAP) {
+  // Custom entries override the defaults shape by shape; "none" switches a default shape off.
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...fallback };
+  const out = { ...fallback };
+  for (const [k, v] of Object.entries(raw).slice(0, 40)) {
+    if (!validShape(k)) continue;
+    const a = validateAction(v);
+    if (a) out[k] = a;
+  }
+  return out;
+}
+function sanitizeRocker(raw, cur) {
+  const c = cur && typeof cur === 'object' ? cur : {};
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const pick = (k) => validateAction(k in r ? r[k] : c[k]) || ROCKER_DEFAULTS[k];
+  return {
+    enabled: boolOr(r.enabled, boolOr(c.enabled, false)),
+    leftThenRight: pick('leftThenRight'),
+    rightThenLeft: pick('rightThenLeft'),
+  };
 }
 
 function sanitizeConfig(raw, cur = {}) {
@@ -38,11 +81,14 @@ function sanitizeConfig(raw, cur = {}) {
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : !!c.enabled,
     thresholdPx: 'thresholdPx' in r ? clampThreshold(r.thresholdPx) : clampThreshold(c.thresholdPx, 40),
+    trail: boolOr(r.trail, boolOr(c.trail, true)),
+    map: sanitizeMap('map' in r ? r.map : c.map),
+    rocker: sanitizeRocker(r.rocker, c.rocker),
   };
 }
 
 function defaults() {
-  return { enabled: false, thresholdPx: 40 };
+  return { enabled: false, thresholdPx: 40, trail: true, map: { ...DEFAULT_MAP }, rocker: { enabled: false, ...ROCKER_DEFAULTS } };
 }
 
 /** Cardinalise a displacement; null if below threshold. */
@@ -87,10 +133,14 @@ function recognize(points, { thresholdPx = 40, map = DEFAULT_MAP } = {}) {
   }
   if (!dirs.length) return null;
 
-  const key2 = dirs.length >= 2 ? `${dirs[0]}-${dirs[1]}` : null;
-  const action = (key2 && map[key2]) || map[dirs[0]] || null;
-  if (!action || !ALLOWED_ACTIONS.includes(action)) return null;
-  return { action, path: dirs.slice(0, 2), label: ACTION_LABELS[action] || action, key: key2 || dirs[0] };
+  // Longest matching shape wins (a custom three-stroke shape beats its two-stroke prefix, which beats the first stroke).
+  let action = null; let key = null;
+  for (let n = Math.min(3, dirs.length); n >= 1; n--) {
+    const k = dirs.slice(0, n).join('-');
+    if (map && map[k] && ALLOWED_ACTIONS.includes(map[k])) { action = map[k]; key = k; break; }
+  }
+  if (!action || action === 'none') return action === 'none' ? { action: 'none', path: dirs.slice(0, 3), label: '', key } : null;
+  return { action, path: dirs.slice(0, 3), label: ACTION_LABELS[action] || action, key };
 }
 
 function isEditableTarget(el) {
@@ -122,6 +172,7 @@ function pageAllowsGestures(url, opts = {}) {
   if (typeof opts.isProtectedVisaHost === 'function' && opts.isProtectedVisaHost(u)) return false;
   if (typeof opts.isNoActHost === 'function' && opts.isNoActHost(u)) return false;
   if (typeof opts.isChallengeUrl === 'function' && opts.isChallengeUrl(u)) return false;
+  if (isTradingUrl(u)) return false; // Jiv Trade / Kite pages: never take over the mouse
   // rough payment / checkout path check (never act on these)
   try {
     const path = new URL(u).pathname.toLowerCase();
@@ -130,12 +181,16 @@ function pageAllowsGestures(url, opts = {}) {
   return /^https?:/i.test(u) || /^file:/i.test(u);
 }
 
+function isTradingUrl(url) {
+  try { const h = new URL(String(url || '')).hostname.toLowerCase(); return /(^|\.)zerodha\.com$/.test(h) || /(^|\.)kite\.trade$/.test(h); } catch { return false; }
+}
+
 function validateAction(action) {
   return ALLOWED_ACTIONS.includes(String(action || '')) ? String(action) : null;
 }
 
 module.exports = {
-  ALLOWED_ACTIONS, DEFAULT_MAP, ACTION_LABELS,
+  ALLOWED_ACTIONS, DEFAULT_MAP, ACTION_LABELS, ROCKER_DEFAULTS, sanitizeMap, sanitizeRocker, validShape, isTradingUrl,
   defaults, sanitizeConfig, clampThreshold,
   cardinal, recognize, isEditableTarget, hasTextSelection,
   pageAllowsGestures, validateAction,

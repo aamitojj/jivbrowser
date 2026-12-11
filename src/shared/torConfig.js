@@ -61,7 +61,7 @@ function forcedSettings(b) {
   x.doNotTrack = false;
   if (x.search && typeof x.search === 'object') x.search = { ...x.search, remoteSuggest: false, jivDefault: false };
   x.permDefaults = { camera: 'block', microphone: 'block', geolocation: 'block', notifications: 'block', popups: 'block', clipboard: 'block', midi: 'block' };
-  x.downloads = { ...(x.downloads || {}), ask: true, parallelAccelerated: false, maxConcurrent: 1 };
+  x.downloads = { ...(x.downloads || {}), ask: true, parallelAccelerated: false, maxConcurrent: 1, segmentedEngine: false }; // Tor: Chromium's single-connection download
   x.downloadPower = { keepAwakeWhileDownloading: false, keepAwakeOnBattery: false, continueInTray: false };
   x.startup = { mode: 'newtab', pages: [] };
   x.itr = { autoCheckRules: false };

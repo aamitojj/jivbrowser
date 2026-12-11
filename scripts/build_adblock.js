@@ -16,9 +16,9 @@ const LISTS = [
     const ver = (t.match(/^! Version: (.+)$/m) || [])[1] || '';
     meta.push({ ...l, version: ver, sha256: crypto.createHash('sha256').update(t).digest('hex'), lines: t.split('\n').length });
   }
-  const engine = FiltersEngine.parse(texts.join('\n'), { loadCosmeticFilters: false, enableCompression: true });
+  const engine = FiltersEngine.parse(texts.join('\n'), { loadCosmeticFilters: true, enableCompression: true }); // v0.14: cosmetic rules for Privacy Shield
   const bin = Buffer.from(engine.serialize());
   fs.writeFileSync(path.join(out, 'engine.bin'), bin);
-  fs.writeFileSync(path.join(out, 'lists.json'), JSON.stringify({ builtAt: new Date().toISOString(), engineBytes: bin.length, lists: meta }, null, 2));
+  fs.writeFileSync(path.join(out, 'lists.json'), JSON.stringify({ builtAt: new Date().toISOString(), engineBytes: bin.length, cosmetic: true, lists: meta }, null, 2));
   console.log('adblock engine', bin.length, 'bytes', meta.map((m) => `${m.name} ${m.version}`).join(', '));
 })().catch((e) => { console.error(e); process.exit(1); });
