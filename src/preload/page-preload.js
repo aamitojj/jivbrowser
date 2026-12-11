@@ -829,6 +829,64 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch { return false; }
   };
 
+  // v0.14: gesture trail (HUD red line on a transparent canvas) + direction arrows in the tip
+  const ARROWS = { up: '↑', down: '↓', left: '←', right: '→' };
+  const arrowPath = (key) => String(key || '').split('-').filter(Boolean).map((d) => ARROWS[d] || d).join(' ');
+  function directionString(points, thr) {
+    const r = G.recognize([...points, { x: points[points.length - 1].x + 0.01, y: points[points.length - 1].y }], { thresholdPx: thr, map: { up: 'none', down: 'none', left: 'none', right: 'none' } });
+    return r && r.key ? r.key : '';
+  }
+  function drawTrail(tr, x, y) {
+    if (!tr.trail) {
+      const c = document.createElement('canvas');
+      c.setAttribute('data-jiv-gesture-trail', '1');
+      const dpr = window.devicePixelRatio || 1;
+      Object.assign(c.style, { position: 'fixed', inset: '0', width: '100vw', height: '100vh', zIndex: '2147483645', pointerEvents: 'none' });
+      c.width = Math.round(innerWidth * dpr); c.height = Math.round(innerHeight * dpr);
+      const ctx = c.getContext('2d');
+      ctx.scale(dpr, dpr);
+      ctx.strokeStyle = '#ff1a1a'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.shadowColor = 'rgba(255,26,26,.7)'; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.moveTo(tr.points[0].x, tr.points[0].y);
+      for (const p of tr.points) ctx.lineTo(p.x, p.y);
+      (document.documentElement || document.body).appendChild(c);
+      tr.trail = { c, ctx };
+    }
+    tr.trail.ctx.lineTo(x, y); tr.trail.ctx.stroke();
+  }
+  const endTrail = (tr) => { if (tr && tr.trail) { tr.trail.c.remove(); tr.trail = null; } };
+
+  // v0.14: rocker gestures — hold the left button and click the right (default Forward), or hold right and click left (default Back)
+  const buttons = { left: false, right: false };
+  let rockerFired = false;
+  const rockerAction = (which) => {
+    const rk = cfg && cfg.rocker;
+    if (!rk || !rk.enabled || !allowed) return null;
+    const a = G.validateAction(rk[which]);
+    return a && a !== 'none' ? a : null;
+  };
+  window.addEventListener('mousedown', (e) => {
+    if (!e.isTrusted) return;
+    if (e.button === 0) {
+      if (buttons.right && tracking && !tracking.trail) {
+        const a = rockerAction('rightThenLeft');
+        if (a) { e.preventDefault(); e.stopImmediatePropagation(); rockerFired = true; menuLatchUntil = Date.now() + 600; runAction(a); return; }
+      }
+      buttons.left = true;
+    } else if (e.button === 2) {
+      if (buttons.left) {
+        const a = rockerAction('leftThenRight');
+        if (a && !G.hasTextSelection()) { e.preventDefault(); e.stopImmediatePropagation(); rockerFired = true; menuLatchUntil = Date.now() + 600; runAction(a); return; }
+      }
+      buttons.right = true;
+    }
+  }, true);
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) buttons.left = false;
+    if (e.button === 2) buttons.right = false;
+  }, true);
+  window.addEventListener('blur', () => { buttons.left = buttons.right = false; });
+
   // Mouse buttons 4 / 5 (Back / Forward) — independent of the gesture toggle
   window.addEventListener('mouseup', (e) => {
     if (!e.isTrusted) return;
@@ -868,18 +926,21 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
   window.addEventListener('pointermove', (e) => {
     if (!tracking || !e.isTrusted) return;
     tracking.points.push({ x: e.clientX, y: e.clientY });
-    if (tracking.points.length > 64) tracking.points = tracking.points.slice(-48);
-    const hit = G.recognize(tracking.points, { thresholdPx: cfg.thresholdPx });
-    if (hit) showTip(hit.label);
+    if (tracking.points.length > 400) tracking.points = [tracking.points[0], ...tracking.points.slice(-300)];
+    const moved = Math.hypot(e.clientX - tracking.points[0].x, e.clientY - tracking.points[0].y);
+    if (cfg.trail !== false && (tracking.trail || moved >= 12)) drawTrail(tracking, e.clientX, e.clientY);
+    const hit = G.recognize(tracking.points, { thresholdPx: cfg.thresholdPx, map: cfg.map || G.DEFAULT_MAP });
+    if (hit && tracking.trail) showTip(arrowPath(hit.key) + '  ' + hit.label);
+    else if (tracking.trail) showTip(arrowPath(directionString(tracking.points, cfg.thresholdPx)));
   }, true);
 
   const endTrack = async (e) => {
     if (!tracking) return;
     const pts = tracking.points;
     tracking = null;
-    const hit = G.recognize(pts, { thresholdPx: cfg.thresholdPx });
+    const hit = G.recognize(pts, { thresholdPx: cfg.thresholdPx, map: cfg.map || G.DEFAULT_MAP });
     showTip(null);
-    if (!hit) return;
+    if (!hit || hit.action === 'none') return;
     menuLatchUntil = Date.now() + 600;
     if (e) { try { e.preventDefault(); e.stopPropagation(); } catch { /* ignore */ } }
     try {
@@ -891,11 +952,15 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     } catch { /* ignore */ }
   };
 
-  window.addEventListener('pointerup', (e) => { if (e.button === 2) endTrack(e); }, true);
+  const runAction = (action) => { ipcRenderer.invoke('gesture:action', action).catch(() => {}); };
+  // a rocker click must not also start a right-drag gesture
+  window.addEventListener('pointerdown', (e) => { if (e.button === 2 && rockerFired) { tracking = null; } }, true);
+
+  window.addEventListener('pointerup', (e) => { if (e.button === 2) { if (tracking) endTrail(tracking); endTrack(e); } }, true);
   window.addEventListener('pointercancel', () => { tracking = null; showTip(null); }, true);
   window.addEventListener('contextmenu', (e) => {
     if (!e.isTrusted) return;
-    if (Date.now() < menuLatchUntil) { e.preventDefault(); e.stopPropagation(); }
+    if (rockerFired || Date.now() < menuLatchUntil) { e.preventDefault(); e.stopPropagation(); rockerFired = false; }
   }, true);
 
   // ---------- Two-finger touchpad swipe → Back / Forward (on by default; Settings → Gestures) ----------
@@ -937,4 +1002,85 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ddFor) hid
     ipcRenderer.on('jiv:gestures', (_e, c) => { if (!(c && c.swipe && c.swipe.allowed)) pipe.cancel(); }); // checkbox turned off: drop a pending swipe now
   }
 
+})();
+
+// ---------- v0.14 Privacy Shield in pages: cosmetic hiding + fingerprinting protection ----------
+// Isolated world. Cosmetic CSS is fetched from main (filter lists stay in the main process) and applied as a <style>.
+// Fingerprinting protection is injected into the page's main world before page scripts run.
+(() => {
+  if (IS_CHALLENGE_FRAME) return;
+  if (!/^https?:$/.test(location.protocol)) return;
+  const { contextBridge: cb, webFrame } = require('electron');
+  let FPS = null;
+  try { FPS = require('../shared/fingerprintShield').jivFingerprintShield; } catch { FPS = null; }
+  let cfg = null;
+  const shieldedDocs = new WeakSet();
+
+  const injectFingerprint = (c) => {
+    if (!FPS || !c || !c.fingerprint) return;
+    const o = { seed: c.seed, level: c.fingerprintLevel, mark: c.mark, evt: c.evt };
+    try {
+      if (cb && typeof cb.executeInMainWorld === 'function') cb.executeInMainWorld({ func: FPS, args: [o] });
+      else webFrame.executeJavaScript(`(${FPS.toString()})(${JSON.stringify(o)})`);
+    } catch { /* never break the page */ }
+  };
+  let styleEl = null;
+  const applyCss = (css) => {
+    const root = document.documentElement;
+    if (!root) { document.addEventListener('readystatechange', () => applyCss(css), { once: true }); return; }
+    if (!css) { if (styleEl) { styleEl.remove(); styleEl = null; } return; }
+    if (!styleEl) { styleEl = document.createElement('style'); styleEl.setAttribute('data-jiv-shield', '1'); }
+    styleEl.textContent = css;
+    if (!styleEl.isConnected) (document.head || root).appendChild(styleEl);
+    void shieldedDocs;
+  };
+  const refresh = async (sync) => {
+    try {
+      cfg = sync ? ipcRenderer.sendSync('shield:frameConfig') : await ipcRenderer.invoke('shield:frameConfig');
+    } catch { cfg = null; }
+    if (!cfg) return;
+    injectFingerprint(cfg);
+    if (cfg.cosmetic) {
+      try { applyCss(sync ? ipcRenderer.sendSync('shield:cosmetic', { url: location.href }) : await ipcRenderer.invoke('shield:cosmetic', { url: location.href })); } catch { /* */ }
+    } else applyCss('');
+  };
+  refresh(true).then(() => { // synchronous at document start, so the main-world patches land before page scripts
+    if (cfg && cfg.evt) document.addEventListener(cfg.evt, (e) => { try { ipcRenderer.send('shield:fpAttempt', String(e.detail || '').slice(0, 20)); } catch { /* */ } }, true);
+  });
+  ipcRenderer.on('jiv:shield', () => { refresh(false); });
+})();
+
+// ---------- v0.14 Sleeping tabs: report unsaved form input, playing media and scroll position ----------
+(() => {
+  if (IS_CHALLENGE_FRAME) return;
+  if (window !== window.top) return;
+  let dirty = false;
+  const markDirty = (e) => {
+    if (!e.isTrusted || dirty) return;
+    const t = e.target;
+    if (!t) return;
+    const tag = (t.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || t.isContentEditable) { dirty = true; ipcRenderer.send('sleep:state', { dirtyForm: true }); }
+  };
+  window.addEventListener('input', markDirty, true);
+  window.addEventListener('change', markDirty, true);
+  let mediaPlaying = false;
+  const checkMedia = () => {
+    let playing = false;
+    try { for (const m of document.querySelectorAll('video,audio')) if (!m.paused && !m.ended && m.readyState > 2) { playing = true; break; } } catch { /* */ }
+    if (playing !== mediaPlaying) { mediaPlaying = playing; ipcRenderer.send('sleep:state', { mediaPlaying }); }
+  };
+  for (const ev of ['play', 'playing', 'pause', 'ended']) window.addEventListener(ev, () => setTimeout(checkMedia, 0), true);
+  ipcRenderer.on('sleep:capture', (_e, token) => {
+    let beforeUnload = false;
+    try { beforeUnload = typeof window.onbeforeunload === 'function'; } catch { /* */ }
+    ipcRenderer.send('sleep:captured', { token, x: window.scrollX || 0, y: window.scrollY || 0, dirtyForm: dirty, mediaPlaying, beforeUnload });
+  });
+  ipcRenderer.on('sleep:restoreScroll', (_e, pos) => {
+    if (!pos) return;
+    const go = () => { try { window.scrollTo(Number(pos.x) || 0, Number(pos.y) || 0); } catch { /* */ } };
+    go();
+    // pages that lay out late (images, lazy lists): try again a few times
+    let n = 0; const t = setInterval(() => { go(); if (++n >= 6) clearInterval(t); }, 250);
+  });
 })();

@@ -18,8 +18,10 @@ const net = require('../shared/netutil');
 const stats = require('../shared/downloadStats');
 const { canStartDownload } = require('../shared/downloadSchedule');
 const { batchUrls, fileSha256, downloadCategory, createBatchQueue } = require('../shared/downloadTools');
+const SEG = require('../shared/segmentedDownload');
+const { EngineDownload } = require('./downloadEngine');
 
-function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard }) {
+function createDownloads({ data, getSettings, getDir, verdict, onChange, onStarted, incognito, dialog, win, clipboard, engineRequest, tor = false }) {
   const live = new Map(); // id -> { item, samples, queued, userPaused }
   let seq = Date.now();
   const reserved = new Set();
@@ -83,13 +85,172 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       if (r) { r.state = 'progressing'; r.queued = false; r.paused = false; save(r); }
       try { if (L.item.isPaused() || L.item.canResume()) L.item.resume(); } catch { /* ignore */ }
     }
+    pumpEngines();
     launchBatch();
   }
 
+
+  // ======================= v0.14 Jiv download engine =======================
+  const globalLimiter = new SEG.TokenBucket(0);
+  const engineEnabled = () => !!engineRequest && !tor && !!(getSettings().downloads && getSettings().downloads.segmentedEngine);
+  const engineSettings = () => (getSettings().downloads || {});
+  const refreshGlobalLimit = () => globalLimiter.setLimit((Number(engineSettings().speedLimitKBps) || 0) * 1024);
+  const isEngine = (L) => !!(L && L.engineRecord);
+
+
+  function newEngineRecord({ url, pageUrl, name, dir }) {
+    const danger = net.downloadDanger(name, { sourceVerdict: (verdict(url) || verdict(pageUrl) || {}).level });
+    let d = dir;
+    if (!incognito && !danger && getSettings().downloads.categoryFolders) {
+      const category = downloadCategory(name);
+      if (category) d = path.join(dir, category);
+    }
+    try { fs.mkdirSync(d, { recursive: true }); } catch { d = dir; }
+    let finalPath = uniquePath(d, name);
+    if (getSettings().downloads.ask && dialog && !incognito) {
+      const picked = dialog.showSaveDialogSync(win(), { defaultPath: finalPath });
+      if (!picked) return null;
+      finalPath = picked;
+    }
+    reserved.add(pathKey(finalPath));
+    const id = 'd' + (seq++).toString(36);
+    const r = { id, url, pageUrl, filename: path.basename(finalPath), path: finalPath, mime: '', state: 'progressing', received: 0, total: 0, start: Date.now(), danger: danger || '', paused: false, queued: false, engine: true };
+    return r;
+  }
+
+  async function takeOver(item, wc) {
+    const url = item.getURL();
+    let name = net.safeFileName(item.getFilename());
+    const pageUrl = wc && !wc.isDestroyed() ? wc.getURL() : '';
+    const r = newEngineRecord({ url, pageUrl, name, dir: getDir() });
+    if (!r) return;
+    r.mime = item.getMimeType() || '';
+    const overLimit = !withinSchedule() || activeRunningCount() >= maxConcurrent();
+    const L = { engine: null, samples: [], queued: overLimit, userPaused: false, engineRecord: true };
+    live.set(r.id, L);
+    if (overLimit) { L.queued = true; r.state = 'queued'; r.paused = true; r.queued = true; }
+    save(r);
+    onStarted && onStarted(enrich(r));
+    if (!overLimit) runEngine(r.id, null);
+  }
+
+  /** Start (or resume) the engine for a record. `state` = persisted engine state for resume. */
+  async function runEngine(id, state) {
+    const r = rec(id); const L = live.get(id);
+    if (!r || !L) return;
+    refreshGlobalLimit();
+    const partPath = r.path + '.jivpart';
+    const perDl = new SEG.TokenBucket((Number(r.speedLimitKBps) || 0) * 1024);
+    L.limiter = perDl;
+    const eng = new EngineDownload({
+      url: r.url, mirrors: r.mirrors || [], partPath, connections: r.connections || engineSettings().engineConnections || 4,
+      request: engineRequest, state: state || r.engineState || null, maxRetries: engineSettings().autoRetry === false ? 1 : 6,
+      limiters: () => [perDl, globalLimiter],
+      onProgress: ({ received, total, segments }) => {
+        const cur = rec(id); if (!cur) return;
+        cur.received = received; if (total) cur.total = total;
+        cur.segments = segments.map((s) => ({ start: s.start, end: s.end, pos: s.pos, running: !!s.running }));
+        L.samples = stats.pushSample(L.samples, Date.now(), received);
+        const now = Date.now();
+        if (now - (L.lastSave || 0) > 250) { L.lastSave = now; save(cur); }
+      },
+      onPersist: (st) => { const cur = rec(id); if (cur) { cur.engineState = st; data.upsertDownload(cur); } },
+    });
+    L.engine = eng;
+    try {
+      const prep = await eng.prepare();
+      const cur = rec(id);
+      if (cur) { cur.total = eng.size || cur.total; cur.resumable = !!(eng.ranged && eng.validator); if (prep.restarted && state) cur.restartedFromZero = true; save(cur); }
+      const res = await eng.run();
+      if (res && res.paused) { await eng.close(); return; }
+      await eng.close();
+      await finishEngine(id, 'completed');
+    } catch (e) {
+      await eng.close();
+      if (L.userPaused || L.queued) return;
+      await finishEngine(id, 'interrupted', e && e.message);
+    }
+  }
+
+  async function finishEngine(id, state, error) {
+    const r = rec(id); const L = live.get(id);
+    if (!r) return;
+    const partPath = r.path + '.jivpart';
+    if (state === 'completed') {
+      let dest = r.danger ? r.path + '.unconfirmed' : r.path;
+      if (!r.danger && fs.existsSync(dest)) dest = uniquePath(path.dirname(r.path), path.basename(r.path));
+      try { fs.renameSync(partPath, dest); } catch (e) { state = 'interrupted'; error = e.message; }
+      if (state === 'completed' && r.danger) { r.state = 'dangerous'; }
+      else if (state === 'completed') { if (dest !== r.path) { r.path = dest; r.filename = path.basename(dest); } r.state = 'completed'; }
+    }
+    if (state === 'interrupted') { r.state = 'interrupted'; r.error = String(error || '').slice(0, 200); r.resumableEngine = !!(r.engineState && r.engineState.ranged && fs.existsSync(partPath)); }
+    reserved.delete(pathKey(r.path));
+    r.end = Date.now(); r.paused = false; r.queued = false;
+    if (L) live.delete(id);
+    save(r);
+    pumpEngines();
+    pump();
+  }
+
+  function pumpEngines() {
+    if (!withinSchedule()) return;
+    for (const [id, L] of live) {
+      if (activeRunningCount() >= maxConcurrent()) break;
+      if (!L.queued || !L.engineRecord || L.engine) continue;
+      L.queued = false;
+      const r = rec(id); if (r) { r.state = 'progressing'; r.queued = false; r.paused = false; save(r); }
+      runEngine(id, null);
+    }
+  }
+
+  function enginePause(id) {
+    const L = live.get(id); if (!isEngine(L)) return false;
+    L.userPaused = true; L.queued = false;
+    if (L.engine) L.engine.pause();
+    const r = rec(id); if (r) { r.state = 'paused'; r.paused = true; r.queued = false; save(r); }
+    pumpEngines(); pump();
+    return true;
+  }
+  function engineResume(id) {
+    const r = rec(id); if (!r) return false;
+    let L = live.get(id);
+    if (!L) { L = { samples: [], queued: false, userPaused: false, engineRecord: true }; live.set(id, L); }
+    L.userPaused = false;
+    if (!withinSchedule() || activeRunningCount() >= maxConcurrent()) {
+      L.queued = true; r.state = 'queued'; r.paused = true; r.queued = true; save(r); return true;
+    }
+    L.queued = false;
+    r.state = 'progressing'; r.paused = false; r.queued = false; save(r);
+    // wait until the paused run has closed its file before reopening the partial file
+    const prev = L.engine; L.engine = null;
+    Promise.resolve(prev && prev.closed).catch(() => {}).then(() => { if (live.get(id) === L && !L.userPaused && !L.queued) runEngine(id, r.engineState || null); });
+    return true;
+  }
+  function engineCancel(id) {
+    const L = live.get(id); const r = rec(id);
+    if (L && L.engine) { L.engine.cancel(); L.engine.close().catch(() => {}); }
+    live.delete(id);
+    if (r) {
+      try { fs.unlinkSync(r.path + '.jivpart'); } catch { /* none */ }
+      reserved.delete(pathKey(r.path));
+      r.state = 'cancelled'; r.paused = false; r.queued = false; r.end = Date.now(); delete r.engineState; save(r);
+    }
+    pumpEngines(); pump();
+    return true;
+  }
+  // ==========================================================================
+
   function attach(ses) {
     if (!incognito) setInterval(() => { if (live.size || batchQueue.pendingCount()) pump(); }, 15_000).unref();
-    ses.on('will-download', (_e, item, wc) => {
+    ses.on('will-download', (ev, item, wc) => {
       batchQueue.launched(1);
+      if (engineEnabled() && /^https?:/i.test(item.getURL())) {
+        // v0.14 Jiv download engine takes over http(s) downloads (segmented, resumable). Blob/data/file stay with Chromium.
+        try { if (ev && typeof ev.preventDefault === 'function') ev.preventDefault(); } catch { /* */ }
+        try { item.cancel(); } catch { /* */ }
+        takeOver(item, wc).catch(() => {});
+        return;
+      }
       const id = 'd' + (seq++).toString(36);
       const name = net.safeFileName(item.getFilename());
       const src = item.getURL();
@@ -167,6 +328,15 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     for (const d of data.listDownloads()) {
       if (!['progressing', 'paused', 'queued'].includes(d.state)) continue;
       if (live.has(d.id)) continue;
+      if (d.engine && d.engineState && SEG.restoreState(d.engineState) && fs.existsSync(d.path + '.jivpart') && engineEnabled()) {
+        // v0.14: a Jiv-engine download keeps its partial file; it comes back paused (or resumes if it was running)
+        const wasRunning = d.state === 'progressing' || d.state === 'queued';
+        d.state = wasRunning ? 'queued' : 'paused'; d.paused = true; d.queued = wasRunning; d.resumableEngine = true;
+        delete d.end;
+        live.set(d.id, { samples: [], queued: wasRunning, userPaused: !wasRunning, engineRecord: true });
+        data.upsertDownload(d);
+        continue;
+      }
       d.state = 'interrupted';
       d.paused = false;
       d.queued = false;
@@ -174,12 +344,26 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       data.upsertDownload(d);
     }
     onChange(null);
+    setTimeout(() => pump(), 0).unref?.();
+  }
+
+  /** App exit: stop engine downloads and persist durable segment positions so the next start can resume. */
+  function shutdownEngines() {
+    for (const [id, L] of live) {
+      if (!L.engineRecord) continue;
+      if (L.engine) { try { L.engine.stopAll(); } catch { /* */ } }
+      const r = rec(id);
+      if (r && L.engine) { try { r.engineState = L.engine.state(); data.upsertDownload(r); } catch { /* */ } }
+    }
   }
 
   const act = {
+    shutdownEngines,
     list: () => data.listDownloads().map(enrich),
     pause(id) {
-      const L = live.get(id); if (!L || !L.item) return false;
+      const L = live.get(id);
+      if (L && L.engineRecord) return enginePause(id);
+      if (!L || !L.item) return false;
       L.userPaused = true; L.queued = false;
       try { L.item.pause(); } catch { /* ignore */ }
       const r = rec(id); if (r) { r.state = 'paused'; r.paused = true; r.queued = false; save(r); }
@@ -187,6 +371,8 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       return true;
     },
     resume(id) {
+      const rr = rec(id);
+      if (rr && rr.engine) return engineResume(id);
       const L = live.get(id); if (!L || !L.item) return false;
       L.userPaused = false;
       if (!withinSchedule() || activeRunningCount() >= maxConcurrent()) {
@@ -201,6 +387,8 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
     },
     cancel(id) {
       const L = live.get(id);
+      const re = rec(id);
+      if ((L && L.engineRecord) || (re && re.engine && ['paused', 'interrupted', 'queued'].includes(re.state))) return engineCancel(id);
       if (L && L.item) {
         try { L.item.cancel(); } catch { /* ignore */ }
         return true;
@@ -273,7 +461,24 @@ function createDownloads({ data, getSettings, getDir, verdict, onChange, onStart
       const r = rec(id);
       if (!r || !r.url || !wc || (wc.isDestroyed && wc.isDestroyed())) return false;
       if (!/^https?:/i.test(r.url)) return false; // blob: URLs die with their page; file: retries are not needed
+      if (r.engine && r.engineState && r.resumableEngine !== false && fs.existsSync(r.path + '.jivpart')) return engineResume(id); // continue where it stopped
       try { wc.downloadURL(r.url); return true; } catch { return false; }
+    },
+    /** v0.14: per-download speed limit in KB/s (0 = unlimited). */
+    setSpeedLimit(id, kbps) {
+      const r = rec(id); if (!r) return false;
+      const n = Math.max(0, Math.min(10_000_000, Math.round(Number(kbps) || 0)));
+      r.speedLimitKBps = n;
+      const L = live.get(id); if (L && L.limiter) L.limiter.setLimit(n * 1024);
+      save(r); return true;
+    },
+    /** v0.14: mirror links for the same file; tried in turn when a source fails. */
+    setMirrors(id, mirrors) {
+      const r = rec(id); if (!r) return false;
+      const list = (Array.isArray(mirrors) ? mirrors : String(mirrors || '').split(/\s+/)).map((u) => String(u).trim()).filter((u) => /^https?:\/\//i.test(u) && u !== r.url);
+      r.mirrors = [...new Set(list)].slice(0, 10);
+      const L = live.get(id); if (L && L.engine) L.engine.urls = [r.url, ...r.mirrors];
+      save(r); return r.mirrors;
     },
     addBatch(pattern, wc) {
       if (!wc || wc.isDestroyed()) throw new Error('Open Downloads to start a batch.');

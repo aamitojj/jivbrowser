@@ -81,6 +81,7 @@ const jivSearchLib = require('../shared/jivSearch');
 const { createJivSearchService } = require('./jivSearchService');
 const { createJivSearchHandlers } = require('./jivSearchHandlers');
 const torLib = require('../shared/torConfig');
+const sleepingLib = require('../shared/sleepingTabs');
 const torMgrLib = require('./torManager');
 
 const SMOKE = process.env.AIB_SMOKE === '1';
@@ -164,7 +165,10 @@ const KB_FILE = path.join(ROOT, 'kb', 'knowledge.json');
 function send(ch, payload) { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); }
 function activeTab() { return tabs.get(activeTabId) || null; }
 function ordered() { return [...tabs.values()]; }
-function tabOfWc(wc) { for (const t of tabs.values()) if (t.view.webContents === wc) return t; return null; }
+function tabOfWc(wc) { for (const t of tabs.values()) if (t.view && t.view.webContents === wc) return t; return null; }
+/** webContents of a tab, or null while the tab sleeps (v0.14 sleeping tabs unload the page). */
+function wcOf(t) { try { return t && t.view && !t.view.webContents.isDestroyed() ? t.view.webContents : null; } catch { return null; } }
+let sleeper = null; // v0.14 sleeping tabs (created once the window exists)
 function isTabWc(wc) { return !!tabOfWc(wc); }
 let torBrowserOverlay = null; // Tor windows: settings changes stay in this window's memory
 function bset() {
@@ -175,11 +179,24 @@ internal.setThemeGetter(() => (TOR ? 'hud-tor' : themeName()));
 // v0.13: Tor windows use the HUD look with their own violet accent (body.tor); Incognito stays plain dark
 function themeName() { return TOR || INCOGNITO ? 'hud' : /* Incognito uses the red HUD like normal windows; Tor adds its violet accent via body.tor */ (bset().theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : bset().theme); }
 function tabInfo(t) {
-  const wc = t.view.webContents; const url = wc.getURL();
+  const wc = wcOf(t);
+  if (!wc) { // sleeping tab: show what was saved when it went to sleep
+    const sn = t.sleepSnap || {}; const url = sn.url || '';
+    let bookmarked = false; try { bookmarked = !!(data && url && data.bookmarkOp('find', { url })); } catch { bookmarked = false; }
+    const ents = sn.entries || [];
+    return {
+      id: t.id, title: sn.title || url || 'New tab', url, loading: false, canBack: (sn.index || 0) > 0, canForward: (sn.index || 0) < ents.length - 1, active: t.id === activeTabId, domain: safety.domainVerdict(url, kb.data),
+      pinned: !!t.pinned, muted: !!sn.muted, audible: false, groupId: t.groupId || null, favicon: t.favicon || null, zoom: 1,
+      bookmarked, crashed: false, blocked: { ads: 0, cookies: 0 }, internal: internal.pageOf(url), secure: /^(https|jiv|file):/.test(url),
+      sleeping: true, sleptAt: t.sleptAt || null, neverSleep: !!t.neverSleep,
+    };
+  }
+  const url = wc.getURL();
   let bookmarked = false; try { bookmarked = !!(data && url && url !== 'about:blank' && data.bookmarkOp('find', { url })); } catch { bookmarked = false; }
   return {
     id: t.id, title: wc.getTitle() || (url && url !== 'about:blank' ? url : 'New tab'), url, loading: wc.isLoading(), canBack: wc.navigationHistory.canGoBack(), canForward: wc.navigationHistory.canGoForward(), active: t.id === activeTabId, domain: safety.domainVerdict(url, kb.data),
     pinned: !!t.pinned, muted: wc.isAudioMuted(), audible: !!t.audible, groupId: t.groupId || null, favicon: t.favicon || null, zoom: Math.round(wc.getZoomFactor() * 100) / 100,
+    sleeping: false, neverSleep: !!t.neverSleep,
     bookmarked, crashed: !!t.crashed, blocked: policy ? policy.stats(wc.id) : { ads: 0, cookies: 0 }, internal: internal.pageOf(url), secure: /^(https|jiv|file):/.test(url),
   };
 }
@@ -199,6 +216,7 @@ function normalizeUrl(input) {
 
 function layout() {
   for (const t of tabs.values()) {
+    if (!t.view) continue; // sleeping
     // an empty tab shows the UI's new-tab page (#blank) underneath instead of a white about:blank view
     const u = t.view.webContents.getURL();
     const show = t.id === activeTabId && !overlay && !!u && u !== 'about:blank';
@@ -243,6 +261,7 @@ function setMascot(st) { mascotState = { ...mascotState, ...st }; pushMascot(); 
 
 // ---------------- tabs (Chrome model: pinned first, groups, opener placement, closed-tab stack) ----------------
 function snapshotTab(t) {
+  if (!t.view) return t.sleepSnap ? { ...t.sleepSnap } : null; // sleeping: the snapshot taken before unloading
   const wc = t.view.webContents; if (wc.isDestroyed()) return null;
   const nh = wc.navigationHistory; let entries = []; let index = 0;
   try { entries = nh.getAllEntries().map((e) => ({ url: e.url, title: e.title })); index = nh.getActiveIndex(); } catch { entries = []; }
@@ -318,12 +337,17 @@ function createTab(url, opts = {}) {
     const onNav = (_e, u) => { if (/^about:blank/i.test(String(u || ''))) return; view.webContents.removeListener('did-navigate', onNav); if (!view.webContents.isDestroyed() && activeTabId === id && !overlay) view.webContents.focus(); }; // never steal focus from an open dialog (v0.11 QA: keys typed into the Kite card landed in the page)
     view.webContents.on('did-navigate', onNav);
   }
-  const id = nextTabId++;
-  const t = { id, view, pinned: !!opts.pinned, groupId: opts.groupId && groups.has(opts.groupId) ? opts.groupId : null, openerId: opts.openerId || null, favicon: null, audible: false, lastGesture: 0, created: Date.now() };
-  tabs.set(id, t);
-  if (opts.afterId) insertAfter(t, opts.afterId);
-  if (opts.index != null) { const all = ordered().filter((x) => x.id !== id); all.splice(Math.max(0, Math.min(all.length, opts.index)), 0, t); tabs.clear(); for (const x of all) tabs.set(x.id, x); }
-  enforceOrder();
+  // v0.14 sleeping tabs: waking a sleeping tab re-creates its view with the same tab object (same id, pin, group)
+  const reuse = opts.reuseTab && tabs.get(opts.reuseTab.id) === opts.reuseTab ? opts.reuseTab : null;
+  const id = reuse ? reuse.id : nextTabId++;
+  const t = reuse || { id, view, pinned: !!opts.pinned, groupId: opts.groupId && groups.has(opts.groupId) ? opts.groupId : null, openerId: opts.openerId || null, favicon: null, audible: false, lastGesture: 0, created: Date.now() };
+  if (reuse) { t.view = view; t.sleeping = false; }
+  else {
+    tabs.set(id, t);
+    if (opts.afterId) insertAfter(t, opts.afterId);
+    if (opts.index != null) { const all = ordered().filter((x) => x.id !== id); all.splice(Math.max(0, Math.min(all.length, opts.index)), 0, t); tabs.clear(); for (const x of all) tabs.set(x.id, x); }
+    enforceOrder();
+  }
   win.contentView.addChildView(view);
   raiseMascot();
   const wc = view.webContents;
@@ -436,6 +460,7 @@ function createTab(url, opts = {}) {
 
 function activate(id) {
   if (!tabs.has(id)) return;
+  if (!tabs.get(id).view && sleeper) sleeper.wake(tabs.get(id)); // v0.14: waking a sleeping tab
   if (findState.tabId && findState.tabId !== id) { stopFind(); send('find:close', null); }
   activeTabId = id; lastPage = null; tabs.get(id).lastActive = Date.now();
   const g = tabs.get(id).groupId && groups.get(tabs.get(id).groupId); if (g && g.collapsed) g.collapsed = false;
@@ -447,7 +472,8 @@ function closeTab(id, { noRestore = false } = {}) {
   const all = ordered(); const idx = all.indexOf(t);
   if (snap && data && !noRestore) data.pushClosed({ ...snap, index0: idx });
   if (findState.tabId === id) stopFind();
-  win.contentView.removeChildView(t.view); t.view.webContents.close(); tabs.delete(id); challenges.forget(id);
+  if (t.view) { try { win.contentView.removeChildView(t.view); t.view.webContents.close(); } catch { /* */ } }
+  tabs.delete(id); challenges.forget(id);
   if (activeTabId === id) {
     // Chrome: go to the opener if it's adjacent, else the tab to the right, else the left one
     const rest = ordered(); const opener = t.openerId && tabs.get(t.openerId);
@@ -513,7 +539,7 @@ function zoom(dir) {
   if (data && /^https?:|^file:/.test(u)) f = data.setZoom(u, f);
   // Chrome applies per-site zoom to every tab on the same host
   const host = BrowserData.hostOf(u);
-  for (const x of tabs.values()) if (x === t || (host && BrowserData.hostOf(x.view.webContents.getURL()) === host)) x.view.webContents.setZoomFactor(f);
+  for (const x of tabs.values()) if (x.view && (x === t || (host && BrowserData.hostOf(x.view.webContents.getURL()) === host))) x.view.webContents.setZoomFactor(f);
   pushTabs(); send('zoom:changed', { factor: f, tabId: t.id });
   return f;
 }
@@ -543,17 +569,18 @@ function applyLiveSettings() {
   // Push gesture config to open tabs (preload listens on jiv:gestures)
   try {
     for (const tab of tabs.values()) {
+      if (!tab.view) continue;
       const wc = tab.view.webContents; if (wc.isDestroyed()) continue;
       wc.send('jiv:gestures', gestureConfigFor(wc));
     }
   } catch { /* ignore */ }
 }
 function bmChanged() { pushTabs(); send('bookmarks:changed', null); sendInternal('bookmarks', 'bookmarks:changed', null); }
-function sendInternal(page, ch, payload) { for (const t of tabs.values()) { const wc = t.view.webContents; if (!wc.isDestroyed() && internal.pageOf(wc.getURL()) === page) wc.send('jiv:event', { ch, data: payload }); } }
+function sendInternal(page, ch, payload) { for (const t of tabs.values()) { if (!t.view) continue; const wc = t.view.webContents; if (!wc.isDestroyed() && internal.pageOf(wc.getURL()) === page) wc.send('jiv:event', { ch, data: payload }); } }
 function openInternal(name, hash = '') {
   if (!internal.PAGES.includes(name) || name === 'warning' || name === 'reader') return null;
   const url = `jiv://${name}/${hash || ''}`;
-  for (const t of tabs.values()) if (internal.pageOf(t.view.webContents.getURL()) === name) { activate(t.id); if (hash) t.view.webContents.loadURL(url).catch(() => {}); return t; }
+  for (const t of tabs.values()) if (t.view && internal.pageOf(t.view.webContents.getURL()) === name) { activate(t.id); if (hash) t.view.webContents.loadURL(url).catch(() => {}); return t; }
   const a = activeTab();
   if (a && (!a.view.webContents.getURL() || a.view.webContents.getURL() === 'about:blank')) { a.view.webContents.loadURL(url).catch(() => {}); return a; }
   return createTab(url, { afterId: activeTabId });
@@ -759,7 +786,7 @@ function browserHandlers() {
     'browser:info': () => ({ version: app.getVersion(), chrome: process.versions.chrome, electron: process.versions.electron, v8: process.versions.v8, node: process.versions.node, userAgent: ses().getUserAgent(), platform: process.platform, arch: process.arch, incognito: INCOGNITO, profileShared: !!store.profileShared, userData: app.getPath('userData'), downloadsDir: b().downloads.dir || app.getPath('downloads'), adblock: netPolicy.adblockInfo(), passwordsEncrypted: store.encryptionMode }),
     'browser:reset': () => { const s = store.getSettings(); delete s.browser; store.saveSettings(s); bsCache = null; applyLiveSettings(); pushTabs(); return publicBset(); },
     'theme:set': (t) => publicBset(saveBset({ theme: t })),
-    'startup:useCurrent': () => { const pages = ordered().map((t) => t.view.webContents.getURL()).filter((u) => /^https?:|^file:/.test(u)).slice(0, 20); return publicBset(saveBset({ startup: { mode: 'pages', pages } })); },
+    'startup:useCurrent': () => { const pages = ordered().map((t) => (snapshotTab(t) || {}).url || '').filter((u) => /^https?:|^file:/.test(u)).slice(0, 20); return publicBset(saveBset({ startup: { mode: 'pages', pages } })); },
     // search engines
     'search:get': () => ({ ...searchLib.normalizeConfig(b().search), builtinIds: searchLib.BUILTIN.map((e) => e.id) }),
     'search:setDefault': (id) => { const c = searchLib.normalizeConfig(b().search); if (!c.engines.some((e) => e.id === id)) throw new Error('unknown engine'); saveBset({ search: { ...c, defaultId: id } }); return H['search:get'](); },
@@ -958,7 +985,7 @@ function makeActions() {
     selectTab: (n) => { const t = ordered()[n]; if (t) activate(t.id); }, lastTab: () => { const all = ordered(); if (all.length) activate(all[all.length - 1].id); },
     tabSearch: () => send('tabsearch:open', {}),
     bookmarkPage: () => send('bookmark:star', {}),
-    bookmarkAll: () => { const f = data.bookmarkOp('addFolder', { parentId: 'other', title: `Tabs ${new Date().toLocaleDateString()}` }); for (const t of ordered()) { const u = t.view.webContents.getURL(); if (/^https?:|^file:/.test(u)) data.bookmarkOp('add', { parentId: f.id, title: t.view.webContents.getTitle(), url: u }); } bmChanged(); send('notice', { level: 'info', text: `Bookmarked all tabs in "${f.title}" (Other bookmarks).` }); },
+    bookmarkAll: () => { const f = data.bookmarkOp('addFolder', { parentId: 'other', title: `Tabs ${new Date().toLocaleDateString()}` }); for (const t of ordered()) { const sn = snapshotTab(t); const u = sn ? sn.url : ''; if (/^https?:|^file:/.test(u)) data.bookmarkOp('add', { parentId: f.id, title: sn.title, url: u }); } bmChanged(); send('notice', { level: 'info', text: `Bookmarked all tabs in "${f.title}" (Other bookmarks).` }); },
     openPage: (name, hash) => openInternal(name, hash),
     signInGoogle: () => { if (google) google.openSignIn(); },
     editRole: (role) => { const wc = wcA(); if (wc && ['cut', 'copy', 'paste'].includes(role) && typeof wc[role] === 'function') wc[role](); },
@@ -973,10 +1000,10 @@ function makeActions() {
     newGroup: (id) => { newGroupFor([id]); send('group:rename', { id: [...groups.keys()].pop() }); },
     ungroup: (id) => { const t = tabs.get(id); if (t) { t.groupId = null; enforceOrder(); pushTabs(); } },
     addToGroup: (id, gid) => { const t = tabs.get(id); if (t && groups.has(gid)) { t.pinned = false; t.groupId = gid; enforceOrder(); pushTabs(); } },
-    reloadTab: (id) => { const t = tabs.get(id); if (t) t.view.webContents.reload(); },
+    reloadTab: (id) => { const t = tabs.get(id); if (!t) return; if (!t.view && sleeper) sleeper.wake(t); if (t.view) t.view.webContents.reload(); },
     duplicate: (id) => { const t = tabs.get(id); if (!t) return; const s = snapshotTab(t); createTab(null, { restore: s, afterId: id, groupId: t.groupId }); },
     pin: (id, v) => { const t = tabs.get(id); if (t) { t.pinned = !!v; if (v) t.groupId = null; enforceOrder(); pushTabs(); } },
-    mute: (id, v) => { const t = tabs.get(id); if (t) { t.view.webContents.setAudioMuted(!!v); pushTabs(); } },
+    mute: (id, v) => { const t = tabs.get(id); if (!t) return; if (t.view) t.view.webContents.setAudioMuted(!!v); else if (t.sleepSnap) t.sleepSnap.muted = !!v; pushTabs(); },
     closeTabId: (id) => closeTab(id),
     closeOthers: (id) => { for (const t of ordered()) if (t.id !== id && !t.pinned) closeTab(t.id); activate(id); },
     closeRight: (id) => { const all = ordered(); const i = all.findIndex((t) => t.id === id); for (const t of all.slice(i + 1)) closeTab(t.id); },
@@ -1410,7 +1437,7 @@ function onAiOff() {
   try { if (cap) cap.arm(false); } catch { /* ignore */ }
   clearInterval(ds160.timer); ds160.timer = null;
   lastPage = null; lastPlanKeys = new Map();
-  for (const t of tabs.values()) { try { if (!t.view.webContents.isDestroyed()) bridge.clearHighlights(t.view.webContents).catch(() => {}); } catch { /* ignore */ } }
+  for (const t of tabs.values()) { try { if (t.view && !t.view.webContents.isDestroyed()) bridge.clearHighlights(t.view.webContents).catch(() => {}); } catch { /* ignore */ } }
   // Jiv Trade: AI calls now fail with "AI is off"; broker orders, GTTs, risk limits and the executor are NOT touched.
 }
 
@@ -1647,6 +1674,7 @@ function registerIpc() {
     // Mouse buttons 4/5 (back/forward) work even when gestures are off; other actions need gestures enabled
     const cfg = gestureConfigFor(e.sender);
     if (a !== 'back' && a !== 'forward' && !cfg.allowed) return { ok: false, reason: 'disabled' };
+    if (a !== 'back' && a !== 'forward' && !cfg.enabled && !(cfg.rocker && cfg.rocker.enabled)) return { ok: false, reason: 'disabled' };
     // Still refuse back/forward on protected / no-act hosts
     const url = e.sender.getURL();
     if (visaSites.isProtectedVisaHost(url) || gacctLib.isNoActHost(url) || internal.isJiv(url)) return { ok: false, reason: 'protected' };
@@ -1871,7 +1899,7 @@ function gestureConfigFor(wc) {
   const g = gesturesLib.sanitizeConfig(bset().mouseGestures, gesturesLib.defaults());
   const url = wc && !wc.isDestroyed() ? wc.getURL() : '';
   const allowed = gesturesLib.pageAllowsGestures(url, {
-    enabled: g.enabled && !INCOGNITO,
+    enabled: (g.enabled || !!(g.rocker && g.rocker.enabled)) && !INCOGNITO,
     isProtectedVisaHost: (u) => visaSites.isProtectedVisaHost(u),
     isNoActHost: (u) => gacctLib.isNoActHost(u),
     isChallengeUrl: (u) => { try { return !!(botBlock && botBlock.isChallengeUrl && botBlock.isChallengeUrl(u)); } catch { return false; } },
@@ -1901,6 +1929,21 @@ function runGestureAction(action, wc) {
   if (a === 'forward') { if (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) wc.goForward(); return true; }
   if (a === 'reload') { wc.reload(); return true; }
   if (a === 'closeTab') { closeTab(t.id); return true; }
+  // v0.14 extra gesture actions (all allowlisted in shared/gestures.js; none of them submits a form or touches a trade)
+  if (a === 'newTab') { createTab(null, { afterId: t.id }); return true; }
+  if (a === 'reopenTab') { reopenClosed(); return true; }
+  if (a === 'nextTab' || a === 'prevTab') {
+    const all = ordered(); const i = all.indexOf(t);
+    if (all.length > 1) activate(all[(i + (a === 'nextTab' ? 1 : -1) + all.length) % all.length].id);
+    return true;
+  }
+  if (a === 'duplicateTab') { const sn = snapshotTab(t); if (sn) createTab(null, { restore: sn, afterId: t.id, groupId: t.groupId }); return true; }
+  if (a === 'stop') { wc.stop(); return true; }
+  if (a === 'fullscreen') { if (win && !win.isDestroyed()) win.setFullScreen(!win.isFullScreen()); return true; }
+  if (a === 'zoomIn') { zoom(1); return true; }
+  if (a === 'zoomOut') { zoom(-1); return true; }
+  if (a === 'downloads') { openInternal('downloads'); return true; }
+  if (a === 'none') return true;
   // scrollTop / scrollBottom are executed in the page preload (no main privilege needed)
   return false;
 }
@@ -1974,7 +2017,8 @@ function setupSession() {
   policy = netPolicy.applyPolicy(ses, { getSettings: bset, data, incognito: INCOGNITO, smoke: SMOKE, onPermissionPrompt: permissionPrompt });
   if (TOR) torHardenSession(ses);
   downloads = createDownloads({
-    data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard,
+    data, getSettings: bset, incognito: INCOGNITO, dialog, win: () => win, clipboard, tor: TOR,
+    engineRequest: require('./electronRequest').electronRequest(ses), // v0.14 Jiv download engine (same session: cookies, proxy, Tor)
     getDir: () => (SMOKE ? path.join(app.getPath('userData'), 'Downloads') : (bset().downloads.dir || app.getPath('downloads'))),
     verdict: (u) => safety.domainVerdict(u, kb.data),
     onChange: () => {
@@ -1990,6 +2034,11 @@ function setupSession() {
   ses.on('will-download', (_e, _item, wc) => { const t = wc && tabOfWc(wc); if (t) t.downloadAt = Date.now(); });
   downloads.attach(ses);
   downloads.reconcile();
+  sleeper = require('./sleepingTabs').createSleepingTabs({
+    tabs, ordered, activeTabId: () => activeTabId, getConfig: () => sleepingLib.normalize(bset().sleepingTabs), wcOf, snapshotTab, createTab,
+    ipcMain, isTabSender: (e) => isTabWc(e.sender) && e.senderFrame && e.senderFrame === e.sender.mainFrame, app, pushTabs,
+  });
+  if (!SMOKE) sleeper.start();
   if (!downloadPower) {
     downloadPower = createDownloadPower({
       powerSaveBlocker, powerMonitor,
@@ -2069,7 +2118,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => { if (isQuiting || !(downloadTray && downloadTray.get())) app.quit(); });
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
-app.on('before-quit', () => { isQuiting = true; try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { data && data.flush(); } catch { /* ignore */ } });
+app.on('before-quit', () => { isQuiting = true; try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { downloads && downloads.shutdownEngines(); } catch { /* ignore */ } try { data && data.flush(); } catch { /* ignore */ } });
 app.on('will-quit', () => { if (torMgr) torMgr.killNow(); files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
 process.on('exit', () => { if (torMgr) torMgr.killNow(); if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {

@@ -18,19 +18,20 @@ const uaHints = require('../shared/uaHints');
 const gacct = require('../shared/googleAccount');
 const botBlock = require('../shared/botBlock');
 const { stripTrackingParams, trimReferrer } = require('../shared/linkPrivacy');
+const shieldLib = require('../shared/privacyShield');
 
 const frameUrl = (d) => { try { return (d.frame && d.frame.url) || ''; } catch { return ''; } }; // a WebFrameMain can be gone
+const originOfSafe = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; } };
 
 const ADBLOCK_FILE = path.join(__dirname, '..', '..', 'assets', 'adblock', 'engine.bin');
-let engine = null; let engineErr = null;
-function loadEngine() {
-  if (engine || engineErr) return engine;
-  try { const { FiltersEngine } = require('@ghostery/adblocker'); engine = FiltersEngine.deserialize(new Uint8Array(fs.readFileSync(ADBLOCK_FILE))); } catch (e) { engineErr = e; }
-  return engine;
-}
+// v0.14: filter lists come from the shield list manager (bundled + optional user-triggered updates) when main sets one.
+let lists = null;
+function setShieldLists(l) { lists = l; }
+function loadEngine() { if (lists) return lists.load(); try { const { FiltersEngine } = require('@ghostery/adblocker'); return FiltersEngine.deserialize(new Uint8Array(fs.readFileSync(ADBLOCK_FILE))); } catch { return null; } }
 function adblockInfo() {
-  let lists = null; try { lists = JSON.parse(fs.readFileSync(path.join(path.dirname(ADBLOCK_FILE), 'lists.json'), 'utf8')); } catch { lists = null; }
-  return { available: fs.existsSync(ADBLOCK_FILE), error: engineErr ? String(engineErr.message) : null, lists };
+  if (lists) return lists.info();
+  let meta = null; try { meta = JSON.parse(fs.readFileSync(path.join(path.dirname(ADBLOCK_FILE), 'lists.json'), 'utf8')); } catch { meta = null; }
+  return { available: fs.existsSync(ADBLOCK_FILE), error: null, lists: meta };
 }
 
 const TYPE_MAP = { mainFrame: 'main_frame', subFrame: 'sub_frame', stylesheet: 'stylesheet', script: 'script', image: 'image', font: 'font', object: 'object', xhr: 'xmlhttprequest', ping: 'ping', cspReport: 'csp_report', media: 'media', webSocket: 'websocket', other: 'other' };
@@ -48,7 +49,7 @@ function chromeUA() { return uaHints.chromiumUA(process.versions.chrome, process
  * @param o.smoke   loosen HTTPS-first port rule for local tests
  */
 function applyPolicy(ses, o) {
-  const stats = new Map(); // wcId -> {ads, cookies}
+  const stats = new Map(); // wcId -> {ads, cookies, unwrapped, fp}
   const bump = (wc, k) => { if (!wc) return; const s = stats.get(wc.id) || { ads: 0, cookies: 0 }; s[k]++; stats.set(wc.id, s); };
   const pendingUpgrades = new Map(); // wcId -> {http, https}
   const allowedOnce = new Set();
@@ -100,8 +101,9 @@ function applyPolicy(ses, o) {
   ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (d, cb) => {
     try {
       const st = o.getSettings();
+      const shield = shieldLib.effective(st, { privateWindow: !!o.incognito });
       if (d.resourceType === 'mainFrame') {
-        if (st.stripTrackingParams && d.method === 'GET' && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+        if ((st.stripTrackingParams || shield.stripTracking) && d.method === 'GET' && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
           const clean = stripTrackingParams(d.url);
           if (clean) return cb({ redirectURL: clean });
         }
@@ -110,16 +112,20 @@ function applyPolicy(ses, o) {
           if (d.webContentsId) pendingUpgrades.set(d.webContentsId, { http: d.url, https });
           return cb({ redirectURL: https });
         }
+        if (shield.unwrapRedirects && d.method === 'GET' && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+          const target = shieldLib.unwrapRedirect(d.url);
+          if (target && !shieldLib.siteExempt(o.data, originOfSafe(target))) { bump(d.webContents, 'unwrapped'); return cb({ redirectURL: target }); }
+        }
         return cb({});
       }
-      if (st.adblock && /^https?:|^wss?:/.test(d.url)) {
+      if (shield.blockRequests && /^https?:|^wss?:/.test(d.url)) {
         const eng = loadEngine();
         const src = d.referrer || frameUrl(d) || (d.webContents && d.webContents.getURL()) || '';
         const top = (d.webContents && d.webContents.getURL()) || src;
         // "Turn off the ad blocker for this site" (site setting ads=allow, set from the bot-check banner or site settings)
         // Cloudflare/hCaptcha/reCAPTCHA check frames and /cdn-cgi/ endpoints are never filtered (a blocked challenge
         // script makes the "Verify you are human" check loop forever).
-        if (eng && !botBlock.adblockExempt(d.url) && !(o.data.getPerm && o.data.getPerm(originOf(top), 'ads') === 'allow')) {
+        if (eng && !botBlock.adblockExempt(d.url) && !(o.data.getPerm && o.data.getPerm(originOf(top), 'ads') === 'allow') && !shieldLib.siteExempt(o.data, originOf(top))) {
           const { Request } = require('@ghostery/adblocker');
           const req = Request.fromRawDetails({ url: d.url, sourceUrl: src, type: TYPE_MAP[d.resourceType] || 'other' });
           const r = eng.match(req);
@@ -131,7 +137,12 @@ function applyPolicy(ses, o) {
     cb({});
   });
 
-  const cookieMode = () => { const m = o.getSettings().cookies; return m === 'block3pIncognito' ? (o.incognito ? 'block3p' : 'allow') : m; };
+  const cookieMode = () => {
+    const m = o.getSettings().cookies;
+    const base = m === 'block3pIncognito' ? (o.incognito ? 'block3p' : 'allow') : m;
+    if (base === 'allow' && shieldLib.effective(o.getSettings(), { privateWindow: !!o.incognito }).blockThirdPartyCookies) return 'block3p';
+    return base;
+  };
   const topUrl = (d) => (d.resourceType === 'mainFrame' ? d.url : (d.webContents && d.webContents.getURL()) || d.referrer || '');
   // Google's sign-in host (accounts.google.com) keeps third-party cookies: sign-in to Google sites (YouTube, Gmail…) needs them.
   // So do human-verification frames (challenges.cloudflare.com, hCaptcha, reCAPTCHA): with "Block third-party cookies"
@@ -143,7 +154,7 @@ function applyPolicy(ses, o) {
       const h = uaHints.addHints({ ...d.requestHeaders }, d.url, hintOpts(d.url));
       if (blockCookie(d) && (h.Cookie || h.cookie)) { delete h.Cookie; delete h.cookie; bump(d.webContents, 'cookies'); }
       const settings = o.getSettings();
-      if (settings.trimCrossSiteReferrer && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
+      if ((settings.trimCrossSiteReferrer || shieldLib.effective(settings, { privateWindow: !!o.incognito }).trimReferrer) && !gacct.isAuthCookieHost(d.url) && !botBlock.isChallengeUrl(d.url)) {
         const name = Object.keys(h).find((key) => key.toLowerCase() === 'referer');
         if (name) {
           const referrer = trimReferrer(h[name], d.url, net.isThirdParty);
@@ -181,7 +192,19 @@ function applyPolicy(ses, o) {
   function calibrateBrands(v) { const major = String(process.versions.chrome).split('.')[0]; if (calibrated || !v || !Array.isArray(v.brands) || !Array.isArray(v.fullVersionList)) return !!calibrated; if (v.brands.length && v.brands.length < 6 && v.brands.some((b) => b && b.brand === 'Chromium' && String(b.version) === major) && !v.brands.some((b) => b && /google chrome/i.test(b.brand)) && v.fullVersionList.some((b) => b && b.brand === 'Chromium' && b.version === process.versions.chrome)) calibrated = { brands: v.brands.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })), fullVersionList: v.fullVersionList.map((b) => ({ brand: String(b.brand).slice(0, 60), version: String(b.version).slice(0, 30) })) }; return !!calibrated; }
 
   return {
-    stats: (wcId) => stats.get(wcId) || { ads: 0, cookies: 0 },
+    stats: (wcId) => stats.get(wcId) || { ads: 0, cookies: 0, unwrapped: 0, fp: 0 },
+    bumpStat: (wc, k) => bump(wc, k),
+    /** v0.14 cosmetic hiding: CSS selectors for a page (site-specific; generic rules only on the strict level). */
+    cosmeticCss(url, { generic = false } = {}) {
+      const eng = loadEngine();
+      if (!eng || !/^https?:/i.test(String(url || ''))) return '';
+      let x; try { x = new URL(url); } catch { return ''; }
+      const c = eng.getCosmeticsFilters({
+        url, hostname: x.hostname, domain: net.siteOf(x.hostname),
+        getBaseRules: !!generic, getInjectionRules: false, getExtendedRules: false, getRulesFromDOM: false, getRulesFromHostname: true,
+      });
+      return c && c.active && typeof c.styles === 'string' ? c.styles : '';
+    },
     resetStats: (wcId) => stats.delete(wcId),
     /** An https upgrade failed for this tab: returns the original http URL to offer, else null. */
     failedUpgrade(wcId, failedUrl) {
@@ -208,4 +231,4 @@ function applyPolicy(ses, o) {
   };
 }
 
-module.exports = { applyPolicy, loadEngine, adblockInfo, chromeUA };
+module.exports = { applyPolicy, loadEngine, adblockInfo, chromeUA, setShieldLists };

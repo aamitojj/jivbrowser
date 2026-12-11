@@ -13,7 +13,25 @@ var __commonJS = (cb, mod) => function __require() {
 var require_gestures = __commonJS({
   "src/shared/gestures.js"(exports2, module2) {
     "use strict";
-    var ALLOWED_ACTIONS = Object.freeze(["back", "forward", "reload", "scrollTop", "scrollBottom", "closeTab"]);
+    var ALLOWED_ACTIONS = Object.freeze([
+      "back",
+      "forward",
+      "reload",
+      "scrollTop",
+      "scrollBottom",
+      "closeTab",
+      "newTab",
+      "reopenTab",
+      "nextTab",
+      "prevTab",
+      "duplicateTab",
+      "stop",
+      "fullscreen",
+      "zoomIn",
+      "zoomOut",
+      "downloads",
+      "none"
+    ]);
     var DEFAULT_MAP = Object.freeze({
       left: "back",
       right: "forward",
@@ -28,23 +46,62 @@ var require_gestures = __commonJS({
       reload: "Reload",
       scrollTop: "Scroll to top",
       scrollBottom: "Scroll to bottom",
-      closeTab: "Close tab"
+      closeTab: "Close tab",
+      newTab: "New tab",
+      reopenTab: "Reopen closed tab",
+      nextTab: "Next tab",
+      prevTab: "Previous tab",
+      duplicateTab: "Duplicate tab",
+      stop: "Stop loading",
+      fullscreen: "Full screen",
+      zoomIn: "Zoom in",
+      zoomOut: "Zoom out",
+      downloads: "Downloads",
+      none: "Do nothing"
     });
+    var ROCKER_DEFAULTS = Object.freeze({ leftThenRight: "forward", rightThenLeft: "back" });
     function clampThreshold(n, fallback = 40) {
       const x = Number(n);
       if (!Number.isFinite(x)) return fallback;
       return Math.max(16, Math.min(120, Math.round(x)));
+    }
+    var boolOr = (v, d) => typeof v === "boolean" ? v : d;
+    function validShape(k) {
+      return /^(up|down|left|right)(-(up|down|left|right)){0,2}$/.test(String(k || ""));
+    }
+    function sanitizeMap(raw, fallback = DEFAULT_MAP) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...fallback };
+      const out = { ...fallback };
+      for (const [k, v] of Object.entries(raw).slice(0, 40)) {
+        if (!validShape(k)) continue;
+        const a = validateAction(v);
+        if (a) out[k] = a;
+      }
+      return out;
+    }
+    function sanitizeRocker(raw, cur) {
+      const c = cur && typeof cur === "object" ? cur : {};
+      const r = raw && typeof raw === "object" ? raw : {};
+      const pick = (k) => validateAction(k in r ? r[k] : c[k]) || ROCKER_DEFAULTS[k];
+      return {
+        enabled: boolOr(r.enabled, boolOr(c.enabled, false)),
+        leftThenRight: pick("leftThenRight"),
+        rightThenLeft: pick("rightThenLeft")
+      };
     }
     function sanitizeConfig(raw, cur = {}) {
       const c = cur && typeof cur === "object" ? cur : {};
       const r = raw && typeof raw === "object" ? raw : {};
       return {
         enabled: typeof r.enabled === "boolean" ? r.enabled : !!c.enabled,
-        thresholdPx: "thresholdPx" in r ? clampThreshold(r.thresholdPx) : clampThreshold(c.thresholdPx, 40)
+        thresholdPx: "thresholdPx" in r ? clampThreshold(r.thresholdPx) : clampThreshold(c.thresholdPx, 40),
+        trail: boolOr(r.trail, boolOr(c.trail, true)),
+        map: sanitizeMap("map" in r ? r.map : c.map),
+        rocker: sanitizeRocker(r.rocker, c.rocker)
       };
     }
     function defaults() {
-      return { enabled: false, thresholdPx: 40 };
+      return { enabled: false, thresholdPx: 40, trail: true, map: { ...DEFAULT_MAP }, rocker: { enabled: false, ...ROCKER_DEFAULTS } };
     }
     function cardinal(dx, dy, threshold) {
       const ax = Math.abs(dx);
@@ -82,10 +139,18 @@ var require_gestures = __commonJS({
         if (d) dirs.push(d);
       }
       if (!dirs.length) return null;
-      const key2 = dirs.length >= 2 ? `${dirs[0]}-${dirs[1]}` : null;
-      const action = key2 && map[key2] || map[dirs[0]] || null;
-      if (!action || !ALLOWED_ACTIONS.includes(action)) return null;
-      return { action, path: dirs.slice(0, 2), label: ACTION_LABELS[action] || action, key: key2 || dirs[0] };
+      let action = null;
+      let key2 = null;
+      for (let n = Math.min(3, dirs.length); n >= 1; n--) {
+        const k = dirs.slice(0, n).join("-");
+        if (map && map[k] && ALLOWED_ACTIONS.includes(map[k])) {
+          action = map[k];
+          key2 = k;
+          break;
+        }
+      }
+      if (!action || action === "none") return action === "none" ? { action: "none", path: dirs.slice(0, 3), label: "", key: key2 } : null;
+      return { action, path: dirs.slice(0, 3), label: ACTION_LABELS[action] || action, key: key2 };
     }
     function isEditableTarget(el) {
       if (!el || el.nodeType !== 1) return false;
@@ -112,12 +177,21 @@ var require_gestures = __commonJS({
       if (typeof opts.isProtectedVisaHost === "function" && opts.isProtectedVisaHost(u)) return false;
       if (typeof opts.isNoActHost === "function" && opts.isNoActHost(u)) return false;
       if (typeof opts.isChallengeUrl === "function" && opts.isChallengeUrl(u)) return false;
+      if (isTradingUrl(u)) return false;
       try {
         const path = new URL(u).pathname.toLowerCase();
         if (/\/(checkout|payment|pay|billing|cart\/checkout|3dsecure|acs)\b/.test(path)) return false;
       } catch {
       }
       return /^https?:/i.test(u) || /^file:/i.test(u);
+    }
+    function isTradingUrl(url) {
+      try {
+        const h = new URL(String(url || "")).hostname.toLowerCase();
+        return /(^|\.)zerodha\.com$/.test(h) || /(^|\.)kite\.trade$/.test(h);
+      } catch {
+        return false;
+      }
     }
     function validateAction(action) {
       return ALLOWED_ACTIONS.includes(String(action || "")) ? String(action) : null;
@@ -126,6 +200,11 @@ var require_gestures = __commonJS({
       ALLOWED_ACTIONS,
       DEFAULT_MAP,
       ACTION_LABELS,
+      ROCKER_DEFAULTS,
+      sanitizeMap,
+      sanitizeRocker,
+      validShape,
+      isTradingUrl,
       defaults,
       sanitizeConfig,
       clampThreshold,
@@ -313,6 +392,233 @@ var require_swipeNav = __commonJS({
       return { enabled: typeof r.enabled === "boolean" ? r.enabled : true };
     }
     module2.exports = { DEFAULTS, PX_PER_LINE, toPx, createRecognizer, createWheelPipeline, canScrollX, classifyTarget, sanitizeConfig };
+  }
+});
+
+// src/shared/fingerprintShield.js
+var require_fingerprintShield = __commonJS({
+  "src/shared/fingerprintShield.js"(exports2, module2) {
+    "use strict";
+    function jivFingerprintShield(o, win) {
+      win = win || window;
+      try {
+        if (Object.prototype.hasOwnProperty.call(win, o.mark)) return;
+        Object.defineProperty(win, o.mark, { value: true, enumerable: false });
+      } catch {
+        return;
+      }
+      const strict = o.level === "strict";
+      const FP = win.Function.prototype;
+      const origToString = FP.toString;
+      const nativeStr = /* @__PURE__ */ new WeakMap();
+      try {
+        const toString = function toString2() {
+          return nativeStr.has(this) ? nativeStr.get(this) : origToString.call(this);
+        };
+        nativeStr.set(toString, origToString.call(origToString));
+        Object.defineProperty(FP, "toString", { value: toString, writable: true, configurable: true });
+      } catch {
+      }
+      const markNative = (fn, orig) => {
+        try {
+          nativeStr.set(fn, origToString.call(orig));
+        } catch {
+        }
+        return fn;
+      };
+      const wrap = (proto, name, make) => {
+        if (!proto) return;
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || typeof d.value !== "function" || !d.configurable) return;
+        const orig = d.value;
+        const fn = make(orig);
+        markNative(fn, orig);
+        try {
+          Object.defineProperty(fn, "name", { value: name });
+        } catch {
+        }
+        try {
+          Object.defineProperty(proto, name, { ...d, value: fn });
+        } catch {
+        }
+      };
+      const getter = (proto, name, get) => {
+        if (!proto) return;
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || typeof d.get !== "function" || !d.configurable) return;
+        const g = function() {
+          return get(d.get.bind(this));
+        };
+        markNative(g, d.get);
+        try {
+          Object.defineProperty(proto, name, { ...d, get: g });
+        } catch {
+        }
+      };
+      const reported = /* @__PURE__ */ new Set();
+      const report = (kind) => {
+        if (reported.has(kind)) return;
+        reported.add(kind);
+        try {
+          win.document.dispatchEvent(new win.CustomEvent(o.evt, { detail: kind }));
+        } catch {
+        }
+      };
+      let h = 2166136261 >>> 0;
+      const siteKey = String(o.seed || "") + "|" + String(win.location && win.location.hostname || "");
+      for (let i = 0; i < siteKey.length; i++) {
+        h ^= siteKey.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+      const rand = (i) => {
+        let x = (h ^ Math.imul(i + 1, 2654435761)) >>> 0;
+        x ^= x << 13;
+        x >>>= 0;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        x >>>= 0;
+        return x / 4294967296;
+      };
+      const noisify = (img) => {
+        try {
+          const d = img.data;
+          const n = d.length / 4;
+          if (!n) return img;
+          const count = Math.min(64, Math.max(4, Math.floor(n / 50)));
+          for (let k = 0; k < count; k++) {
+            const px = Math.floor(rand(k) * n) * 4;
+            const ch = Math.floor(rand(k + 1e3) * 3);
+            d[px + ch] = d[px + ch] ^ 1;
+          }
+        } catch {
+        }
+        return img;
+      };
+      const noisyCopy = (canvas) => {
+        try {
+          const w = canvas.width;
+          const ht = canvas.height;
+          if (!w || !ht || w * ht > 4096 * 4096) return null;
+          const c = win.document.createElement("canvas");
+          c.width = w;
+          c.height = ht;
+          const ctx = c.getContext("2d");
+          if (!ctx) return null;
+          ctx.drawImage(canvas, 0, 0);
+          ctx.putImageData(noisify(ctx.getImageData(0, 0, w, ht)), 0, 0);
+          return c;
+        } catch {
+          return null;
+        }
+      };
+      const HC = win.HTMLCanvasElement && win.HTMLCanvasElement.prototype;
+      wrap(HC, "toDataURL", (orig) => function(...a) {
+        report("canvas");
+        return orig.apply(noisyCopy(this) || this, a);
+      });
+      wrap(HC, "toBlob", (orig) => function(...a) {
+        report("canvas");
+        return orig.apply(noisyCopy(this) || this, a);
+      });
+      const C2D = win.CanvasRenderingContext2D && win.CanvasRenderingContext2D.prototype;
+      wrap(C2D, "getImageData", (orig) => function(...a) {
+        report("canvas");
+        return noisify(orig.apply(this, a));
+      });
+      const patchGL = (GL) => {
+        if (!GL) return;
+        wrap(GL, "readPixels", (orig) => function(...a) {
+          const r = orig.apply(this, a);
+          const px = a[6];
+          if (px && px.length && px.BYTES_PER_ELEMENT === 1) {
+            report("webgl");
+            for (let i = 0; i < px.length; i += 4) if (rand(i) < 0.02) px[i] = px[i] ^ 1;
+          }
+          return r;
+        });
+        if (strict) {
+          wrap(GL, "getParameter", (orig) => function(p) {
+            if (p === 37445) {
+              report("webgl");
+              return "WebKit";
+            }
+            if (p === 37446) {
+              report("webgl");
+              return "WebKit WebGL";
+            }
+            return orig.call(this, p);
+          });
+        }
+      };
+      patchGL(win.WebGLRenderingContext && win.WebGLRenderingContext.prototype);
+      patchGL(win.WebGL2RenderingContext && win.WebGL2RenderingContext.prototype);
+      const AB = win.AudioBuffer && win.AudioBuffer.prototype;
+      const touched = /* @__PURE__ */ new WeakSet();
+      wrap(AB, "getChannelData", (orig) => function(...a) {
+        const d = orig.apply(this, a);
+        try {
+          if (!touched.has(d)) {
+            touched.add(d);
+            report("audio");
+            for (let i = 0; i < d.length; i += 100) d[i] += (rand(i) - 0.5) * 1e-7;
+          }
+        } catch {
+        }
+        return d;
+      });
+      wrap(AB, "copyFromChannel", (orig) => function(dest, ...a) {
+        const r = orig.call(this, dest, ...a);
+        try {
+          report("audio");
+          for (let i = 0; i < dest.length; i += 100) dest[i] += (rand(i + 7) - 0.5) * 1e-7;
+        } catch {
+        }
+        return r;
+      });
+      if (strict) {
+        const NP = win.Navigator && win.Navigator.prototype;
+        getter(NP, "hardwareConcurrency", () => {
+          report("hardware");
+          return 8;
+        });
+        getter(NP, "deviceMemory", (orig) => {
+          report("hardware");
+          const v = orig();
+          return v === void 0 ? v : 8;
+        });
+        const SP = win.Screen && win.Screen.prototype;
+        getter(SP, "width", (orig) => {
+          report("screen");
+          return orig();
+        });
+        getter(SP, "colorDepth", () => 24);
+        getter(SP, "pixelDepth", () => 24);
+      }
+      const IF = win.HTMLIFrameElement && win.HTMLIFrameElement.prototype;
+      const self = jivFingerprintShield;
+      const patchFrame = (w) => {
+        try {
+          if (w && !Object.prototype.hasOwnProperty.call(w, o.mark)) self(o, w);
+        } catch {
+        }
+      };
+      if (IF) {
+        const dcw = Object.getOwnPropertyDescriptor(IF, "contentWindow");
+        if (dcw && dcw.get && dcw.configurable) {
+          const g = function() {
+            const w = dcw.get.call(this);
+            patchFrame(w);
+            return w;
+          };
+          markNative(g, dcw.get);
+          try {
+            Object.defineProperty(IF, "contentWindow", { ...dcw, get: g });
+          } catch {
+          }
+        }
+      }
+    }
+    module2.exports = { jivFingerprintShield };
   }
 });
 
@@ -1496,6 +1802,88 @@ window.addEventListener("keydown", (e) => {
       return false;
     }
   };
+  const ARROWS = { up: "↑", down: "↓", left: "←", right: "→" };
+  const arrowPath = (key2) => String(key2 || "").split("-").filter(Boolean).map((d) => ARROWS[d] || d).join(" ");
+  function directionString(points, thr) {
+    const r = G.recognize([...points, { x: points[points.length - 1].x + 0.01, y: points[points.length - 1].y }], { thresholdPx: thr, map: { up: "none", down: "none", left: "none", right: "none" } });
+    return r && r.key ? r.key : "";
+  }
+  function drawTrail(tr, x, y) {
+    if (!tr.trail) {
+      const c = document.createElement("canvas");
+      c.setAttribute("data-jiv-gesture-trail", "1");
+      const dpr = window.devicePixelRatio || 1;
+      Object.assign(c.style, { position: "fixed", inset: "0", width: "100vw", height: "100vh", zIndex: "2147483645", pointerEvents: "none" });
+      c.width = Math.round(innerWidth * dpr);
+      c.height = Math.round(innerHeight * dpr);
+      const ctx = c.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.strokeStyle = "#ff1a1a";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.shadowColor = "rgba(255,26,26,.7)";
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(tr.points[0].x, tr.points[0].y);
+      for (const p of tr.points) ctx.lineTo(p.x, p.y);
+      (document.documentElement || document.body).appendChild(c);
+      tr.trail = { c, ctx };
+    }
+    tr.trail.ctx.lineTo(x, y);
+    tr.trail.ctx.stroke();
+  }
+  const endTrail = (tr) => {
+    if (tr && tr.trail) {
+      tr.trail.c.remove();
+      tr.trail = null;
+    }
+  };
+  const buttons = { left: false, right: false };
+  let rockerFired = false;
+  const rockerAction = (which) => {
+    const rk = cfg && cfg.rocker;
+    if (!rk || !rk.enabled || !allowed) return null;
+    const a = G.validateAction(rk[which]);
+    return a && a !== "none" ? a : null;
+  };
+  window.addEventListener("mousedown", (e) => {
+    if (!e.isTrusted) return;
+    if (e.button === 0) {
+      if (buttons.right && tracking && !tracking.trail) {
+        const a = rockerAction("rightThenLeft");
+        if (a) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          rockerFired = true;
+          menuLatchUntil = Date.now() + 600;
+          runAction(a);
+          return;
+        }
+      }
+      buttons.left = true;
+    } else if (e.button === 2) {
+      if (buttons.left) {
+        const a = rockerAction("leftThenRight");
+        if (a && !G.hasTextSelection()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          rockerFired = true;
+          menuLatchUntil = Date.now() + 600;
+          runAction(a);
+          return;
+        }
+      }
+      buttons.right = true;
+    }
+  }, true);
+  window.addEventListener("mouseup", (e) => {
+    if (e.button === 0) buttons.left = false;
+    if (e.button === 2) buttons.right = false;
+  }, true);
+  window.addEventListener("blur", () => {
+    buttons.left = buttons.right = false;
+  });
   window.addEventListener("mouseup", (e) => {
     if (!e.isTrusted) return;
     if (e.button !== 3 && e.button !== 4) return;
@@ -1546,17 +1934,20 @@ window.addEventListener("keydown", (e) => {
   window.addEventListener("pointermove", (e) => {
     if (!tracking || !e.isTrusted) return;
     tracking.points.push({ x: e.clientX, y: e.clientY });
-    if (tracking.points.length > 64) tracking.points = tracking.points.slice(-48);
-    const hit = G.recognize(tracking.points, { thresholdPx: cfg.thresholdPx });
-    if (hit) showTip(hit.label);
+    if (tracking.points.length > 400) tracking.points = [tracking.points[0], ...tracking.points.slice(-300)];
+    const moved = Math.hypot(e.clientX - tracking.points[0].x, e.clientY - tracking.points[0].y);
+    if (cfg.trail !== false && (tracking.trail || moved >= 12)) drawTrail(tracking, e.clientX, e.clientY);
+    const hit = G.recognize(tracking.points, { thresholdPx: cfg.thresholdPx, map: cfg.map || G.DEFAULT_MAP });
+    if (hit && tracking.trail) showTip(arrowPath(hit.key) + "  " + hit.label);
+    else if (tracking.trail) showTip(arrowPath(directionString(tracking.points, cfg.thresholdPx)));
   }, true);
   const endTrack = async (e) => {
     if (!tracking) return;
     const pts = tracking.points;
     tracking = null;
-    const hit = G.recognize(pts, { thresholdPx: cfg.thresholdPx });
+    const hit = G.recognize(pts, { thresholdPx: cfg.thresholdPx, map: cfg.map || G.DEFAULT_MAP });
     showTip(null);
-    if (!hit) return;
+    if (!hit || hit.action === "none") return;
     menuLatchUntil = Date.now() + 600;
     if (e) {
       try {
@@ -1574,8 +1965,20 @@ window.addEventListener("keydown", (e) => {
     } catch {
     }
   };
+  const runAction = (action) => {
+    ipcRenderer.invoke("gesture:action", action).catch(() => {
+    });
+  };
+  window.addEventListener("pointerdown", (e) => {
+    if (e.button === 2 && rockerFired) {
+      tracking = null;
+    }
+  }, true);
   window.addEventListener("pointerup", (e) => {
-    if (e.button === 2) endTrack(e);
+    if (e.button === 2) {
+      if (tracking) endTrail(tracking);
+      endTrack(e);
+    }
   }, true);
   window.addEventListener("pointercancel", () => {
     tracking = null;
@@ -1583,9 +1986,10 @@ window.addEventListener("keydown", (e) => {
   }, true);
   window.addEventListener("contextmenu", (e) => {
     if (!e.isTrusted) return;
-    if (Date.now() < menuLatchUntil) {
+    if (rockerFired || Date.now() < menuLatchUntil) {
       e.preventDefault();
       e.stopPropagation();
+      rockerFired = false;
     }
   }, true);
   let SW = null;
@@ -1665,4 +2069,130 @@ window.addEventListener("keydown", (e) => {
       if (!(c && c.swipe && c.swipe.allowed)) pipe.cancel();
     });
   }
+})();
+(() => {
+  if (IS_CHALLENGE_FRAME) return;
+  if (!/^https?:$/.test(location.protocol)) return;
+  const { contextBridge: cb, webFrame } = require("electron");
+  let FPS = null;
+  try {
+    FPS = require_fingerprintShield().jivFingerprintShield;
+  } catch {
+    FPS = null;
+  }
+  let cfg = null;
+  const shieldedDocs = /* @__PURE__ */ new WeakSet();
+  const injectFingerprint = (c) => {
+    if (!FPS || !c || !c.fingerprint) return;
+    const o = { seed: c.seed, level: c.fingerprintLevel, mark: c.mark, evt: c.evt };
+    try {
+      if (cb && typeof cb.executeInMainWorld === "function") cb.executeInMainWorld({ func: FPS, args: [o] });
+      else webFrame.executeJavaScript(`(${FPS.toString()})(${JSON.stringify(o)})`);
+    } catch {
+    }
+  };
+  let styleEl = null;
+  const applyCss = (css) => {
+    const root = document.documentElement;
+    if (!root) {
+      document.addEventListener("readystatechange", () => applyCss(css), { once: true });
+      return;
+    }
+    if (!css) {
+      if (styleEl) {
+        styleEl.remove();
+        styleEl = null;
+      }
+      return;
+    }
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.setAttribute("data-jiv-shield", "1");
+    }
+    styleEl.textContent = css;
+    if (!styleEl.isConnected) (document.head || root).appendChild(styleEl);
+    void shieldedDocs;
+  };
+  const refresh = async (sync) => {
+    try {
+      cfg = sync ? ipcRenderer.sendSync("shield:frameConfig") : await ipcRenderer.invoke("shield:frameConfig");
+    } catch {
+      cfg = null;
+    }
+    if (!cfg) return;
+    injectFingerprint(cfg);
+    if (cfg.cosmetic) {
+      try {
+        applyCss(sync ? ipcRenderer.sendSync("shield:cosmetic", { url: location.href }) : await ipcRenderer.invoke("shield:cosmetic", { url: location.href }));
+      } catch {
+      }
+    } else applyCss("");
+  };
+  refresh(true).then(() => {
+    if (cfg && cfg.evt) document.addEventListener(cfg.evt, (e) => {
+      try {
+        ipcRenderer.send("shield:fpAttempt", String(e.detail || "").slice(0, 20));
+      } catch {
+      }
+    }, true);
+  });
+  ipcRenderer.on("jiv:shield", () => {
+    refresh(false);
+  });
+})();
+(() => {
+  if (IS_CHALLENGE_FRAME) return;
+  if (window !== window.top) return;
+  let dirty = false;
+  const markDirty = (e) => {
+    if (!e.isTrusted || dirty) return;
+    const t = e.target;
+    if (!t) return;
+    const tag = (t.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || t.isContentEditable) {
+      dirty = true;
+      ipcRenderer.send("sleep:state", { dirtyForm: true });
+    }
+  };
+  window.addEventListener("input", markDirty, true);
+  window.addEventListener("change", markDirty, true);
+  let mediaPlaying = false;
+  const checkMedia = () => {
+    let playing = false;
+    try {
+      for (const m of document.querySelectorAll("video,audio")) if (!m.paused && !m.ended && m.readyState > 2) {
+        playing = true;
+        break;
+      }
+    } catch {
+    }
+    if (playing !== mediaPlaying) {
+      mediaPlaying = playing;
+      ipcRenderer.send("sleep:state", { mediaPlaying });
+    }
+  };
+  for (const ev of ["play", "playing", "pause", "ended"]) window.addEventListener(ev, () => setTimeout(checkMedia, 0), true);
+  ipcRenderer.on("sleep:capture", (_e, token) => {
+    let beforeUnload = false;
+    try {
+      beforeUnload = typeof window.onbeforeunload === "function";
+    } catch {
+    }
+    ipcRenderer.send("sleep:captured", { token, x: window.scrollX || 0, y: window.scrollY || 0, dirtyForm: dirty, mediaPlaying, beforeUnload });
+  });
+  ipcRenderer.on("sleep:restoreScroll", (_e, pos) => {
+    if (!pos) return;
+    const go = () => {
+      try {
+        window.scrollTo(Number(pos.x) || 0, Number(pos.y) || 0);
+      } catch {
+      }
+    };
+    go();
+    let n = 0;
+    const t = setInterval(() => {
+      go();
+      if (++n >= 6) clearInterval(t);
+    }, 250);
+  });
 })();
