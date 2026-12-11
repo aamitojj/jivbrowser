@@ -70,7 +70,7 @@ class Store {
       startupResearch: { asked: false, enabled: false, lastRun: null, guides: [] },
       startupDetect: true, autoScanOnNavigate: false, animatedTaskbarIcon: false, homepage: 'about:blank', useTemplates: true, dockCollapsed: false,
       ...this.readJson('settings.json', {}),
-      update: { provider: 'none', owner: '', repo: '', url: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false, ...(this.readJson('settings.json', {}).update || {}) },
+      update: { ...require('./update-feed.json'), owner: '', repo: '', checkOnLaunch: true, requireSignature: true, allowPrerelease: false, ...(this.readJson('settings.json', {}).update || {}) },
     };
   }
   saveSettings(s) { this.writeJson('settings.json', s); }
