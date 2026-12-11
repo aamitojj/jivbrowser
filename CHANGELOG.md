@@ -1,18 +1,32 @@
 ## 0.14.0 — unreleased (local integration build, not published)
 
-### Seeker upgrades (better versions of Seeker Browser features)
-- **Privacy Shield:** Off / Standard / Strict. Standard blocks ad and tracker requests, hides ad slots (cosmetic filtering) and unwraps click-tracking redirects (Google, Facebook, Instagram, YouTube, Reddit, Steam, Outlook Safe Links, Slack, Tumblr). Strict adds fingerprinting protection (canvas, WebGL and audio "farbling" per site and per session), blocks third-party cookies, strips tracking parameters and trims referrers. Private and Tor windows use Strict by default. The old ad-block switch still means at least Standard. Sites can be exempted. Filter lists are bundled and refreshed every 4 days.
-- **Jiv download engine:** multi-connection (2/4/6/8) segmented downloads with resume across restarts (ETag/Last-Modified checked; a changed file restarts), auto-retry with back-off, mirror rotation and per-download/global speed limits. It runs in the tab's own session, so cookies, proxy and Tor's fail-closed proxy apply. Small files and servers without Range support use one connection.
-- **Sleeping tabs:** idle background tabs (30 min by default, sooner under memory pressure) are unloaded to free memory and come back with their history and scroll position. Active, pinned, playing, unsaved-form, loading, DevTools, internal and Zerodha/Kite tabs never sleep.
-- **More mouse gestures:** new tab, reopen closed tab, next/previous tab, duplicate, stop, full screen, zoom in/out, downloads, plus rocker gestures (left-then-right = Forward, right-then-left = Back).
+### Privacy Shield
+- **Settings → Privacy Shield:** Off / Standard / Strict for normal windows, and a separate level for Incognito and Tor windows (Strict by default). Standard blocks ads and trackers (bundled EasyList + EasyPrivacy, works offline), hides empty ad slots and skips click-tracking redirects (Google, Facebook, Instagram, YouTube, Reddit, Steam, Outlook Safe Links, Slack, Tumblr). Strict adds fingerprinting protection, third-party cookie blocking, tracking-parameter removal, referrer trimming and generic ad hiding.
+- Switches for **fingerprinting protection**, **ad-slot hiding**, **third-party cookie blocking** and **tracker / redirect stripping**.
+- **Fingerprinting protection** now actually reaches pages: each frame asks the main process for its settings before page scripts run and gets tiny per-site, per-session noise for canvas, WebGL and audio readouts, with native-looking functions. **Ad-slot hiding** now applies the cosmetic rules for the page's own host (generic rules on Strict). Neither runs on Zerodha / Kite, Google sign-in or human-verification checks.
+- **Site exceptions:** add, remove or clear sites where the shield is off, in Settings or from the 🛡 button in the address bar. The button shows what was blocked on the page (ads/trackers, skipped redirects, fingerprinting attempts, cookies) and turns the shield off or on for the site.
+- **Filter lists:** status, **Update now** and **Use bundled lists**, plus opt-in automatic updates (checked every few hours, downloaded when the lists are more than 4 days old). Updates run in the background after start-up and never in Incognito or Tor windows. A failed or suspicious download keeps the current lists.
+- The old "Block ads and trackers" switch maps to Standard.
 
-### Merged pull requests
+### Jiv download engine
+- Multi-connection (2/4/6/8) segmented downloads that resume across restarts (ETag / Last-Modified re-checked; a changed file restarts), auto-retry with back-off, mirror rotation and a global speed limit, all in **Settings → Downloads**. Downloads run through the tab's own session, so its cookies and proxy apply. Tor windows keep Chromium's single-connection downloader. SHA-256 checks, the daily window and category folders work as before.
+- Fixed: a download from a server without Range support (for example a small file with no size) was fetched again and again and grew without end. It now finishes after one pass.
+
+### Sleeping tabs
+- **Settings → Sleeping tabs:** on/off, sleep after 5 min – 4 h (30 min default), sleep sooner when memory is low, a "never sleep" site list (subdomains included), live status and **Wake all tabs**. Sleeping tabs are dimmed with 💤 in the tab strip. The tab right-click menu has **Put tab to sleep now** and **Never put this tab to sleep**.
+- Never slept: Zerodha / Kite and Jiv Trade, Jiv pages, the active tab, pinned tabs, tabs playing media, tabs with unsaved input, loading tabs and tabs with DevTools open.
+
+### Mouse and rocker gestures
+- **Settings → Gestures:** mouse gestures on/off, gesture trail on/off, distance, an editable action for each shape, adding your own 1–3-stroke shapes, and restoring the defaults. Rocker gestures can be turned on, with an action for each direction. New actions: new tab, reopen closed tab, next/previous tab, duplicate, stop, full screen, zoom in/out and downloads. Gestures still never run while you type or select text, in Incognito windows, or on protected pages, and Jiv Trade hotkeys are separate.
+
+### Merged from main (PRs #16, #17, #19)
 - **#16** Zerodha setup follow-ups stay in Jiv chat, with a button that opens the Kite Connect form.
 - **#17** Agent panel layout fix and guided local model setup (Ollama / LM Studio).
-- **#19** Packaged Windows builds use the official update feed (`aamitojj/jivbrowser-downloads`) and the release workflow publishes signed update assets.
+- **#19** Packaged Windows builds use the official update feed (`aamitojj/jivbrowser-downloads`), and the release workflow publishes signed update files.
 
-### Integration fixes
+### Fixes
 - Page scan/export and chat page context read the tab safely while a tab sleeps.
+- Blocked-count statistics always have every counter (fingerprinting and redirect counts no longer show as NaN).
 
 ## 0.13.3 — 5 Dec 2026
 
