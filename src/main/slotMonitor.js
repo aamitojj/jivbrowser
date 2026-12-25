@@ -18,12 +18,38 @@ function createSlotMonitor(ctx) {
   const timers = new Set();
   const later = (fn, delay) => { const t = setTimeout(() => { timers.delete(t); fn(); }, delay); timers.add(t); };
   let listener = null;
+  let refreshPromise = null;
   const clear = () => { timers.forEach(clearTimeout); timers.clear(); };
   const cfg = () => slots.sanitize(ctx.store.getSettings().slots || {}, { testMode: !!ctx.SMOKE });
-  const pub = () => { const s = { ...st }; delete s.wc; ctx.send('slots:status', s); return s; };
+  const pub = () => { const s = status(); ctx.send('slots:status', s); return s; };
   const log = (msg) => { st.log = [{ t: Date.now(), msg }, ...(st.log || [])].slice(0, 30); };
 
-  function status() { const s = { ...st, config: cfg() }; delete s.wc; return s; }
+  function status() {
+    const c=cfg(); const settings=ctx.store.getSettings();
+    const h=slots.cleanHistory(settings.slotsHistory || []);
+    const s={ ...st,config:c,insights:slots.slotInsights(c,h,Date.now(),settings.slotsWaitSnapshot) }; delete s.wc;
+    if(settings.slotsHistory && JSON.stringify(h)!==JSON.stringify(settings.slotsHistory)) { settings.slotsHistory=h; ctx.store.saveSettings(settings); }
+    return s;
+  }
+  function clearHistory() { const settings=ctx.store.getSettings(); settings.slotsHistory=[]; ctx.store.saveSettings(settings); return pub(); }
+  async function refreshWaitTimes() {
+    if(refreshPromise) return refreshPromise;
+    refreshPromise=(async()=>{
+      try {
+        const res=await fetch(slots.WAIT_SOURCE,{ redirect:'error', signal:AbortSignal.timeout(12000), headers:{Accept:'text/html'} });
+        if(!res.ok) throw new Error('Official public page returned HTTP '+res.status);
+        if(Number(res.headers.get('content-length'))>3000000) throw new Error('Official response is too large.');
+        const snapshot=slots.parseOfficialWaitHtml(await res.text());
+        const settings=ctx.store.getSettings();
+        const previous=slots.cleanWaitSnapshot(settings.slotsWaitSnapshot);
+        if(previous && snapshot.asOf<previous.asOf) throw new Error('The fetched publication is older than the saved snapshot.');
+        settings.slotsWaitSnapshot=snapshot; ctx.store.saveSettings(settings);
+        return {ok:true,status:pub()};
+      } catch(e) { return {ok:false,error:'Unable to refresh published estimates. Existing snapshot retained. '+String(e.message||e).slice(0,180),status:status()}; }
+      finally { refreshPromise=null; }
+    })();
+    return refreshPromise;
+  }
 
   function stop(reason, kind = 'stopped') {
     clear();
@@ -101,7 +127,16 @@ function createSlotMonitor(ctx) {
       const scan = await bridge.slotScan(run.wc);
       if (!current()) return;
       const c = cfg();
-      const matches = slots.findMatches(scan.calendars, c, {});
+      const today = ctx.SMOKE ? undefined : slots.indiaDate();
+      const matches = slots.findMatches(scan.calendars, c, { today });
+      // Store only normalized dates/cities/types, never full page contents, URLs or credentials.
+      // Record visible dates independently of date preferences so historic sightings can be re-filtered.
+      const observed = slots.findMatches(scan.calendars, { ...c, from:'', to:'', wantOfc:true, wantInterview:true, posts:slots.POSTS.map((p)=>p.id), planning:{} }, { today });
+      if (observed.length && !ctx.SMOKE) {
+        const settings = ctx.store.getSettings();
+        const next = slots.recordHistory(settings.slotsHistory, observed, c.planning.visa);
+        if (JSON.stringify(next) !== JSON.stringify(settings.slotsHistory)) { settings.slotsHistory = next; ctx.store.saveSettings(settings); }
+      }
       st.calendars = scan.calendars.map((x) => ({ kind: x.kind, location: x.location, count: (x.dates || []).length, first: (x.dates || [])[0]?.date || null }));
       st.noSlots = scan.noSlots;
       st.lastResult = slots.calendarState(scan, matches);
@@ -151,7 +186,7 @@ function createSlotMonitor(ctx) {
     return null;
   }
 
-  return { start, stop, status, check };
+  return { start, stop, status, check, refreshWaitTimes, clearHistory };
 }
 
 module.exports = { createSlotMonitor };
