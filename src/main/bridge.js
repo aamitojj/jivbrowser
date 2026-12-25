@@ -83,11 +83,11 @@ async function capturePage(wc) {
   return out;
 }
 async function syncAttrs(wc) { await broadcast(wc, 'syncAttrs', {}, 4000); }
-async function probe(wc) {
-  const replies = await broadcast(wc, 'probe', {}, 4000);
+async function probe(wc, { sameOriginOnly = false } = {}) {
+  const replies = await broadcast(wc, 'probe', {}, 4000, sameOriginOnly);
   const res = replies.map((r) => r.result).filter(Boolean);
-  const top = res.find((r) => r.isTop) || res[0] || { url: wc.getURL(), text: '', hasCaptcha: false };
-  return { ...top, hasCaptcha: res.some((r) => r.hasCaptcha) || replies.some((r) => r.result && !r.result.isTop && /captcha|turnstile/i.test(r.result.url)), appId: res.map((r) => r.appId).find(Boolean) || null };
+  const top = res.find((r) => r.isTop) || (!sameOriginOnly && res[0]) || { url: wc.getURL(), text: '', hasCaptcha: false };
+  return { ...top, readable: !!res.find((r) => r.isTop), hasCaptcha: res.some((r) => r.hasCaptcha) || replies.some((r) => r.result && !r.result.isTop && /captcha|turnstile/i.test(r.result.url)), appId: res.map((r) => r.appId).find(Boolean) || null };
 }
 async function slotScan(wc) {
   const replies = await broadcast(wc, 'slotScan', {}, 4000, true);
