@@ -22,10 +22,10 @@ test('calendar status never equates unreadable or uncertain dates with no appoin
   assert.equal(slots.calendarState({ calendars: [calendar('Mumbai', 'ofc', '2027-03-01')] }, []), 'no_match');
   assert.equal(slots.calendarState({ calendars: [] }, [{}]), 'found');
 });
-function fakeMonitor(bridge) {
+function fakeMonitor(bridge, fetchFn=fetch) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/main/slotMonitor.js'), 'utf8');
   const mod = { exports: {} };
-  vm.runInNewContext(source, { module: mod, require: (p) => p === 'electron' ? { Notification: { isSupported: () => false } } : p === '../shared/slots' ? slots : bridge, setTimeout, clearTimeout, URL, Date, fetch });
+  vm.runInNewContext(source, { module: mod, require: (p) => p === 'electron' ? { Notification: { isSupported: () => false } } : p === '../shared/slots' ? slots : bridge, setTimeout, clearTimeout, URL, Date, AbortSignal, fetch:fetchFn });
   const wc = new EventEmitter();
   let url = 'https://www.usvisascheduling.com/calendar';
   let reloads = 0;
@@ -77,4 +77,98 @@ test('both source and bundled calendar implement the visibility and fresh-scan g
     assert.match(s, /!slotCandidate\(cell\)/);
     assert.match(s, /slotScan\(\)\.calendars\.flatMap/);
   }
+});
+
+const NOW = Date.parse('2026-12-25T08:00:00Z');
+test('official comparison uses dated snapshot, category and selected city', () => {
+  const cfg = {...c, posts:['NEW DELHI','CHENNAI','MUMBAI'], planning:{visa:'B1/B2'}};
+  const out=slots.slotInsights(cfg,[],NOW);
+  assert.equal(out.asOf,'2026-12-18');
+  assert.deepEqual(out.waits.map(r=>[r.post,r.estimate]),[['CHENNAI',5],['MUMBAI',7.5],['NEW DELHI',11]]);
+  assert.equal(out.stale,false);
+  assert.equal(slots.slotInsights(cfg,[],Date.parse('2027-02-01')).stale,true);
+  const waiver=slots.slotInsights({...cfg,planning:{visa:'Interview waiver'}},[],NOW);
+  assert.ok(waiver.waits.every(r=>r.estimate===null));
+  assert.equal(slots.slotInsights({...cfg,planning:{visa:'F/M/J'}},[],NOW).waits[0].post,'NEW DELHI');
+});
+test('reported slots are source-qualified and freshness-labelled, never promoted to calendar matches or pairs', () => {
+  const report={post:'NEW DELHI',visa:'B1/B2',kind:'ofc',source:'Community tracker',date:'2027-02-15',at:NOW-60000,passport:'must not be stored'};
+  const other={...report,kind:'interview',date:'2027-02-18',at:NOW-2*3600000};
+  const plan=slots.cleanPlan({reports:[report,report,other,{...report,visa:'F/M/J'},{...report,at:NOW+2*3600000}]},NOW);
+  assert.equal(plan.reports.length,3);
+  assert.equal(Object.hasOwn(plan.reports[0],'passport'),false);
+  const insights=slots.slotInsights({...c,planning:plan},[],NOW);
+  assert.deepEqual(insights.reports.map(r=>r.freshness),['recent','stale']);
+  assert.equal(insights.pairs.length,0);
+  assert.equal(insights.history.length,0);
+});
+test('private observations deduplicate, expire, strip personal data, and filter category and dates', () => {
+  const m={post:'NEW DELHI',kind:'interview',date:'2027-02-28',ref:'private DOM ref',passport:'X'};
+  const old={...m,visa:'B1/B2',at:NOW-31*86400000};
+  let h=slots.recordHistory([old],[m,m],'B1/B2',NOW);
+  assert.equal(h.length,1);
+  assert.deepEqual(Object.keys(h[0]).sort(),['at','date','kind','post','visa']);
+  h=slots.recordHistory(h,[m],'B1/B2',NOW+5000);
+  assert.equal(h.length,1);
+  assert.equal(slots.slotInsights({...c,planning:{visa:'F/M/J'}},h,NOW+5000).history.length,0);
+  assert.equal(slots.slotInsights({...c,planning:{visa:'B1/B2'}},h,NOW+5000).history.length,1);
+});
+test('pair planner requires same city, valid ordering, recent local observations and allowed gap', () => {
+  const local=(kind,date,post='NEW DELHI',at=NOW-60000)=>({kind,date,post,at,visa:'B1/B2'});
+  const dates=[local('ofc','2027-02-10'),local('ofc','2027-02-14'),local('interview','2027-02-16'),local('ofc','2027-02-17'),local('ofc','2027-02-15','MUMBAI'),local('ofc','2027-02-15','NEW DELHI',NOW-2*3600000),local('interview','2027-03-01')];
+  const p={...c,planning:{visa:'B1/B2',maxGap:4,currentInterview:'2027-02-27',earlierOnly:true}};
+  const out=slots.slotInsights(p,dates,NOW);
+  assert.deepEqual(out.pairs.map(r=>[r.ofc,r.interview,r.gap,r.daysEarlier]),[['2027-02-14','2027-02-16',2,11]]);
+});
+test('earlier interview filter leaves OFC dates independent and rejects past calendar dates', () => {
+  const cfg={...c,from:'',to:'',planning:{currentInterview:'2027-03-01',earlierOnly:true}};
+  const matches=slots.findMatches([calendar('Delhi','interview','2027-03-01'),calendar('Delhi','interview','2027-02-28'),calendar('Delhi','interview','2026-12-20'),calendar('Delhi','ofc','2027-03-02')],cfg,{today:'2026-12-25'});
+  assert.deepEqual(matches.map(m=>m.date),['2027-02-28','2027-03-02']);
+  assert.equal(slots.indiaDate(Date.parse('2026-12-24T20:00:00Z')),'2026-12-25');
+});
+const tableFixture=(stamp='18-DEC-2026')=>'<p>Last updated: '+stamp+'</p><table><tr><th>City/Post</th><th>B1/B2 Average wait times</th><th>Next available appointment</th><th>F/M/J</th><th>H/L/O/P/Q</th><th>C/D</th></tr>'+[
+ ['Chennai (Madras)','4.5 Months','5 Months','2 Months','2 Months','NA'],
+ ['Mumbai (Bombay)','7 Months','7.5 Months','3 Months','3 Months','1 Month'],
+ ['New Delhi','6.5 Months','11 Months','1 Month','2 Months','2 Months'],
+ ['Kolkata','8 Months','8.5 Months','3 Months','1 Month','N/A'],
+ ['Hyderabad','5.5 Months','9.5 Months','1.5 Months','7 Months','&lt; 0.5 Month']
+].map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</table>';
+test('official public HTML parser validates date, exact five rows, schema and bounded values',()=>{
+ const p=slots.parseOfficialWaitHtml(tableFixture(),NOW);
+ assert.equal(p.asOf,'2026-12-18');
+ assert.equal(p.rows.length,5);
+ assert.equal(p.rows.find(r=>r.post==='HYDERABAD').next[3],'<0.5');
+ assert.equal(p.rows.find(r=>r.post==='CHENNAI').next[3],null);
+ assert.throws(()=>slots.parseOfficialWaitHtml(tableFixture().replace('New Delhi','Not a supported post'),NOW),/incomplete/);
+ assert.throws(()=>slots.parseOfficialWaitHtml(tableFixture().replace('11 Months','broken cell'),NOW),/unrecognized/);
+ assert.throws(()=>slots.parseOfficialWaitHtml(tableFixture('01-DEC-2026'),NOW),/older/);
+ assert.throws(()=>slots.parseOfficialWaitHtml(tableFixture('31-FEB-2027'),NOW),/invalid/);
+});
+test('monthly public refresh only requests official public URL, retains valid snapshot on failure',async()=>{
+ let broken=false;
+ let requests=0;
+ const x=fakeMonitor({},async(url,opts)=>{
+   requests++;
+   assert.equal(url,slots.WAIT_SOURCE);
+   assert.equal(opts.redirect,'error');
+   return {ok:!broken,status:503,headers:{get:()=>null},text:async()=>tableFixture()};
+ });
+ assert.equal(requests,0);
+ const result=await x.mon.refreshWaitTimes();
+ assert.equal(result.ok,true);
+ assert.equal(result.status.insights.cached,true);
+ broken=true;
+ const failed=await x.mon.refreshWaitTimes();
+ assert.equal(failed.ok,false);
+ assert.equal(failed.status.insights.cached,true);
+ assert.equal(requests,2);
+});
+test('new public refresh and clear-history IPC handlers are explicitly allowed by UI preload',()=>{
+ const base=path.join(__dirname,'../../');
+ const main=fs.readFileSync(path.join(base,'src/main/main.js'),'utf8');
+ const preload=fs.readFileSync(path.join(base,'src/preload/ui-preload.js'),'utf8');
+ for(const route of ['slots:refreshWaitTimes','slots:clearHistory']){
+   assert.ok(main.includes("handle('"+route+"'"));
+   assert.ok(preload.includes("'"+route+"'"));
+ }
 });
