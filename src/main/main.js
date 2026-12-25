@@ -384,7 +384,10 @@ function createTab(url, opts = {}) {
   wc.on('page-title-updated', (_e, title) => { if (data && !INCOGNITO) data.setTitle(wc.getURL(), title); upd(); });
   wc.on('did-start-loading', upd); wc.on('did-stop-loading', upd);
   wc.on('did-start-navigation', (d) => {
-    if (!d.isMainFrame || d.isSameDocument) return;
+    if (!d.isMainFrame) return;
+    if (id === activeTabId) { lastPage = null; lastPlanKeys = new Map(); }
+    t.formGeneration = (t.formGeneration || 0) + 1;
+    if (d.isSameDocument) return;
     t.favicon = null; t.crashed = false; if (policy) policy.resetStats(wc.id);
     const v = /^https?:/.test(d.url) ? safety.domainVerdict(d.url, kb.data) : null;
     if (v && v.level === 'danger' && bset().safeBrowsing && !sbAllowed.has(netutil.hostOf(d.url))) {
@@ -1216,6 +1219,7 @@ function activeProvider(feature) {
 // ---------------- agent operations ----------------
 function assertPageAi(t, what) {
   aiMode.assert(what);
+  if (lock?.status().locked) throw Object.assign(new Error('Unlock your Jiv profile before using forms.'), { code: 'PROFILE_LOCKED' });
   if (t && challenges.paused(t.id)) throw Object.assign(new Error('This page is showing a human-verification check. Complete it yourself; Jiv will not read or act on this tab until it is gone.'), { code: 'CHALLENGE_PAUSE' });
 }
 async function scan() {
@@ -1223,7 +1227,12 @@ async function scan() {
   assertPageAi(t, 'page reading');
   if (internal.isJiv(t.view.webContents.getURL())) throw new Error('This is a Jiv Browser page (settings, history, …). The Jiv Agent does not read or act on browser pages.');
   if (gacctLib.isNoActHost(t.view.webContents.getURL())) throw new Error('This is Google\'s sign-in page. The Jiv Agent never reads or acts on it; sign in yourself.');
+  const generation = t.formGeneration || 0;
+  const url = t.view.webContents.getURL();
   const page = await bridge.extractPage(t.view.webContents);
+  assertPageAi(t, 'page reading');
+  if (activeTab() !== t || t.view.webContents.getURL() !== url || (t.formGeneration || 0) !== generation || page.url !== url) throw new Error('Page changed while scanning. Scan again.');
+  page.formGeneration = generation;
   const portalDate = widgets.portalDateFormat(page.url);
   if (portalDate) page.fields = page.fields.map((f) => ({ ...f, portalDate }));
   page.domain = safety.domainVerdict(page.url, kb.data);
@@ -1284,6 +1293,8 @@ async function fill(items) {
   const t = activeTab(); if (!t) throw new Error('No tab');
   assertPageAi(t, 'form filling'); const tok = aiMode.token();
   const page = lastPage || await scan();
+  if (activeTab() !== t || page.url !== t.view.webContents.getURL() || page.formGeneration !== (t.formGeneration || 0)) throw new Error('Page changed. Scan again before filling.');
+  if (page.domain?.level === 'danger') throw new Error('Refusing to fill a known look-alike site.');
   // re-validate in main: the UI may have edited values
   const { ok, rejected } = safety.validatePlan(items, page.fields);
   const byId = new Map(page.fields.map((f) => [f.fid, f]));
@@ -1293,6 +1304,7 @@ async function fill(items) {
     return o;
   });
   if (!aiMode.current(tok)) throw new aiModeLib.AiModeOffError('form filling');
+  if (activeTab() !== t || page.url !== t.view.webContents.getURL() || page.formGeneration !== (t.formGeneration || 0)) throw new Error('Page changed. Scan again before filling.');
   assertPageAi(t, 'form filling'); // a verification check that appeared meanwhile reports itself, not as "AI is off"
   const results = await bridge.fillPage(t.view.webContents, withState);
   if (store.getSettings().useTemplates !== false) {
@@ -2253,7 +2265,7 @@ app.whenReady().then(async () => {
   }
   setupSession();
   files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
-  lock = createLock(store, (st) => { if (st.locked && slotMon?.status().running) slotMon.stop('Stopped: Jiv profile locked. Unlock and start again.', 'locked'); send('lock:status', st); pushMascot(); });
+  lock = createLock(store, (st) => { if (st.locked) { lastPage = null; lastPlanKeys = new Map(); } if (st.locked && slotMon?.status().running) slotMon.stop('Stopped: Jiv profile locked. Unlock and start again.', 'locked'); send('lock:status', st); pushMascot(); });
   lock.startTimer();
   slotMon = createSlotMonitor({ responseStatus: (wc) => { const r = policy?.mainResponse(wc.id); return r?.url === wc.getURL() ? r.status : 0; }, isPaused: (tabId) => challenges.paused(tabId) || !!lock?.status().locked, store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); else if (ch === 'slots:status') pushMascot(); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
