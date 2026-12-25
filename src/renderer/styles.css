@@ -378,3 +378,11 @@ body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-norma
 .visa-journey .visa-result { background:#fff; border:1px solid #dce4ee; border-radius:9px; padding:9px 12px; display:flex; gap:12px; flex-wrap:wrap; }
 .visa-journey .visa-error { color:#a12220; font-weight:600; }
 @media(max-width:520px) { .visa-journey .visa-hero { padding:17px; } .visa-journey .visa-hero h2 { font-size:22px; } .visa-journey .visa-step { padding:12px; } }
+.visa-journey .visa-insights { display:grid; gap:10px; min-width:0; }
+.visa-journey .visa-insights h4 { margin:8px 0 0; font-size:14px; }
+.visa-journey .visa-waits { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; }
+.visa-journey .visa-wait { border:1px solid #dce4ee; border-radius:12px; padding:12px; background:var(--visa-soft); display:grid; gap:5px; }
+.visa-journey .visa-wait strong { font-size:18px; font-weight:650; }
+.visa-journey .visa-wait b { font-size:11px; color:#52637a; }
+.visa-journey .visa-result small { width:100%; color:#52637a; }
+.visa-journey .visa-signal-list { display:grid; gap:6px; max-height:260px; overflow:auto; }
