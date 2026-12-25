@@ -21,9 +21,9 @@ function finish(reqId) {
 }
 
 /** Send a command to every frame of a webContents and collect replies (frames that don't answer are skipped). */
-function broadcast(wc, cmd, args = {}, timeoutMs = 4000) {
+function broadcast(wc, cmd, args = {}, timeoutMs = 4000, sameOriginOnly = false) {
   // Human-verification frames (Cloudflare Turnstile etc.) have no Jiv content script and are never sent commands.
-  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => (!f.isDestroyed || !f.isDestroyed()) && (f === wc.mainFrame || !isChallengeUrl(frameUrl(f)))) : [];
+  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => (!f.isDestroyed || !f.isDestroyed()) && (f === wc.mainFrame || (!isChallengeUrl(frameUrl(f)) && (!sameOriginOnly || originOf(frameUrl(f)) === originOf(wc.getURL()))))) : [];
   const reqId = nextId++;
   return new Promise((resolve) => {
     pending.set(reqId, { results: [], expected: frames.length, resolve, timer: setTimeout(() => finish(reqId), timeoutMs) });
@@ -90,14 +90,17 @@ async function probe(wc) {
   return { ...top, hasCaptcha: res.some((r) => r.hasCaptcha) || replies.some((r) => r.result && !r.result.isTop && /captcha|turnstile/i.test(r.result.url)), appId: res.map((r) => r.appId).find(Boolean) || null };
 }
 async function slotScan(wc) {
-  const replies = await broadcast(wc, 'slotScan', {}, 4000);
-  const cals = []; let noSlots = false;
-  for (const r of replies) if (r.result) { cals.push(...r.result.calendars); noSlots = noSlots || r.result.noSlots; }
-  return { calendars: cals, noSlots };
+  const replies = await broadcast(wc, 'slotScan', {}, 4000, true);
+  const cals = []; let noSlots = false; let readable = false;
+  for (const r of replies) if (r.result && Array.isArray(r.result.calendars)) {
+    readable = true;
+    cals.push(...r.result.calendars); noSlots = noSlots || r.result.noSlots;
+  }
+  return { calendars: cals, noSlots, readable };
 }
 async function slotSelect(wc, ref) {
-  const replies = await broadcast(wc, 'slotSelect', { ref }, 6000);
-  return (replies.find((r) => r.result) || {}).result || { ok: false, error: 'slot not found' };
+  const replies = await broadcast(wc, 'slotSelect', { ref }, 6000, true);
+  return (replies.find((r) => r.result?.ok) || replies.find((r) => r.result) || {}).result || { ok: false, error: 'slot not found' };
 }
 async function scrollPage(wc, dy) { const r = await broadcast(wc, 'scroll', { dy }); return (r.find((x) => x.result) || {}).result || null; }
 
