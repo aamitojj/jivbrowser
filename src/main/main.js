@@ -1618,6 +1618,8 @@ function registerIpc() {
   handle('slots:start', (o) => { const r = slotMon.start(o || {}); pushMascot(); return r; });
   handle('slots:stop', () => { const r = slotMon.stop('Stopped by you.'); pushMascot(); return r; });
   handle('slots:status', () => slotMon.status());
+  handle('slots:refreshWaitTimes', () => slotMon.refreshWaitTimes());
+  handle('slots:clearHistory', () => slotMon.clearHistory());
   // capture & analysis
   handle('capture:page', async () => { const r = await cap.capturePage({ addToRecord: true }); return { record: r.record, page: { title: r.page.title, url: r.page.url, fields: r.page.fields.length } }; });
   handle('capture:record', () => cap.summary());
