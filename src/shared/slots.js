@@ -24,7 +24,7 @@ const DEFAULTS = {
   posts: ['NEW DELHI', 'MUMBAI', 'CHENNAI', 'HYDERABAD', 'KOLKATA'],
   from: '', to: '', // ISO dates
   wantOfc: true, wantInterview: true,
-  preselect: false, sound: true, desktop: true,
+  preselect: false, sound: true, desktop: true, planning: {},
   webhook: { kind: 'none', url: '', chatId: '' }, // kind: none | webhook | telegram (token kept in encrypted secrets)
 };
 
@@ -42,6 +42,7 @@ function sanitize(cfg = {}, { testMode = false } = {}) {
   if (c.mode === 'auto' && !c.acknowledged) c.mode = 'passive';
   if (!['none', 'webhook', 'telegram'].includes(c.webhook.kind)) c.webhook.kind = 'none';
   if (c.webhook.kind === 'webhook' && !/^https:\/\//i.test(c.webhook.url) && !(testMode && /^http:\/\/127\.0\.0\.1/.test(c.webhook.url))) c.webhook.kind = 'none';
+  c.planning = cleanPlan(c.planning);
   return c;
 }
 
@@ -94,7 +95,7 @@ function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(
  * calendars: [{kind: 'ofc'|'interview'|'unknown', location, dates:[{date, ref}]}]
  * Returns matching slots sorted by date; OFC slots must be ≥1 day before the earliest wanted interview date when both are known.
  */
-function findMatches(calendars = [], cfg = DEFAULTS, { interviewDate } = {}) {
+function findMatches(calendars = [], cfg = DEFAULTS, { interviewDate, today } = {}) {
   const out = []; const seen = new Set();
   for (const c of calendars) {
     const post = postFor(c.location) || null;
@@ -104,7 +105,8 @@ function findMatches(calendars = [], cfg = DEFAULTS, { interviewDate } = {}) {
     if (kind === 'ofc' && !cfg.wantOfc) continue;
     if (kind === 'interview' && !cfg.wantInterview) continue;
     for (const d of c.dates || []) {
-      if (!inRange(d.date, cfg.from, cfg.to)) continue;
+      if (!inRange(d.date, cfg.from, cfg.to) || (today && d.date < today)) continue;
+      if (kind === 'interview' && cfg.planning?.earlierOnly && d.date >= cfg.planning.currentInterview) continue;
       if (kind === 'ofc' && interviewDate && d.date > addDays(interviewDate, -1)) continue;
       const key = `${post}|${kind}|${d.date}`;
       if (seen.has(key)) continue;
@@ -139,4 +141,147 @@ function calendarState(scan, matches) {
   return 'no_match';
 }
 
-module.exports = { calendarState, POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
+// Public Department of State monthly snapshot: NOT actual slot inventory.
+const WAIT_SOURCE = 'https://travel.state.gov/content/travel/en/us-visas/visa-information-resources/global-visa-wait-times.html';
+const WAIT_AS_OF = '2026-12-18';
+const WAIT_COLUMNS = ['B1/B2','F/M/J','H/L/O/P/Q','C/D','Interview waiver'];
+const WAIT_ROWS = [
+  { post: 'CHENNAI', visitorAverage: '4.5 months', next: [5, 2, 2, null] },
+  { post: 'MUMBAI', visitorAverage: '7 months', next: [7.5, 3, 3, 1] },
+  { post: 'KOLKATA', visitorAverage: '8 months', next: [8.5, 3, 1, null] },
+  { post: 'HYDERABAD', visitorAverage: '5.5 months', next: [9.5, 1.5, 7, '<0.5'] },
+  { post: 'NEW DELHI', visitorAverage: '6.5 months', next: [11, 1, 2, 2] }
+];
+const REPORT_SOURCES = ['Community tracker','Applicant report','Other public source'];
+const DAY_MS = 86400000;
+function indiaDate(now = Date.now()) { return new Date(now + 330 * 60000).toISOString().slice(0, 10); }
+function cleanPlan(plan = {}, now = Date.now()) {
+  const visa = WAIT_COLUMNS.includes(plan?.visa) ? plan.visa : 'B1/B2';
+  const currentInterview = isIso(plan?.currentInterview) ? plan.currentInterview : '';
+  const currentOfc = isIso(plan?.currentOfc) ? plan.currentOfc : '';
+  const groupSize = Math.min(20, Math.max(1, Math.round(Number(plan?.groupSize) || 1)));
+  const maxGap = Math.min(60, Math.max(1, Math.round(Number(plan?.maxGap) || 14)));
+  const reports = [];
+  const seen = new Set();
+  for (const r of (Array.isArray(plan?.reports) ? plan.reports : []).slice(0, 200)) {
+    if (!r || !POSTS.some((p) => p.id === r.post) || !WAIT_COLUMNS.includes(r.visa) || !['ofc','interview','unknown'].includes(r.kind) || !REPORT_SOURCES.includes(r.source)) continue;
+    const at = Number(r.at);
+    if (!Number.isFinite(at) || at <= 0 || at > now + 60000 || now - at > 30 * DAY_MS) continue;
+    const date = isIso(r.date) ? r.date : '';
+    const key = [r.post,r.visa,r.kind,r.source,date,at].join('|');
+    if (seen.has(key)) continue; seen.add(key);
+    reports.push({ post:r.post, visa:r.visa, kind:r.kind, source:r.source, date, at });
+  }
+  return { visa, currentInterview, currentOfc, groupSize, maxGap, earlierOnly: !!plan?.earlierOnly && !!currentInterview, reports:reports.sort((a,b)=>b.at-a.at).slice(0,50) };
+}
+function cleanHistory(rows, now = Date.now()) {
+  const out = [];
+  for (const r of (Array.isArray(rows) ? rows : []).slice(0, 300)) {
+    if (!r || !POSTS.some((p) => p.id === r.post) || !['ofc','interview'].includes(r.kind) || !isIso(r.date) || !WAIT_COLUMNS.includes(r.visa)) continue;
+    if (!Number.isFinite(r.at) || r.at > now + 60000 || now - r.at > 30 * DAY_MS) continue;
+    out.push({ post:r.post, kind:r.kind, date:r.date, visa:r.visa, at:r.at });
+  }
+  return out.sort((a,b)=>b.at-a.at).slice(0,100);
+}
+function recordHistory(previous, matches, visa, now = Date.now()) {
+  const rows = cleanHistory(previous, now);
+  for (const m of matches) {
+    if (!POSTS.some((p) => p.id === m.post) || !['ofc','interview'].includes(m.kind) || !isIso(m.date)) continue;
+    // Record a sighting at most once per unique date/city/type in a 15-minute window.
+    if (rows.some((r) => r.post === m.post && r.kind === m.kind && r.date === m.date && r.visa === visa && now-r.at < 15*60000)) continue;
+    rows.push({ post:m.post, kind:m.kind, date:m.date, visa, at:now });
+  }
+  return cleanHistory(rows, now);
+}
+function daysBetween(a,b) { return (Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z')) / DAY_MS; }
+// The only live data retrieval is a user-triggered GET of the public State Department page.
+// No cookies, accounts, third-party APIs or scheduling website requests.
+const MONTH_NAMES = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+const OFFICIAL_POST_NAMES = {
+  'chennai (madras)':'CHENNAI','chennai':'CHENNAI','mumbai (bombay)':'MUMBAI','mumbai':'MUMBAI',
+  'kolkata':'KOLKATA','hyderabad':'HYDERABAD','new delhi':'NEW DELHI'
+};
+function cellText(html) {
+  return String(html).replace(/<[^>]*>/g,' ').replace(/&(?:nbsp|#160);/gi,' ').replace(/&(?:lt|#60|#x3c);/gi,'<').replace(/&(?:gt|#62|#x3e);/gi,'>').replace(/\s+/g,' ').trim();
+}
+function waitCell(text) {
+  if (/^(?:NA|N\/A)$/i.test(text)) return null;
+  if (/^<\s*0\.5\s+months?$/i.test(text)) return '<0.5';
+  const m = /^(\d+(?:\.5)?)\s+months?$/i.exec(text);
+  return m && Number(m[1])<=120 ? Number(m[1]) : undefined;
+}
+function cleanWaitSnapshot(snapshot, now=Date.now()) {
+  if (!snapshot || !isIso(snapshot.asOf) || snapshot.asOf<WAIT_AS_OF || snapshot.asOf>indiaDate(now) || !Array.isArray(snapshot.rows) || snapshot.rows.length!==5) return null;
+  const seen=new Set(); const rows=[];
+  const allowed=(x)=>x===null || x==='<0.5' || typeof x==='number' && Number.isFinite(x) && x>=0 && x<=120 && Number.isInteger(x*2);
+  for(const r of snapshot.rows) {
+    if(!r||!POSTS.some(p=>p.id===r.post)||seen.has(r.post)||!Array.isArray(r.next)||r.next.length!==4||!r.next.every(allowed)||!allowed(r.average)) return null;
+    seen.add(r.post); rows.push({post:r.post,average:r.average,next:r.next.slice()});
+  }
+  return {asOf:snapshot.asOf,rows};
+}
+function parseOfficialWaitHtml(html, now=Date.now()) {
+  const s=String(html);
+  if(s.length>3000000) throw new Error('Public wait-time page is unexpectedly large.');
+  const stamp=/Last\s+updated:\s*(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})/i.exec(cellText(s));
+  if(!stamp) throw new Error('No dated publication stamp found on the official table.');
+  const month=MONTH_NAMES.indexOf(stamp[2].toUpperCase())+1;
+  const asOf=stamp[3]+'-'+String(month).padStart(2,'0')+'-'+stamp[1].padStart(2,'0');
+  const rows=[];
+  // Accept only the official full six-column row shape and known India post names.
+  for (const table of s.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi)) {
+    const text=cellText(table[1]);
+    if(!/B1\s*\/\s*B2/i.test(text)||!/next available appointment/i.test(text)||!/average wait/i.test(text)) continue;
+    const candidate=[];
+    for (const row of table[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells=[...row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(x=>cellText(x[1]));
+      const post=OFFICIAL_POST_NAMES[String(cells[0]||'').toLowerCase()];
+      if(!post) continue;
+      if(cells.length!==6) throw new Error('Official wait-time table has an unexpected column structure.');
+      const values=cells.slice(1).map(waitCell);
+      if(values.some(x=>x===undefined)) throw new Error('Official wait-time table contains an unrecognized estimate.');
+      candidate.push({post,average:values[0],next:values.slice(1)});
+    }
+    if(candidate.length) { rows.push(...candidate); break; }
+  }
+  const snapshot=cleanWaitSnapshot({asOf,rows},now);
+  if(!snapshot) throw new Error('Official snapshot incomplete, invalid or older than the bundled publication.');
+  return snapshot;
+}
+
+function slotInsights(cfg, history, now = Date.now(), cachedSnapshot = null) {
+  const p = cleanPlan(cfg.planning, now);
+  const index = WAIT_COLUMNS.indexOf(p.visa);
+  const snapshot = cleanWaitSnapshot(cachedSnapshot,now);
+  const asOf = snapshot?.asOf || WAIT_AS_OF;
+  const sourceRows = snapshot ? snapshot.rows.map(r=>({...r,visitorAverage:r.average===null?null:r.average==='<0.5'?'Under 0.5 month':r.average+' months'})) : WAIT_ROWS;
+  const waits = sourceRows.filter((r) => cfg.posts.includes(r.post)).map((r) => ({
+    post:r.post, estimate:r.next[index] ?? null, visitorAverage:index===0 ? r.visitorAverage : null
+  })).sort((a,b)=>(a.estimate===null?Infinity:a.estimate==='<0.5'?0.49:a.estimate)-(b.estimate===null?Infinity:b.estimate==='<0.5'?0.49:b.estimate));
+  const ageDays = Math.max(0, daysBetween(asOf, indiaDate(now)));
+  const today = indiaDate(now);
+  const rows = cleanHistory(history, now).filter((r) => r.visa === p.visa && cfg.posts.includes(r.post) && r.date >= today && inRange(r.date,cfg.from,cfg.to));
+  const reports = p.reports.filter((r) => r.visa === p.visa && cfg.posts.includes(r.post) && (!r.date || (r.date >= today && inRange(r.date,cfg.from,cfg.to))) && (r.kind === 'unknown' || r.kind === 'ofc' && cfg.wantOfc || r.kind === 'interview' && cfg.wantInterview))
+    .map((r) => ({ ...r, ageMin:Math.max(0, Math.floor((now-r.at)/60000)), freshness:now-r.at <= 15*60000 ? 'recent' : now-r.at <= 60*60000 ? 'aging' : 'stale' }));
+  const eligible = rows.filter((r) => now-r.at <= 60*60000);
+  const ofcs = eligible.filter((r) => r.kind==='ofc');
+  const interviews = eligible.filter((r) => r.kind==='interview');
+  const pairs = [];
+  const seenPairs = new Set();
+  if (cfg.wantOfc && cfg.wantInterview && p.visa !== 'Interview waiver') {
+    for (const i of interviews) {
+      if (p.earlierOnly && i.date >= p.currentInterview) continue;
+      for (const o of ofcs) {
+        const gap = daysBetween(o.date,i.date);
+        if (o.post !== i.post || gap < 1 || gap > p.maxGap) continue;
+        const key = [i.post,o.date,i.date].join('|');
+        if (seenPairs.has(key)) continue; seenPairs.add(key);
+        pairs.push({ post:i.post, ofc:o.date, interview:i.date, gap, ageMin:Math.floor((now-Math.min(o.at,i.at))/60000), daysEarlier:p.currentInterview ? daysBetween(i.date,p.currentInterview) : null });
+      }
+    }
+  }
+  pairs.sort((a,b)=>a.interview.localeCompare(b.interview)||a.gap-b.gap);
+  return { waits, asOf, source:WAIT_SOURCE, cached:!!snapshot, ageDays, stale:ageDays>35, reports, history:rows.slice(0,20), pairs:pairs.slice(0,8), plan:p };
+}
+
+module.exports = { cleanWaitSnapshot, parseOfficialWaitHtml, WAIT_COLUMNS, WAIT_SOURCE, WAIT_AS_OF, cleanPlan, cleanHistory, recordHistory, slotInsights, indiaDate, calendarState, POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
