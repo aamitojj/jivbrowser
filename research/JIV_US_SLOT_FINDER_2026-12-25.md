@@ -53,3 +53,14 @@ Interview waiver is not covered by the table.
 - Tests: 15 targeted Node tests passed, including mocked refresh/cache failure, pairing, availability classification, privacy, earlier-interview filter, IPC and production auto-reload rejection. Official HTML parser verified against Firecrawl's actual official table.
 - Limitations: full Electron build/smoke/UI and live signed-in visa calendar not verified here. Actual desktop network request to State Department not performed; mocked transport and retrieved real HTML tested separately. No guarantee of finding/holding an appointment. No timing claims or automation bypass guidance.
 
+
+
+## Security and resilience stress audit (25 December 2026)
+
+37 simulated security, failure and calendar scenarios executed against the classification logic, watcher and challenge guard. Initial: 25 passed, 12 failed. The failures included alternate denial/rate-limit/session-expiry/outage wording and two false alerts from stale or contradictory calendar data. After hardening: 37/37 passed in the same fixtures; the existing 22 targeted slot tests also passed, with new regression tests added. No authenticated scheduling website calls were made.
+
+- Recognize access-denied and rate-limit responses using title/text and the browser's already-observed same-URL main response status. Stop on HTTP 403/429, account restriction or expired session; never retry the portal automatically.
+- Treat missing or contradictory calendar reads as unknown, and require successful top-frame evidence (child-only data cannot produce an alert). Filter hidden ancestors. Limit the longer page-text sample to the dedicated local visa probe.
+- The provider FAQ describes access limitations and advises discontinuing automation tools and waiting at least 24 hours before trying the portal again: https://assets.ctfassets.net/pitqj5emwdvc/5vPJBSveh9KhsLFLd9eo0h/6dd0ddf265afe2b3cce0c9e203915473/FAQ_for_NEA.pdf
+- The 2025 Embassy statement, corroborated by PTI, announced cancelled bot-made appointments and suspended scheduling privileges: https://theprint.in/india/cancelling-about-2000-visa-appointments-made-by-bots-zero-tolerance-for-fraud-us-embassy-in-india/2568073/
+- These tests are local fixtures, not evidence of which specific anti-abuse vendors or thresholds are currently used by the live Indian portal. Respect all provider rules; do not attempt to continue through a security block. Real Electron/DOM and authenticated portal verification remain pending.
