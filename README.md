@@ -330,7 +330,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details.
   - The guided workspace includes DS-160 and scheduling links, date and city preferences, a live status panel, recent activity, and phone notification settings. It reads the calendar you load yourself; automatic site reload is disabled in production.
   - Compare dated official wait estimates by visa category and post; refresh only the public State Department table, preserving the last valid snapshot on error. Manually record unverified public sightings separately from private calendar observations. Filter earlier interviews, view candidate same-city OFC/interview pairs, and clear local history. Group capacity must be verified on the official portal. See [research notes](research/JIV_US_SLOT_FINDER_2026-12-25.md).
   - It stops on any captcha, "Access limitation" or account warning.
-  - On a matching visible date you can get a notification and sound, the window comes to the front, and optional date pre-selection is off by default. **You** verify availability and click confirm. Unverified city/type and unreadable calendars are not reported as matching slots.
+  - On a matching visible date you can get a notification and sound, the window comes to the front, and date selection remains entirely manual on the live portal. **You** verify availability and click confirm. Unverified city/type and unreadable calendars are not reported as matching slots.
   - It never auto-books, never solves captchas, and uses no hidden APIs, multiple accounts or proxies. An optional webhook or Telegram alert (encrypted token) carries no personal data.
 - **Page capture & analysis.**
   - Full-page capture with the live values, including iframes and shadow DOM, built up into a multi-page application record.
@@ -452,11 +452,11 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - Drag-and-drop works over the chat dock and UI, but not over the web page area.
 - Record/replay is recommended in the research doc but not implemented.
 - The DS-160, IRCC, ESTA and scheduling field maps and the calendar parser were tested only on local mock pages, not on the live sites. The live sites may differ.
-- The scheduling provider restricts automated access. The slot finder reads manually loaded pages and does not automatically reload the live scheduling website. Check provider rules before using page-reading tools; if access is restricted, stop using the finder.
+- The linked-tab slot finder works in Normal or AI-assisted mode, without any model or AI key. Open or reuse an official visa tab, choose it in the finder, start the local reader, and use Read calendar now or Return to visa tab. The watched tab is kept awake; closing it, leaving the official HTTPS site, locking the profile or encountering verification ends the session. Page-stage guidance is indicative, not proof of booking. Production does not pre-select dates. The scheduling provider restricts automated access. The slot finder reads manually loaded pages and does not automatically reload the live scheduling website. Check provider rules before using page-reading tools; if access is restricted, stop using the finder.
 - Auto-lock uses a PIN only. Windows Hello isn't implemented.
 - The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.
 
 ## Normal / AI-assisted mode and the Jiv panel
-- **◯ Normal / ✨ AI on** (toolbar): Normal is the default — Jiv is an ordinary browser and no AI request, page scan, form fill, auto capture or slot watcher runs (enforced in the main process). AI-assisted needs a one-time consent and only acts when you ask. Jiv Trade orders/risk settings are never changed by the switch.
+- **◯ Normal / ✨ AI on** (toolbar): Normal is the default — Jiv is an ordinary browser and no AI request, page scan, form fill, auto capture runs (enforced in the main process); the explicitly started local visa calendar finder works without AI. AI-assisted needs a one-time consent and only acts when you ask. Jiv Trade orders/risk settings are never changed by the switch.
 - **Jiv panel**: 🤖 toolbar button, the mascot, or **Alt+J** shows/hides the chat on the right; `⇩`/`⇨` switches to the classic bottom dock.
 - **Verification checks** (Cloudflare/hCaptcha/reCAPTCHA): Jiv pauses its AI on that tab and lets you complete the check yourself. It never solves or bypasses checks, and some sites may still refuse Jiv.
