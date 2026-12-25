@@ -17,7 +17,7 @@ function createSlotMonitor(ctx) {
   let st = { running: false };
   const timers = new Set();
   const later = (fn, delay) => { const t = setTimeout(() => { timers.delete(t); fn(); }, delay); timers.add(t); };
-  let listener = null;
+  let listeners = [];
   let refreshPromise = null;
   const clear = () => { timers.forEach(clearTimeout); timers.clear(); };
   const cfg = () => slots.sanitize(ctx.store.getSettings().slots || {}, { testMode: !!ctx.SMOKE });
@@ -27,7 +27,7 @@ function createSlotMonitor(ctx) {
   function status() {
     const c=cfg(); const settings=ctx.store.getSettings();
     const h=slots.cleanHistory(settings.slotsHistory || []);
-    const s={ ...st,config:c,insights:slots.slotInsights(c,h,Date.now(),settings.slotsWaitSnapshot) }; delete s.wc;
+    const s={ ...st,config:c,insights:slots.slotInsights(c,h,Date.now(),settings.slotsWaitSnapshot) }; delete s.wc; delete s.generation; delete s.pendingLoad;
     if(settings.slotsHistory && JSON.stringify(h)!==JSON.stringify(settings.slotsHistory)) { settings.slotsHistory=h; ctx.store.saveSettings(settings); }
     return s;
   }
@@ -53,29 +53,44 @@ function createSlotMonitor(ctx) {
 
   function stop(reason, kind = 'stopped') {
     clear();
-    if (listener && st.wc && !st.wc.isDestroyed()) st.wc.removeListener('did-finish-load', listener);
-    listener = null;
+    if (st.wc && !st.wc.isDestroyed()) for (const [event, fn] of listeners) st.wc.removeListener(event, fn);
+    listeners = [];
     if (st.running) { st.running = false; st.stoppedReason = reason || 'Stopped by you.'; st.stopKind = kind; log(st.stoppedReason); }
     return pub();
   }
 
   function start({ tabId, mode } = {}) {
     if (mode === 'auto' && !ctx.SMOKE) return { ok: false, error: 'Automatic site reload is disabled. Open and refresh the calendar yourself; Jiv can read the displayed dates.' };
-    if (st.running) stop('Restarted.');
     const c = cfg();
     if (mode === 'auto' && c.mode !== 'auto') return { ok: false, error: 'Automatic reloading is off. Read the warning in the slot finder and tick the acknowledgement first.' };
     const tab = tabId ? ctx.getTab(tabId) : ctx.activeTab();
     if (!tab) return { ok: false, error: 'Open your scheduling page (usvisascheduling.com) in a tab and log in yourself first.' };
-    const wc = tab.view.webContents;
-    let host = ''; try { host = new URL(wc.getURL()).hostname; } catch { /* ignore */ }
-    const official = slots.SCHED_HOSTS.test(host);
-    if (!official && !ctx.SMOKE) return { ok: false, error: `This tab (${host || 'blank'}) is not the official scheduling site (usvisascheduling.com). The watcher only runs on your own logged-in scheduling page.` };
+    const wc = tab.view?.webContents;
+    if (!wc || wc.isDestroyed()) return { ok: false, error: 'The visa tab is closed or sleeping. Open it before starting.' };
+    const host = slots.schedulingHost(wc.getURL());
+    if (!host && !ctx.SMOKE) return { ok: false, error: 'Select an open official HTTPS visa scheduling tab and sign in yourself.' };
+    if (ctx.isPaused && ctx.isPaused(tab.id)) return { ok: false, error: 'Unlock Jiv or complete the verification yourself before starting.' };
+    if (st.running) stop('Restarted.');
     const m = ctx.SMOKE && mode === 'auto' ? 'auto' : 'passive';
-    st = { running: true, mode: m, tabId: tab.id, host, startedAt: Date.now(), checks: 0, failures: 0, reloads: 0, matches: [], lastResult: 'starting', log: [], wc, budget: slots.budget(ctx.store.getSettings().slotsBudget) };
+    st = { running: true, mode: m, tabId: tab.id, host: host || 'local fixture', generation: 0, stage: 'starting', startedAt: Date.now(), checks: 0, failures: 0, reloads: 0, matches: [], lastResult: 'starting', log: [], wc, budget: slots.budget(ctx.store.getSettings().slotsBudget) };
     log(`Watching ${host} (${m === 'auto' ? `auto reload about every ${c.intervalMin} min` : 'passive: no reloads'}).`);
     const run = st;
-    listener = () => { later(() => { if (st === run) check('load'); }, 800); };
-    wc.on('did-finish-load', listener);
+    const on = (event, fn) => { listeners.push([event, fn]); wc.on(event, fn); };
+    const live = () => st === run && run.running;
+    const reset = (url) => {
+      if (!live()) return;
+      if (!ctx.SMOKE && !slots.schedulingHost(url)) return stop('The watched tab left the official scheduling site.', 'left_site');
+      run.generation++; run.stage = 'loading'; run.lastResult = 'loading'; run.calendars = []; run.noSlots = false; pub();
+    };
+    const loaded = () => { if (live()) later(() => { if (live()) check('load'); }, 300); };
+    on('did-start-navigation', (d, url, _samePage, isMainFrame) => {
+      // Current Electron uses a details object; tolerate the older positional signature.
+      if (d?.isMainFrame ?? isMainFrame) reset(d?.url || url);
+    });
+    on('did-finish-load', loaded);
+    on('did-navigate-in-page', (_e, url, isMainFrame) => { if (isMainFrame) { reset(url); loaded(); } });
+    on('destroyed', () => { if (live()) stop('The watched tab was closed or suspended.', 'tab_closed'); });
+    on('render-process-gone', () => { if (live()) stop('The visa tab crashed. Reopen it yourself.', 'tab_closed'); });
     check('start');
     passiveLoop();
     if (m === 'auto') scheduleReload(c);
@@ -91,7 +106,7 @@ function createSlotMonitor(ctx) {
     const run = st;
     later(() => {
       if (st !== run || !st.running) return;
-      if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: AI is off or the page shows a verification check. Jiv does not reload it.', 'paused');
+      if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: the profile is locked or the page shows a verification check.', 'paused');
       const c2 = cfg();
       if (slots.inQuietHours(c2)) { log('Quiet hours: skipped a reload.'); return scheduleReload(c2); }
       const s = ctx.store.getSettings(); const b = slots.budget(s.slotsBudget);
@@ -105,24 +120,26 @@ function createSlotMonitor(ctx) {
   }
 
   async function check(why) {
-    if (!st.running || st.busy) return;
-    if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: AI is off or the page shows a verification check.', 'paused');
+    if (!st.running) return;
+    if (st.busy) { if (why === 'load') st.pendingLoad = true; return; }
+    if (ctx.isPaused && ctx.isPaused(st.tabId)) return stop('Stopped: the profile is locked or the page shows a verification check.', 'paused');
     if (!st.wc || st.wc.isDestroyed()) return stop('The watched tab was closed.');
     if (st.wc.isLoading()) return;
     const run = st;
     const watchedUrl = run.wc.getURL();
-    let host = ''; try { host = new URL(watchedUrl).hostname; } catch { /* invalid URL */ }
-    if (!ctx.SMOKE && !slots.SCHED_HOSTS.test(host)) return stop('The watched tab left the official scheduling site.', 'left_site');
-    const current = () => st === run && run.running && !run.wc.isDestroyed() && !run.wc.isLoading() && run.wc.getURL() === watchedUrl && !(ctx.isPaused && ctx.isPaused(run.tabId));
+    const generation = run.generation;
+    if (!ctx.SMOKE && !slots.schedulingHost(watchedUrl)) return stop('The watched tab left the official scheduling site.', 'left_site');
+    const current = () => st === run && run.running && run.generation === generation && !run.wc.isDestroyed() && !run.wc.isLoading() && run.wc.getURL() === watchedUrl && !(ctx.isPaused && ctx.isPaused(run.tabId));
     run.busy = true;
     try {
-      const p = await bridge.probe(run.wc);
+      const p = await bridge.probe(run.wc, { sameOriginOnly: true });
       if (!current()) return;
       const cls = slots.classify(p || {}); const verdict = cls.state;
-      st.checks++; st.lastCheck = Date.now(); st.lastResult = verdict;
+      st.checks++; st.lastCheck = Date.now(); st.lastResult = verdict; st.stage = slots.journeyStage(p);
       if (verdict === 'challenge') { attention(`${cls.reason} Jiv stopped watching and will not solve or bypass it. Do not restart for a while.`); return stop(`Stopped: ${cls.reason}`, 'challenge'); }
       if (verdict === 'logged_out') { attention('You are logged out of the scheduling site. Jiv stopped watching. Log in yourself, then start again.'); return stop('Stopped: login page.', 'logged_out'); }
       if (verdict === 'error') { st.failures++; log(`Page error (${st.failures}).`); if (st.failures >= 3) { attention('The scheduling site keeps returning errors. Jiv stopped watching.'); return stop('Stopped: repeated errors.', 'error'); } return pub(); }
+      if (p?.readable === false) { st.lastResult = 'unreadable'; return pub(); }
       st.failures = 0;
       const scan = await bridge.slotScan(run.wc);
       if (!current()) return;
@@ -137,13 +154,14 @@ function createSlotMonitor(ctx) {
         const next = slots.recordHistory(settings.slotsHistory, observed, c.planning.visa);
         if (JSON.stringify(next) !== JSON.stringify(settings.slotsHistory)) { settings.slotsHistory = next; ctx.store.saveSettings(settings); }
       }
-      st.calendars = scan.calendars.map((x) => ({ kind: x.kind, location: x.location, count: (x.dates || []).length, first: (x.dates || [])[0]?.date || null }));
+      st.calendars = scan.calendars.map((x) => ({ kind: ['ofc', 'interview'].includes(x.kind) ? x.kind : 'unknown', location: slots.postFor(x.location), count: (x.dates || []).length, first: (x.dates || [])[0]?.date || null }));
       st.noSlots = scan.noSlots;
       st.lastResult = slots.calendarState(scan, matches);
+      st.stage = slots.journeyStage(p, scan);
       if (matches.length) return await found(matches);
       if (why !== 'dom') log({ unreadable: 'Calendar could not be read.', unverified: 'Date shown but location or appointment type could not be verified.', no_slots: 'Page says no appointments available.', no_calendar: 'No readable calendar on this page yet.', no_match: 'No visible dates match your preferences.' }[st.lastResult] || 'Checked calendar.');
       pub();
-    } catch (e) { if (current()) { st.lastResult = 'unreadable'; log(`Check failed: ${e.message}`); pub(); } } finally { run.busy = false; }
+    } catch { if (current()) { st.lastResult = 'unreadable'; run.stage = 'unreadable'; log('Could not read the visible calendar. Try again from the portal.'); pub(); } } finally { run.busy = false; if (st === run && run.running && run.pendingLoad) { run.pendingLoad = false; later(() => { if (st === run && run.running) check('load'); }, 0); } }
   }
 
   function attention(msg) {
@@ -154,10 +172,10 @@ function createSlotMonitor(ctx) {
 
   async function found(matches) {
     const c = cfg(); const m = matches[0]; const run = st;
-    st.matches = matches.slice(0, 10);
+    st.matches = matches.slice(0, 10).map(({ kind, post, date }) => ({ kind, post, date }));
     stop(`Found: ${m.kind} ${m.date} at ${m.post}.`, 'found');
     let pre = null;
-    if (c.preselect && m.ref && st.wc && !st.wc.isDestroyed()) { try { pre = await bridge.slotSelect(st.wc, m.ref); } catch (e) { pre = { ok: false, error: e.message }; } }
+    if (ctx.SMOKE && c.preselect && m.ref && st.wc && !st.wc.isDestroyed()) { try { pre = await bridge.slotSelect(st.wc, m.ref); } catch (e) { pre = { ok: false, error: e.message }; } }
     if (st !== run) return;
     st.preselected = pre;
     const w = ctx.win();
@@ -186,7 +204,13 @@ function createSlotMonitor(ctx) {
     return null;
   }
 
-  return { start, stop, status, check, refreshWaitTimes, clearHistory };
+  async function readNow() {
+    if (!st.running) return { ok: false, error: 'Start watching your visa tab first.', status: status() };
+    if (st.busy || st.wc.isLoading()) return { ok: false, error: 'The page is loading or a read is already in progress. Try again shortly.', status: status() };
+    await check('manual');
+    return { ok: true, status: status() };
+  }
+  return { start, stop, status, check, readNow, watching: (id) => st.running && st.tabId === id, refreshWaitTimes, clearHistory };
 }
 
 module.exports = { createSlotMonitor };
