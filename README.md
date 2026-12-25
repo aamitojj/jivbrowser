@@ -327,9 +327,9 @@ See [CHANGELOG.md](CHANGELOG.md) for details.
   - VFS India biometrics preparation, checklists and letter templates.
 - **US visa slot finder (India).**
   - It only reads the calendar page you opened and logged into yourself. It's **off by default**, with a Terms of Use warning: the scheduling site prohibits bots and limits logins, and the US Mission in India cancelled about 2,000 bot-made appointments in March 2025.
-  - Passive mode doesn't reload anything. Optional auto-refresh needs your acknowledgement and uses a 15-minute minimum interval, jitter, backoff and a daily cap.
+  - The guided workspace includes DS-160 and scheduling links, date and city preferences, a live status panel, recent activity, and phone notification settings. It reads the calendar you load yourself; automatic site reload is disabled in production.
   - It stops on any captcha, "Access limitation" or account warning.
-  - On a match you get a notification and a sound, the window comes to the front, and the date is pre-selected. **You** click confirm.
+  - On a matching visible date you can get a notification and sound, the window comes to the front, and optional date pre-selection is off by default. **You** verify availability and click confirm. Unverified city/type and unreadable calendars are not reported as matching slots.
   - It never auto-books, never solves captchas, and uses no hidden APIs, multiple accounts or proxies. An optional webhook or Telegram alert (encrypted token) carries no personal data.
 - **Page capture & analysis.**
   - Full-page capture with the live values, including iframes and shadow DOM, built up into a multi-page application record.
@@ -451,7 +451,7 @@ The installer is built with native `makensis` (3.x) from `build/installer.nsi`. 
 - Drag-and-drop works over the chat dock and UI, but not over the web page area.
 - Record/replay is recommended in the research doc but not implemented.
 - The DS-160, IRCC, ESTA and scheduling field maps and the calendar parser were tested only on local mock pages, not on the live sites. The live sites may differ.
-- Using the slot monitor's auto-refresh may still breach the scheduling site's Terms of Use. That's your decision; passive mode is the safer choice.
+- The scheduling provider restricts automated access. The slot finder reads manually loaded pages and does not automatically reload the live scheduling website. Check provider rules before using page-reading tools; if access is restricted, stop using the finder.
 - Auto-lock uses a PIN only. Windows Hello isn't implemented.
 - The agent's guard uses heuristics, so prompt injection can't be fully ruled out. Review every page.
 
