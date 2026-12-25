@@ -150,15 +150,15 @@ async function openUsCa() {
 // ---------- slot finder ----------
 let slotStatusView = null;
 aib.on('slots:status', (s) => { if (slotStatusView && document.body.contains(slotStatusView.node)) slotStatusView.render(s); });
+aib.on('tabs:update', () => { if (slotStatusView && document.body.contains(slotStatusView.node) && !$('#modal').hidden) slotStatusView.updateTabs(); });
 
 async function openSlots() {
-  const [cfgR, initial] = await Promise.all([aib.invoke('slots:config'), aib.invoke('slots:status')]);
+  const [cfgR, initial, initialTabs] = await Promise.all([aib.invoke('slots:config'), aib.invoke('slots:status'), aib.invoke('slots:tabs')]);
   let c = cfgR.config;
   const root = el('div', { class: 'visa-journey' });
   const status = el('div', { class: 'visa-status', role: 'status', 'aria-live': 'polite' });
   const error = el('div', { class: 'visa-error', role: 'alert', hidden: true });
   const tell = (message = '') => { error.textContent = message; error.hidden = !message; };
-  const openSite = (url) => { closeModal(); navigate(url); };
   const field = (title, input) => el('label', { class: 'visa-field' }, el('span', { text: title }), input);
   const from = el('input', { type: 'date', value: c.from || '' });
   const to = el('input', { type: 'date', value: c.to || '' });
@@ -187,7 +187,6 @@ async function openSlots() {
     el('p',{class:'note',text:'Optional: enter a date you saw on a public tracker or applicant report. Never paste credentials or personal details. This is not live availability.'}),
     el('div',{class:'visa-fields'},field('City',reportCity),field('Appointment type',reportKind),field('Reported appointment date (optional)',reportDate),field('When the source saw it (your local time)',reportSeen),field('Source type',reportSource)),
     el('div',{class:'visa-links'},reportSave,reportClear),reportMsg);
-  const preselect = el('input', { type: 'checkbox', checked: false });
   const sound = el('input', { type: 'checkbox', checked: c.sound });
   const desktop = el('input', { type: 'checkbox', checked: c.desktop });
   const toggle = (input, label) => el('label', { class: 'visa-option' }, input, el('span', { text: label }));
@@ -199,9 +198,32 @@ async function openSlots() {
   const syncPhone = () => { phoneFields.hidden = phone.value === 'none'; url.parentElement.hidden = phone.value !== 'webhook'; chat.parentElement.hidden = token.parentElement.hidden = phone.value !== 'telegram'; };
   phone.addEventListener('change', syncPhone); syncPhone();
   const advanced = el('details', { class: 'visa-advanced' }, el('summary', { text: 'Notification preferences' }),
-    el('div', { class: 'visa-options' }, toggle(sound, 'Sound'), toggle(desktop, 'Desktop alerts'), toggle(preselect, 'Pre-select a matching date (review yourself)')),
+    el('div', { class: 'visa-options' }, toggle(sound, 'Sound'), toggle(desktop, 'Desktop alerts')),
     field('Phone alerts', phone), phoneFields, el('p', { class: 'note', text: 'Alerts include the appointment type, city and date only.' }));
-  const start = el('button', { class: 'visa-action primary', text: 'Start watching this tab' });
+  const start = el('button', { class: 'visa-action primary', text: 'Start watching selected tab' });
+  const read = el('button', { class: 'visa-action', text: 'Read calendar now' });
+  const focusVisa = el('button', { class: 'visa-action', text: 'Return to visa tab' });
+  const openPortal = el('button', { class: 'visa-action', text: 'Open scheduling portal' });
+  const selectTab = el('select', { 'aria-label': 'Choose a visa scheduling tab' });
+  const tabNote = el('p', { class: 'note', 'aria-live': 'polite' });
+  let availableTabs = initialTabs, tabRequest = 0;
+  function renderTabs() {
+    const previous = Number(selectTab.value);
+    const chosen = (last.running && availableTabs.find(t => t.id === last.tabId)) || availableTabs.find(t => t.id === previous) || availableTabs.find(t => t.id === last.tabId) || availableTabs.find(t => t.active) || availableTabs.find(t => !t.sleeping) || availableTabs[0];
+    selectTab.replaceChildren(...(availableTabs.length ? availableTabs.map((t,i)=>el('option',{value:t.id,text:`Tab ${i+1} · ${t.host}${t.active?' · active':''}${t.sleeping?' · sleeping':''}${t.verification?' · verification required':''}`})) : [el('option',{value:'',text:'No official scheduling tab open'})]));
+    if(chosen) selectTab.value=String(chosen.id);
+    const t = availableTabs.find(x=>x.id===Number(selectTab.value));
+    tabNote.textContent = t?.verification ? 'Complete verification yourself before starting.' : t?.sleeping ? 'Return to this tab to wake it, then sign in yourself.' : t?.loading ? 'Wait for the portal to finish loading.' : t ? 'Linked to this browser tab. No AI provider or API key needed.' : 'Open the official scheduling portal to connect a tab.';
+    selectTab.disabled = busy || last.running || !availableTabs.length;
+    start.disabled = busy || last.running || !t || t.sleeping || t.loading || t.verification;
+    focusVisa.disabled = busy || !t;
+    openPortal.disabled = busy;
+    read.disabled = busy || !last.running || !!t?.loading;
+  }
+  async function updateTabs() {
+    const request=++tabRequest;
+    try { const list=await aib.invoke('slots:tabs'); if(request===tabRequest) { availableTabs=list; renderTabs(); } } catch { /* tab list may change while window closes */ }
+  }
   const stop = el('button', { class: 'visa-action', text: 'Stop' });
   const save = el('button', { class: 'visa-action', text: 'Save preferences' });
   let busy = false; let last = initial;
@@ -225,8 +247,11 @@ async function openSlots() {
   }
   function renderStatus(s) {
     last = s; status.textContent = '';
+    const stages = { starting:['Connecting','Wait for the first local read.'],loading:['Page loading','Wait for the website to finish loading.'],logged_out:['Sign-in required','Sign in on the official site yourself, then restart.'],challenge:['Verification required','Complete the verification yourself. Jiv will not bypass it.'],payment:['Payment step may be visible','Check the fee or receipt on the official portal. Jiv never pays for you.'],application:['Application details may be visible','Review your DS-160 and application details yourself.'],confirmation:['Confirmation or summary may be visible','Verify the appointment status yourself; Jiv has not booked anything.'],ofc_step:['Biometrics step may be visible','Choose your city and open the calendar on the portal.'],interview_step:['Interview step may be visible','Choose your city and open the calendar on the portal.'],ofc_calendar:['Biometrics calendar','Visible selectable dates are being checked.'],interview_calendar:['Interview calendar','Visible selectable dates are being checked.'],both_calendars:['OFC and interview calendars','Review both dates and times on the portal.'],no_slots:['No appointments shown','Search again only as permitted by the official site.'],unreadable:['Could not read this page','Availability is unknown. Review the page yourself.'],unknown:['Portal stage unknown','Open the OFC or interview calendar yourself.'],error:['Portal error','Follow the site guidance and try again later.'] };
+    const stage = stages[s.stage];
     const headline = s.running ? (s.lastResult === 'no_slots' ? 'No appointments shown' : s.lastResult === 'no_match' ? 'No matching dates yet' : s.lastResult === 'no_calendar' ? 'Open the appointment calendar' : s.lastResult === 'unreadable' ? 'Calendar could not be read' : s.lastResult === 'unverified' ? 'Date needs manual verification' : 'Watching your open page') : s.stopKind === 'found' ? 'Matching date seen' : s.stopKind === 'unverified' ? 'Date needs manual verification' : 'Ready to watch';
     status.append(el('div', { class: 'visa-status-top' }, el('span', { class: 'visa-dot' + (s.running ? ' live' : '') }), el('b', { text: headline })));
+    if (stage && (s.running || ['logged_out','challenge','error','unreadable'].includes(s.stage))) status.append(el('p', { class:'visa-stage', text: stage[0]+' — '+stage[1] }));
     if (s.stoppedReason && !s.running) status.append(el('p', { text: s.stoppedReason }));
     if (s.running && s.lastResult === 'no_calendar') status.append(el('p', { text: 'Navigate to the OFC or interview calendar. Jiv only reads dates displayed in this tab.' }));
     if (s.lastResult === 'unverified') status.append(el('p', { text: 'A date is visible, but Jiv cannot verify its city or appointment type. Review it on the official page.' }));
@@ -237,9 +262,10 @@ async function openSlots() {
     if (s.calendars?.length) status.append(el('p', { class: 'note', text: s.calendars.map((x) => `${x.location || 'City unknown'}: ${x.count} visible selectable date(s)`).join(' · ') }));
     if (s.log?.length) status.append(el('details', {}, el('summary', { text: 'Recent activity' }), el('ul', {}, s.log.slice(0, 6).map((l) => el('li', { text: new Date(l.t).toLocaleTimeString() + ' ' + l.msg })))));
     renderInsights(s.insights);
-    start.disabled = busy || !!s.running; save.disabled = busy || !!s.running; stop.disabled = busy || !s.running; reportSave.disabled = reportClear.disabled = busy || !!s.running;
+    renderTabs(); save.disabled = busy || !!s.running; stop.disabled = busy || !s.running; reportSave.disabled = reportClear.disabled = busy || !!s.running;
   }
-  slotStatusView = { node: status, render: renderStatus };
+  slotStatusView = { node: status, render: renderStatus, updateTabs };
+  selectTab.onchange = renderTabs;
   async function persist() {
     const selected = posts.filter((x) => x.input.checked).map((x) => x.p);
     if (!selected.length) throw new Error('Choose at least one city.');
@@ -248,7 +274,7 @@ async function openSlots() {
     if (earlierOnly.checked && !currentInterview.value) throw new Error('Enter your existing interview date before filtering earlier dates.');
     if (phone.value === 'webhook' && !/^https:\/\//i.test(url.value.trim())) throw new Error('Enter a valid HTTPS webhook URL.');
     if (phone.value === 'telegram' && (!chat.value.trim() || (!token.value.trim() && !cfgR.hasTelegramToken))) throw new Error('Enter your Telegram chat ID and bot token.');
-    c = await aib.invoke('slots:save', { mode: 'passive', acknowledged: false, posts: selected, from: from.value, to: to.value, wantOfc: ofc.checked, wantInterview: interview.checked, planning:{visa:visaType.value,groupSize:Number(groupSize.value),currentInterview:currentInterview.value,earlierOnly:earlierOnly.checked,maxGap:Number(maxGap.value),reports}, preselect: preselect.checked, sound: sound.checked, desktop: desktop.checked, webhook: { kind: phone.value, url: url.value.trim(), chatId: chat.value.trim() } });
+    c = await aib.invoke('slots:save', { mode: 'passive', acknowledged: false, posts: selected, from: from.value, to: to.value, wantOfc: ofc.checked, wantInterview: interview.checked, planning:{visa:visaType.value,groupSize:Number(groupSize.value),currentInterview:currentInterview.value,earlierOnly:earlierOnly.checked,maxGap:Number(maxGap.value),reports}, preselect: false, sound: sound.checked, desktop: desktop.checked, webhook: { kind: phone.value, url: url.value.trim(), chatId: chat.value.trim() } });
     if (token.value.trim() && phone.value === 'telegram') { await aib.invoke('slots:setTelegramToken', token.value.trim()); token.value = ''; cfgR.hasTelegramToken = true; token.placeholder = 'Token already saved'; }
   }
   async function act(fn) { if (busy) return; busy = true; tell(); renderStatus(last); try { await fn(); } catch (e) { tell(cleanErr(e)); } finally { busy = false; renderStatus(last); } }
@@ -265,18 +291,21 @@ async function openSlots() {
     try { await persist(); reportMsg.textContent='Public sightings cleared.'; renderStatus(await aib.invoke('slots:status')); }
     catch(e) { reports=previous; throw e; }
   });
-  start.onclick = () => act(async () => { await persist(); const r = await aib.invoke('slots:start', { mode: 'passive' }); if (!r.ok) throw new Error(r.error); renderStatus(r.status); closeModal(); sys('Jiv is watching your calendar. Open the Slot Finder to view status or stop.'); });
+  start.onclick = () => act(async () => { const tabId=Number(selectTab.value); if(!tabId) throw new Error('Choose an official scheduling tab.'); await persist(); const r = await aib.invoke('slots:start', { mode: 'passive', tabId }); if (!r.ok) throw new Error(r.error); renderStatus(r.status); sys('Jiv is reading the selected calendar locally. Return to the visa tab to navigate, or use Read calendar now.'); });
+  read.onclick = () => act(async () => { const r=await aib.invoke('slots:read'); renderStatus(r.status); if(!r.ok) throw new Error(r.error); });
+  focusVisa.onclick = () => act(async () => { const r=await aib.invoke('slots:focus',Number(selectTab.value)); if(!r.ok) throw new Error(r.error); closeModal(); });
+  openPortal.onclick = () => act(async () => { await aib.invoke('slots:open'); closeModal(); });
   stop.onclick = () => act(async () => renderStatus(await aib.invoke('slots:stop')));
   const step = (n, title, ...body) => el('section', { class: 'visa-step' }, el('div', { class: 'visa-step-head' }, el('span', { class: 'visa-num', text: n }), el('h3', { text: title })), ...body);
   root.append(el('div', { class: 'visa-hero' }, el('div', { class: 'visa-eyebrow', text: 'UNITED STATES · INDIA' }), el('h2', { text: 'Your US visa journey' }), el('p', { text: 'Prepare your application, then find a date that works for you.' })),
     step('1', 'Prepare your application', el('p', { text: 'Complete and submit DS-160, sign in to the scheduling portal, pay the applicable fee and open your appointment calendar.' }),
-      el('div', { class: 'visa-links' }, el('button', { text: 'Open DS-160 ↗', onclick: () => openSite('https://ceac.state.gov/genniv/') }), el('button', { text: 'Open visa scheduling ↗', onclick: () => openSite('https://www.usvisascheduling.com/') }))),
+      el('div', { class: 'visa-links' }, el('button', { text: 'Open DS-160 ↗', onclick: () => openPublic('https://ceac.state.gov/genniv/') }), el('button', { text: 'Open visa scheduling ↗', onclick: () => openPortal.click() }))),
     step('2', 'Choose your preferences', el('div',{class:'visa-fields'},field('Visa category',visaType),field('Applicants in group',groupSize),field('Existing interview date (optional)',currentInterview),field('Preferred maximum OFC/interview gap (days)',maxGap)),toggle(earlierOnly,'Only alert for interviews earlier than existing date'),el('div', { class: 'visa-options' }, ...posts.map((x) => toggle(x.input, x.p))),
       el('div', { class: 'visa-fields' }, field('Earliest date (optional)', from), field('Latest date (optional)', to)),
       el('div', { class: 'visa-options' }, toggle(ofc, 'OFC / Biometrics'), toggle(interview, 'Consular interview')), advanced, save),
-    step('3','Compare dates and sightings',el('p',{text:'Compare published estimates across your selected cities, record public sightings or review dates observed on your own calendar. Save preferences to update this view.'}),insights,reportForm),
-    step('4', 'Watch the calendar', el('p', { text: 'Enable Jiv AI-assisted mode, stay signed in and load the calendar yourself. Jiv reads displayed dates without refreshing the website or booking an appointment.' }), status,
-      el('div', { class: 'visa-links' }, start, stop)), error,
+    step('3', 'Connected visa calendar', el('p', { text: 'Sign in and open the calendar yourself. The local finder keeps reading only the linked tab while you browse elsewhere, without AI or automatic website requests.' }), field('Linked scheduling tab', selectTab), tabNote, el('div',{class:'visa-links'},openPortal,focusVisa), status,
+      el('div', { class: 'visa-links' }, start, read, stop)), error,
+    step('4','Compare dates and sightings',el('p',{text:'Compare published estimates across your selected cities, record public sightings or review dates observed on your own calendar. Save preferences to update this view.'}),insights,reportForm),
     el('p', { class: 'visa-foot', text: 'The scheduling site restricts automated access. Jiv does not bypass verification, refresh the official site automatically, reserve a slot or guarantee one. Confirm dates and times yourself.' }));
   renderStatus(initial);
   openModal('US visa appointment finder', root);
