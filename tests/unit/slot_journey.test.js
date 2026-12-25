@@ -28,12 +28,12 @@ function fakeMonitor(bridge, fetchFn=fetch) {
   vm.runInNewContext(source, { module: mod, require: (p) => p === 'electron' ? { Notification: { isSupported: () => false } } : p === '../shared/slots' ? slots : bridge, setTimeout, clearTimeout, URL, Date, AbortSignal, fetch:fetchFn });
   const wc = new EventEmitter();
   let url = 'https://www.usvisascheduling.com/calendar';
-  let reloads = 0;
-  Object.assign(wc, { getURL: () => url, isDestroyed: () => false, isLoading: () => false, reload: () => reloads++ });
+  let reloads = 0; let paused=false; let destroyed=false;
+  Object.assign(wc, { getURL: () => url, isDestroyed: () => destroyed, isLoading: () => false, reload: () => reloads++ });
   const settings = { slots: c };
   const events = [];
-  const mon = mod.exports.createSlotMonitor({ store: { getSettings: () => settings, saveSettings: () => {} }, activeTab: () => ({ id: 1, view: { webContents: wc } }), win: () => null, send: (ch, data) => events.push({ ch, data }), activateTab: () => {} });
-  return { mon, wc, setURL: (u) => { url = u; }, reloads: () => reloads, events };
+  const mon = mod.exports.createSlotMonitor({ store: { getSettings: () => settings, saveSettings: () => {} }, getTab: (id) => id === 1 ? ({id:1,view:{webContents:wc}}) : null, isPaused:()=>paused, activeTab: () => ({ id: 1, view: { webContents: wc } }), win: () => null, send: (ch, data) => events.push({ ch, data }), activateTab: () => {} });
+  return { mon, wc, setURL: (u) => { url = u; }, reloads: () => reloads, pause:()=>{paused=true;}, destroy:()=>{destroyed=true;wc.emit('destroyed');}, events };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 test('production rejects auto reload; passive mode detects without reloading', async () => {
@@ -171,4 +171,66 @@ test('new public refresh and clear-history IPC handlers are explicitly allowed b
    assert.ok(main.includes("handle('"+route+"'"));
    assert.ok(preload.includes("'"+route+"'"));
  }
+});
+
+test('official tab scope uses HTTPS, exact trusted suffix and no credentials', () => {
+  assert.equal(slots.schedulingHost('https://www.usvisascheduling.com/en-US/'), 'www.usvisascheduling.com');
+  for (const url of ['http://www.usvisascheduling.com','https://usvisascheduling.com.evil.test','https://evil.test/?usvisascheduling.com','https://x:y@usvisascheduling.com','https://usvisascheduling.com:9000','file:///usvisascheduling.com']) assert.equal(slots.schedulingHost(url),null,url);
+  assert.equal(slots.sanitize({preselect:true}).preselect,false);
+  assert.equal(slots.sanitize({preselect:true},{testMode:true}).preselect,true);
+});
+test('local journey stage is indicative, with verification and calendar evidence taking priority', () => {
+  assert.equal(slots.journeyStage({text:'Payment options'}),'payment');
+  assert.equal(slots.journeyStage({title:'Appointment confirmation'}),'confirmation');
+  assert.equal(slots.journeyStage({text:'DS-160 confirmation number'}),'application');
+  assert.equal(slots.journeyStage({text:'Schedule OFC'}),'ofc_step');
+  assert.equal(slots.journeyStage({text:'Schedule OFC',hasCaptcha:true}),'challenge');
+  assert.equal(slots.journeyStage({hasLogin:true}),'logged_out');
+  assert.equal(slots.journeyStage({readable:false}),'unreadable');
+  assert.equal(slots.journeyStage({text:'Payment options'},{calendars:[calendar('Delhi','interview','2027-02-28')]}),'interview_calendar');
+  assert.equal(slots.journeyStage({}, {readable:true,calendars:[],noSlots:true}),'no_slots');
+});
+test('Normal mode permits dedicated slot IPC without enabling agent or AI requests', () => {
+  const mode=require('../../src/shared/aiMode');
+  for(const ch of ['slots:start','slots:stop','slots:read','slots:tabs','slots:open','slots:focus','slots:refreshWaitTimes']) assert.equal(mode.requiresAssisted(ch,[]),false,ch);
+  for(const ch of ['chat:send','agent:start','agent:scan','agent:fill','capture:analyze']) assert.equal(mode.requiresAssisted(ch,[]),true,ch);
+  const main=fs.readFileSync(path.join(__dirname,'../../src/main/main.js'),'utf8');
+  const off=main.slice(main.indexOf('function onAiOff()'), main.indexOf('// ---------------- human-verification pause'));
+  assert.doesNotMatch(off,/slotMon\.stop/);
+  assert.match(main,/busyTab: .*slotMon\?\.watching/);
+  const preload=fs.readFileSync(path.join(__dirname,'../../src/preload/ui-preload.js'),'utf8');
+  for(const route of ['slots:tabs','slots:open','slots:focus','slots:read']) { assert.ok(preload.includes(route)); assert.ok(main.includes("handle('"+route+"'")); }
+});
+test('explicit tab choice, manual local read, and invalid selection preserve the existing watcher', async () => {
+  const x=fakeMonitor({probe:async()=>({title:'Application details'}),slotScan:async()=>({calendars:[],readable:true})});
+  assert.equal(x.mon.start({tabId:1}).ok,true); await flush();
+  assert.equal(x.mon.status().stage,'application');
+  assert.equal(x.mon.start({tabId:99}).ok,false);
+  assert.equal(x.mon.watching(1),true);
+  const r=await x.mon.readNow(); assert.equal(r.ok,true); assert.equal(r.status.checks,2); assert.equal(x.reloads(),0);
+  x.mon.stop(); assert.equal((await x.mon.readNow()).ok,false);
+});
+test('same-URL navigation invalidates a pending old calendar response', async () => {
+  let release;
+  const x=fakeMonitor({probe:async()=>({}),slotScan:()=>new Promise(r=>{release=r;})});
+  x.mon.start(); await flush();
+  x.wc.emit('did-start-navigation',{url:'https://www.usvisascheduling.com/calendar',isMainFrame:true});
+  release({calendars:[calendar('Delhi','interview','2027-02-28')],readable:true});
+  await flush();
+  assert.equal(x.mon.status().lastResult,'loading');
+  assert.equal(x.events.filter(e=>e.ch==='slots:found').length,0);
+  x.mon.stop();
+});
+test('watcher closes immediately on external navigation or browser crash', async () => {
+  const make=()=>fakeMonitor({probe:async()=>({}),slotScan:async()=>({calendars:[],readable:true})});
+  const a=make(); a.mon.start(); await flush();
+  a.wc.emit('did-start-navigation',{url:'https://example.org',isMainFrame:true});
+  assert.equal(a.mon.status().stopKind,'left_site'); assert.equal(a.wc.listenerCount('did-start-navigation'),0);
+  const b=make(); b.mon.start(); await flush(); b.destroy(); assert.equal(b.mon.status().stopKind,'tab_closed');
+  const d=make(); d.mon.start(); await flush(); d.pause(); await d.mon.readNow(); assert.equal(d.mon.status().stopKind,'paused');
+});
+test('missing top-frame probe is unreadable and does not trigger calendar scan', async () => {
+  let scans=0;
+  const x=fakeMonitor({probe:async()=>({readable:false}),slotScan:async()=>{scans++; return {calendars:[]};}});
+  x.mon.start(); await flush(); assert.equal(x.mon.status().lastResult,'unreadable'); assert.equal(scans,0); x.mon.stop();
 });
