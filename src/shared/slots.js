@@ -94,23 +94,27 @@ function inQuietHours(cfg, d = new Date()) {
 }
 
 const CHALLENGE = [
-  [/access limitation/i, 'The site shows "Access limitation" (automation detected). Remove extensions and wait at least 24 hours.'],
+  [/access limitation/i, 'The site reports an access limitation. Stop using the finder on this page and follow the scheduling provider’s instructions.'],
   [/login not allowed|prohibited use of automation|automat(ed|ion) (access|tools?) (is )?(detected|prohibited)/i, 'The site blocked the login for suspected automation.'],
-  [/too many (requests|attempts|logins)|rate limit|exceeded the (number|limit)/i, 'The site reports too many requests/logins.'],
+  [/too many (?:login |sign[- ]?in )?(requests|attempts|logins)|rate limit|exceeded the (number|limit)/i, 'The site reports too many requests/logins.'],
   [/verify (that )?you are (a )?human|are you a robot|unusual (traffic|activity)|security check|i'?m not a robot|cloudflare/i, 'A human-verification challenge appeared.'],
-  [/account (has been )?(suspended|locked|blocked)|scheduling privileges/i, 'The site reports an account restriction.'],
+  [/account (?:has been |is )?(?:temporarily |permanently )?(suspended|locked|blocked)|scheduling privileges/i, 'The site reports an account restriction.'],
+  [/\baccess (?:is )?denied\b|\b(?:your )?request (?:was |has been |is )?blocked\b|\b403\s+forbidden\b|\b429\s+too many requests\b/i, 'The scheduling provider denied or restricted access. Jiv has stopped.'],
 ];
 
 /**
- * Classify the state of the watched page. probe = {hasCaptcha, text, url, hasLogin}
- * Returns {state: ok|challenge|logged_out|error, reason}
+ * Classify visible page text/title and a matching main-frame HTTP status, if available.
+ * Security or authentication signals take priority over any calendar data.
  */
 function classify(probe = {}) {
-  const text = String(probe.text || '');
+  const title = String(probe.title || '').trim().slice(0, 500);
+  const text = title + '\n' + String(probe.text || '').slice(0, 5000);
+  const status = Number(probe.httpStatus) || 0;
   if (probe.hasCaptcha) return { state: 'challenge', reason: 'A CAPTCHA is on the page. Solve it yourself; the watcher has stopped.' };
+  if ([403, 429, 451].includes(status) || /^(?:HTTP\s+)?(?:403|429|451)(?:\s|$)/i.test(title)) return { state: 'challenge', reason: 'The scheduling provider denied or restricted access. Jiv has stopped.' };
   for (const [re, why] of CHALLENGE) if (re.test(text)) return { state: 'challenge', reason: why };
-  if (probe.hasLogin || /\b(sign in|log ?in) to (continue|your account)|session (has )?expired|you have been (signed|logged) out/i.test(text)) return { state: 'logged_out', reason: 'You are signed out. Sign in yourself, then resume.' };
-  if (/\b(403|429|500|502|503)\b.*(error|forbidden|unavailable)|service unavailable|bad gateway/i.test(text)) return { state: 'error', reason: 'The site returned an error page.' };
+  if (status === 401 || probe.hasLogin || /\b(sign[- ]?in|log[- ]?in) (?:to (?:continue|your account)|required|again)|session (?:has )?(?:expired|timed out)|you have been (signed|logged) out|\b401\s+unauthorized\b/i.test(text)) return { state: 'logged_out', reason: 'You are signed out. Sign in yourself, then resume.' };
+  if (status >= 400 && status < 600 || /^(?:HTTP\s+)?[45]\d\d(?:\s|$)/.test(title) || /\b(?:404|500|502|503|504)\b.*(?:error|not found|unavailable|timeout)|service unavailable|bad gateway|gateway timeout/i.test(text)) return { state: 'error', reason: 'The site returned an error page.' };
   return { state: 'ok' };
 }
 
