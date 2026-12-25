@@ -55,8 +55,10 @@ async function extractPage(wc) {
 }
 
 async function fillPage(wc, items) {
-  const replies = await broadcast(wc, 'fill', { items }, 30000);
-  return replies.flatMap((r) => (Array.isArray(r.result) ? r.result : []));
+  const replies = await broadcast(wc, 'fill', { items }, 30000, true);
+  const results = replies.flatMap((r) => (Array.isArray(r.result) ? r.result : []));
+  const seen = new Set(results.map(r => r.fid));
+  return [...results, ...items.filter(i => !seen.has(i.fid)).map(i => ({ fid: i.fid, ok: false, error: 'field frame unavailable; scan again' }))];
 }
 async function clickButton(wc, bid) {
   const replies = await broadcast(wc, 'click', { bid });
