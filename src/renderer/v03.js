@@ -165,6 +165,28 @@ async function openSlots() {
   const posts = cfgR.posts.map((p) => ({ p, input: el('input', { type: 'checkbox', checked: c.posts.includes(p) }) }));
   const ofc = el('input', { type: 'checkbox', checked: c.wantOfc });
   const interview = el('input', { type: 'checkbox', checked: c.wantInterview });
+  const plan = c.planning || {};
+  const visaTypes = ['B1/B2','F/M/J','H/L/O/P/Q','C/D','Interview waiver'];
+  const visaType = el('select', {}, visaTypes.map((v)=>el('option',{value:v,selected:v===(plan.visa||'B1/B2'),text:v})));
+  const groupSize = el('input',{type:'number',min:1,max:20,value:plan.groupSize||1});
+  const currentInterview = el('input',{type:'date',value:plan.currentInterview||''});
+  const maxGap = el('input',{type:'number',min:1,max:60,value:plan.maxGap||14});
+  const earlierOnly = el('input',{type:'checkbox',checked:!!plan.earlierOnly});
+  let reports = [...(plan.reports||[])];
+  const insights = el('div',{class:'visa-insights'});
+  const openPublic = async (url) => { await aib.invoke('tabs:new',url); closeModal(); };
+  const reportCity = el('select',{},cfgR.posts.map((p)=>el('option',{value:p,text:p})));
+  const reportKind = el('select',{},[['ofc','Biometrics / OFC'],['interview','Interview'],['unknown','Unspecified']].map(([value,text])=>el('option',{value,text})));
+  const reportSource = el('select',{},['Community tracker','Applicant report','Other public source'].map((x)=>el('option',{value:x,text:x})));
+  const reportDate = el('input',{type:'date'});
+  const reportSeen = el('input',{type:'datetime-local'});
+  const reportMsg = el('p',{class:'note','aria-live':'polite'});
+  const reportSave = el('button',{text:'Save public sighting'});
+  const reportClear = el('button',{text:'Clear public sightings'});
+  const reportForm = el('details',{class:'visa-advanced'},el('summary',{text:'Record a public or community sighting'}),
+    el('p',{class:'note',text:'Optional: enter a date you saw on a public tracker or applicant report. Never paste credentials or personal details. This is not live availability.'}),
+    el('div',{class:'visa-fields'},field('City',reportCity),field('Appointment type',reportKind),field('Reported appointment date (optional)',reportDate),field('When the source saw it (your local time)',reportSeen),field('Source type',reportSource)),
+    el('div',{class:'visa-links'},reportSave,reportClear),reportMsg);
   const preselect = el('input', { type: 'checkbox', checked: false });
   const sound = el('input', { type: 'checkbox', checked: c.sound });
   const desktop = el('input', { type: 'checkbox', checked: c.desktop });
@@ -183,6 +205,24 @@ async function openSlots() {
   const stop = el('button', { class: 'visa-action', text: 'Stop' });
   const save = el('button', { class: 'visa-action', text: 'Save preferences' });
   let busy = false; let last = initial;
+  function renderInsights(data) {
+    insights.textContent = '';
+    if (!data) return;
+    const ist = (ms) => new Date(ms).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
+    const estimate = (x) => x==null?'Not published': x==='<0.5'?'Under 0.5 month':x+' months';
+    const waits = el('div',{class:'visa-waits'},...data.waits.map((r)=>el('div',{class:'visa-wait'},el('b',{text:r.post}),el('strong',{text:estimate(r.estimate)}),r.visitorAverage?el('span',{class:'note',text:'Previous average: '+r.visitorAverage}):null)));
+    insights.append(el('h4',{text:'Official wait-time comparison · '+data.plan.visa}),
+      el('p',{class:'note',text:'Published '+data.asOf+(data.cached?' · Retrieved from official page':' · Bundled snapshot')+' · '+(data.stale?'Older than 35 days — check the source for an update.':'Monthly estimate, not a real-time slot.')+' Interview-waiver availability is not included.'}),waits,
+      el('div',{class:'visa-links'},el('button',{text:'Refresh published estimates',disabled:busy,onclick:()=>act(async()=>{ const r=await aib.invoke('slots:refreshWaitTimes'); renderStatus(r.status); if(!r.ok) throw new Error(r.error); sys('Published visa estimates refreshed.'); })}),el('button',{text:'Official wait-time page ↗',onclick:()=>openPublic(data.source)}),el('button',{text:'Community activity ↗',onclick:()=>openPublic('https://checkvisaslots.com/visa-slots-info/in/')})),
+      el('h4',{text:'Your public sightings'}),data.reports.length?el('div',{class:'visa-signal-list'},data.reports.slice(0,8).map((r)=>el('div',{class:'visa-result'},el('strong',{text:r.post+' · '+(r.kind==='ofc'?'OFC':r.kind==='interview'?'Interview':'Unspecified')}),el('span',{text:(r.date||'No date reported')+' · '+r.freshness+' · '+r.ageMin+' min old'}),el('small',{text:r.source+' · '+ist(r.at)+' · Unverified'})))):el('p',{class:'note',text:'No matching public sightings saved. Open the public activity source or add a report below.'}),
+      el('h4',{text:'Private calendar history'}),el('p',{class:'note',text:'Dates observed on your calendar, labelled with the visa category you selected. They may no longer be available. Shown for up to 30 days and stored only on this device.'}),
+      el('button',{text:'Clear local history',disabled:busy||last.running,onclick:()=>act(async()=>{ renderStatus(await aib.invoke('slots:clearHistory')); sys('Local calendar history cleared.'); })}),
+      data.history.length?el('div',{class:'visa-signal-list'},data.history.slice(0,8).map((r)=>el('div',{class:'visa-result'},el('strong',{text:r.date}),el('span',{text:r.post+' · '+r.kind+' · '+ist(r.at)})))):el('p',{class:'note',text:'No matching calendar sightings yet.'}),
+      el('h4',{text:'Possible same-city OFC + interview combinations'}),
+      el('p',{class:'note',text:'Uses only separately observed dates from the last hour, not public reports. This is a planning aid, not confirmation that both appointments can be booked together. Confirm timing and group capacity on the official portal.'}),
+      data.pairs.length?el('div',{class:'visa-signal-list'},data.pairs.map((r)=>el('div',{class:'visa-result'},el('strong',{text:r.post+' · '+r.gap+' day gap'}),el('span',{text:'OFC '+r.ofc+' → Interview '+r.interview}),el('small',{text:(r.daysEarlier>0?r.daysEarlier+' days earlier than existing interview · ':'')+'Older sighting '+r.ageMin+' min ago · Unconfirmed pair'})))):el('p',{class:'note',text:'No recent compatible date pair recorded. Check both calendar stages manually.'}));
+    if(data.plan.groupSize>1) insights.append(el('p',{class:'visa-foot',text:'Group of '+data.plan.groupSize+': Jiv cannot infer seats for every applicant from a date alone. Only the official portal can confirm group availability.'}));
+  }
   function renderStatus(s) {
     last = s; status.textContent = '';
     const headline = s.running ? (s.lastResult === 'no_slots' ? 'No appointments shown' : s.lastResult === 'no_match' ? 'No matching dates yet' : s.lastResult === 'no_calendar' ? 'Open the appointment calendar' : s.lastResult === 'unreadable' ? 'Calendar could not be read' : s.lastResult === 'unverified' ? 'Date needs manual verification' : 'Watching your open page') : s.stopKind === 'found' ? 'Matching date seen' : s.stopKind === 'unverified' ? 'Date needs manual verification' : 'Ready to watch';
@@ -196,7 +236,8 @@ async function openSlots() {
     if (s.webhook && !s.webhook.ok) status.append(el('p', { class: 'visa-error', text: 'Phone notification failed. Check notification settings.' }));
     if (s.calendars?.length) status.append(el('p', { class: 'note', text: s.calendars.map((x) => `${x.location || 'City unknown'}: ${x.count} visible selectable date(s)`).join(' · ') }));
     if (s.log?.length) status.append(el('details', {}, el('summary', { text: 'Recent activity' }), el('ul', {}, s.log.slice(0, 6).map((l) => el('li', { text: new Date(l.t).toLocaleTimeString() + ' ' + l.msg })))));
-    start.disabled = busy || !!s.running; save.disabled = busy || !!s.running; stop.disabled = busy || !s.running;
+    renderInsights(s.insights);
+    start.disabled = busy || !!s.running; save.disabled = busy || !!s.running; stop.disabled = busy || !s.running; reportSave.disabled = reportClear.disabled = busy || !!s.running;
   }
   slotStatusView = { node: status, render: renderStatus };
   async function persist() {
@@ -204,24 +245,38 @@ async function openSlots() {
     if (!selected.length) throw new Error('Choose at least one city.');
     if (!ofc.checked && !interview.checked) throw new Error('Choose biometrics or interview.');
     if (from.value && to.value && from.value > to.value) throw new Error('The start date must be on or before the end date.');
+    if (earlierOnly.checked && !currentInterview.value) throw new Error('Enter your existing interview date before filtering earlier dates.');
     if (phone.value === 'webhook' && !/^https:\/\//i.test(url.value.trim())) throw new Error('Enter a valid HTTPS webhook URL.');
     if (phone.value === 'telegram' && (!chat.value.trim() || (!token.value.trim() && !cfgR.hasTelegramToken))) throw new Error('Enter your Telegram chat ID and bot token.');
-    c = await aib.invoke('slots:save', { mode: 'passive', acknowledged: false, posts: selected, from: from.value, to: to.value, wantOfc: ofc.checked, wantInterview: interview.checked, preselect: preselect.checked, sound: sound.checked, desktop: desktop.checked, webhook: { kind: phone.value, url: url.value.trim(), chatId: chat.value.trim() } });
+    c = await aib.invoke('slots:save', { mode: 'passive', acknowledged: false, posts: selected, from: from.value, to: to.value, wantOfc: ofc.checked, wantInterview: interview.checked, planning:{visa:visaType.value,groupSize:Number(groupSize.value),currentInterview:currentInterview.value,earlierOnly:earlierOnly.checked,maxGap:Number(maxGap.value),reports}, preselect: preselect.checked, sound: sound.checked, desktop: desktop.checked, webhook: { kind: phone.value, url: url.value.trim(), chatId: chat.value.trim() } });
     if (token.value.trim() && phone.value === 'telegram') { await aib.invoke('slots:setTelegramToken', token.value.trim()); token.value = ''; cfgR.hasTelegramToken = true; token.placeholder = 'Token already saved'; }
   }
   async function act(fn) { if (busy) return; busy = true; tell(); renderStatus(last); try { await fn(); } catch (e) { tell(cleanErr(e)); } finally { busy = false; renderStatus(last); } }
-  save.onclick = () => act(async () => { await persist(); sys('Visa preferences saved.'); });
+  save.onclick = () => act(async () => { await persist(); renderStatus(await aib.invoke('slots:status')); sys('Visa preferences saved.'); });
+  reportSave.onclick = () => act(async () => {
+    const at = new Date(reportSeen.value).getTime();
+    if(!Number.isFinite(at)||at>Date.now()||Date.now()-at>30*86400000) throw new Error('Enter the source observation time, within the past 30 days and not in the future.');
+    reports = [{ post:reportCity.value, visa:visaType.value, kind:reportKind.value, source:reportSource.value, date:reportDate.value, at },...reports];
+    try { await persist(); reports=[...(c.planning?.reports||[])]; reportMsg.textContent='Sighting saved locally as unverified.'; renderStatus(await aib.invoke('slots:status')); }
+    catch(e) { reports.shift(); throw e; }
+  });
+  reportClear.onclick = () => act(async () => {
+    const previous = reports; reports=[];
+    try { await persist(); reportMsg.textContent='Public sightings cleared.'; renderStatus(await aib.invoke('slots:status')); }
+    catch(e) { reports=previous; throw e; }
+  });
   start.onclick = () => act(async () => { await persist(); const r = await aib.invoke('slots:start', { mode: 'passive' }); if (!r.ok) throw new Error(r.error); renderStatus(r.status); closeModal(); sys('Jiv is watching your calendar. Open the Slot Finder to view status or stop.'); });
   stop.onclick = () => act(async () => renderStatus(await aib.invoke('slots:stop')));
   const step = (n, title, ...body) => el('section', { class: 'visa-step' }, el('div', { class: 'visa-step-head' }, el('span', { class: 'visa-num', text: n }), el('h3', { text: title })), ...body);
   root.append(el('div', { class: 'visa-hero' }, el('div', { class: 'visa-eyebrow', text: 'UNITED STATES · INDIA' }), el('h2', { text: 'Your US visa journey' }), el('p', { text: 'Prepare your application, then find a date that works for you.' })),
     step('1', 'Prepare your application', el('p', { text: 'Complete and submit DS-160, sign in to the scheduling portal, pay the applicable fee and open your appointment calendar.' }),
       el('div', { class: 'visa-links' }, el('button', { text: 'Open DS-160 ↗', onclick: () => openSite('https://ceac.state.gov/genniv/') }), el('button', { text: 'Open visa scheduling ↗', onclick: () => openSite('https://www.usvisascheduling.com/') }))),
-    step('2', 'Choose your preferences', el('div', { class: 'visa-options' }, ...posts.map((x) => toggle(x.input, x.p))),
+    step('2', 'Choose your preferences', el('div',{class:'visa-fields'},field('Visa category',visaType),field('Applicants in group',groupSize),field('Existing interview date (optional)',currentInterview),field('Preferred maximum OFC/interview gap (days)',maxGap)),toggle(earlierOnly,'Only alert for interviews earlier than existing date'),el('div', { class: 'visa-options' }, ...posts.map((x) => toggle(x.input, x.p))),
       el('div', { class: 'visa-fields' }, field('Earliest date (optional)', from), field('Latest date (optional)', to)),
       el('div', { class: 'visa-options' }, toggle(ofc, 'OFC / Biometrics'), toggle(interview, 'Consular interview')), advanced, save),
-    step('3', 'Watch the calendar', el('p', { text: 'Enable Jiv AI-assisted mode, stay signed in and load the calendar yourself. Jiv reads displayed dates without refreshing the website or booking an appointment.' }), status,
-      el('div', { class: 'visa-links' }, start, stop), error),
+    step('3','Compare dates and sightings',el('p',{text:'Compare published estimates across your selected cities, record public sightings or review dates observed on your own calendar. Save preferences to update this view.'}),insights,reportForm),
+    step('4', 'Watch the calendar', el('p', { text: 'Enable Jiv AI-assisted mode, stay signed in and load the calendar yourself. Jiv reads displayed dates without refreshing the website or booking an appointment.' }), status,
+      el('div', { class: 'visa-links' }, start, stop)), error,
     el('p', { class: 'visa-foot', text: 'The scheduling site restricts automated access. Jiv does not bypass verification, refresh the official site automatically, reserve a slot or guarantee one. Confirm dates and times yourself.' }));
   renderStatus(initial);
   openModal('US visa appointment finder', root);
