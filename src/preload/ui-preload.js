@@ -17,7 +17,7 @@ const INVOKE = new Set(['itr:fill', 'itr:status', 'aimode:get', 'aimode:set', 'c
   'providers:bulkAdd', 'providers:revealKey', 'providers:setTier', 'aiFeatures:get', 'aiFeatures:save', // v0.13 keys: bulk paste, Show, Free/Paid label, per-feature defaults
   'trading:kiteStatus', 'trading:kiteSaveKeys', 'trading:kiteLogin', 'trading:kiteTest', 'trading:kiteLogout', 'trading:kiteClearKeys', 'trading:kitePublicIp',
   'mascot:set', 'mascot:reset', 'usca:info', 'usca:checkTick', 'usca:ticks',
-  'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status', 'slots:refreshWaitTimes', 'slots:clearHistory',
+  'slots:config', 'slots:save', 'slots:setTelegramToken', 'slots:start', 'slots:stop', 'slots:status', 'slots:tabs', 'slots:open', 'slots:focus', 'slots:read', 'slots:refreshWaitTimes', 'slots:clearHistory',
   'capture:page', 'capture:record', 'capture:new', 'capture:arm', 'capture:analyze', 'capture:export', 'capture:pickFolder', 'capture:import', 'capture:refillPlan',
   'agent:start', 'agent:stop', 'agent:pause', 'agent:resume', 'agent:respond', 'agent:status', 'agent:allowDomains', 'audit:list', 'audit:clear',
   'lock:status', 'lock:set', 'lock:unlock', 'lock:now', 'lock:touch', 'upload:prepare', 'upload:pick',
