@@ -84,13 +84,16 @@ async function capturePage(wc) {
 }
 async function syncAttrs(wc) { await broadcast(wc, 'syncAttrs', {}, 4000); }
 async function probe(wc, { sameOriginOnly = false } = {}) {
-  const replies = await broadcast(wc, 'probe', {}, 4000, sameOriginOnly);
+  const replies = await broadcast(wc, 'probe', { slotOnly: sameOriginOnly }, 4000, sameOriginOnly);
   const res = replies.map((r) => r.result).filter(Boolean);
-  const top = res.find((r) => r.isTop) || (!sameOriginOnly && res[0]) || { url: wc.getURL(), text: '', hasCaptcha: false };
-  return { ...top, readable: !!res.find((r) => r.isTop), hasCaptcha: res.some((r) => r.hasCaptcha) || replies.some((r) => r.result && !r.result.isTop && /captcha|turnstile/i.test(r.result.url)), appId: res.map((r) => r.appId).find(Boolean) || null };
+  const primary = sameOriginOnly ? replies.find((r) => r.frame === wc.mainFrame && r.result?.isTop)?.result : res.find((r) => r.isTop);
+  const top = primary || (!sameOriginOnly && res[0]) || { url: wc.getURL(), text: '', hasCaptcha: false };
+  return { ...top, readable: !!primary, hasCaptcha: res.some((r) => r.hasCaptcha) || replies.some((r) => r.result && !r.result.isTop && /captcha|turnstile/i.test(r.result.url)), appId: res.map((r) => r.appId).find(Boolean) || null };
 }
 async function slotScan(wc) {
   const replies = await broadcast(wc, 'slotScan', {}, 4000, true);
+  const primary = replies.find(r => r.frame === wc.mainFrame && Array.isArray(r.result?.calendars));
+  if (!primary) return { calendars: [], noSlots: false, readable: false };
   const cals = []; let noSlots = false; let readable = false;
   for (const r of replies) if (r.result && Array.isArray(r.result.calendars)) {
     readable = true;
