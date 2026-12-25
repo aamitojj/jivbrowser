@@ -240,7 +240,7 @@ async function fillSelect2(el, item) {
   const container = el.nextElementSibling && el.nextElementSibling.classList.contains('select2') ? el.nextElementSibling : null;
   const rendered = () => clean((container && container.querySelector('.select2-selection__rendered') || {}).textContent || '');
   const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-  if (!opt) return { fid: item.fid, ok: false, error: 'option not found' };
+  if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) return { fid: item.fid, ok: false, error: 'option not found' };
   const label = clean(opt.textContent);
   nativeSet(el, opt.value); fire(el, 'input'); fire(el, 'change');
   let ok = await waitFor(() => !container || normT(rendered()).includes(normT(label)), 600);
@@ -383,7 +383,7 @@ function extract() {
         g = { fid: idFor(el, 'g'), kind: 'radio', name: el.name, label: glabel || legend || el.name, section: legend, options: [], value: '', required: el.required, _els: [] };
         radios.set(key, g); fields.push(g);
       }
-      g.options.push({ value: el.value, label: labelFor(el) || el.value });
+      g.options.push({ value: el.value, label: labelFor(el) || el.value, disabled: el.disabled || el.matches(':disabled') });
       g._els.push(idFor(el, 'r'));
       if (el.checked) g.value = el.value;
       continue;
@@ -395,7 +395,7 @@ function extract() {
       disabled: !!el.disabled, readOnly: !!el.readOnly, maxLength: el.maxLength > 0 ? el.maxLength : undefined, pattern: el.getAttribute('pattern') || '',
       section: sectionFor(el), value: kind === 'checkbox' ? String(el.checked) : kind === 'contenteditable' ? clean(el.textContent) : (kind === 'password' ? '' : String(el.value || '').slice(0, 300)),
     };
-    if (kind === 'select') f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent) })).filter((o) => o.label || o.value);
+    if (kind === 'select') f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent), disabled: o.disabled || !!o.closest('optgroup[disabled]') })).filter((o) => o.label || o.value);
     if (widget) f.widget = widget;
     if (kind === 'combobox' && el.tagName !== 'INPUT') {
       f.value = clean(displayText(el)).slice(0, 300);
@@ -432,12 +432,19 @@ async function fillOne(item) {
     return { fid: item.fid, ok: false, error: 'element not found (page changed?) - scan again' };
   }
   const kind = kindOf(el);
+  const widget = widgetOf(el, kind);
+  const unavailable = (node) => node.disabled || node.matches(':disabled') || !!node.closest('[aria-disabled="true"],[inert]');
+  if (!kind || ['password', 'file'].includes(kind) || el.type === 'hidden' || (kind !== 'radio' && unavailable(el)) || (el.readOnly && widget !== 'datepicker')) {
+    return { fid: item.fid, ok: false, error: 'field is now protected, disabled or read-only; scan again' };
+  }
+  if (!isVisible(el) && !['radio', 'checkbox'].includes(kind) && widget !== 'select2') return { fid: item.fid, ok: false, error: 'field is no longer visible; scan again' };
+  let expected = String(item.value);
   try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
   if (kind === 'radio') {
     const name = el.name; const scope = el.form || el.getRootNode();
     const group = name ? [...scope.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`)] : [el];
     const target = group.find((r) => r.value === item.value) || group.find((r) => clean(labelFor(r)).toLowerCase() === String(item.value).toLowerCase());
-    if (!target) return { fid: item.fid, ok: false, error: 'option not found' };
+    if (!target || unavailable(target)) return { fid: item.fid, ok: false, error: 'option unavailable' };
     if (!target.checked) target.click();
     highlight(target.closest('label') || target, item.state || 'filled');
     return { fid: item.fid, ok: target.checked };
@@ -448,7 +455,6 @@ async function fillOne(item) {
     highlight(el, item.state || 'filled');
     return { fid: item.fid, ok: el.checked === want };
   }
-  const widget = widgetOf(el, kind);
   if (widget === 'select2') { const r = await fillSelect2(el, item); highlight(el.nextElementSibling || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
   if (widget === 'aria-combobox' || widget === 'mat-select') { const r = await fillAriaCombobox(el, item); highlight(el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
   if (widget === 'react-select') { const r = await fillReactSelect(el, item); highlight(reactSelectRoot(el) || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
@@ -457,7 +463,8 @@ async function fillOne(item) {
   fire(el, 'focus', FocusEvent); fire(el, 'focusin', FocusEvent);
   if (kind === 'select') {
     const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-    if (!opt) { highlight(el, 'failed'); return { fid: item.fid, ok: false, error: 'option not found' }; }
+    if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) { highlight(el, 'failed'); return { fid: item.fid, ok: false, error: 'option not found' }; }
+    expected = String(opt.value);
     nativeSet(el, opt.value);
     fire(el, 'input'); fire(el, 'change');
   } else if (kind === 'contenteditable') {
@@ -478,9 +485,9 @@ async function fillOne(item) {
   }
   fire(el, 'blur', FocusEvent); fire(el, 'focusout', FocusEvent);
   const got = kind === 'contenteditable' ? el.textContent : el.value;
-  const ok = kind === 'combobox' ? true : String(got) === String(item.value) || (kind === 'select');
+  const ok = el.isConnected && String(got) === expected;
   highlight(el, ok ? (item.state || 'filled') : 'failed');
-  return { fid: item.fid, ok, actual: kind === 'select' ? el.value : undefined, error: ok ? undefined : `page changed the value to "${String(got).slice(0, 60)}" (format?)` };
+  return { fid: item.fid, ok, actual: kind === 'select' ? el.value : undefined, error: ok ? undefined : 'page did not retain the requested value; review and scan again' };
 }
 
 const STYLE = { filled: '#16a34a', review: '#f59e0b', failed: '#dc2626', focus: '#2563eb' };
@@ -502,7 +509,8 @@ async function fill(items) {
   filling = true;
   const results = [];
   try {
-    for (const it of items) { results.push(await fillOne(it)); await sleep(40); }
+    for (const it of items) { if (!String(it.fid).startsWith(FRAME_TOKEN + ':')) continue;
+      try { results.push(await fillOne(it)); } catch { results.push({ fid: it.fid, ok: false, error: 'field could not be filled; review and scan again' }); } await sleep(40); }
   } finally { setTimeout(() => { filling = false; }, 500); }
   return results;
 }
