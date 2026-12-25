@@ -132,9 +132,12 @@ function createSlotMonitor(ctx) {
     const current = () => st === run && run.running && run.generation === generation && !run.wc.isDestroyed() && !run.wc.isLoading() && run.wc.getURL() === watchedUrl && !(ctx.isPaused && ctx.isPaused(run.tabId));
     run.busy = true;
     try {
-      const p = await bridge.probe(run.wc, { sameOriginOnly: true });
+      // Inspect only the browser's already-observed response; never make an additional portal request.
+      const httpStatus = ctx.responseStatus ? ctx.responseStatus(run.wc) : 0;
+      const headerState = slots.classify({ httpStatus });
+      const p = headerState.state === 'ok' ? { ...await bridge.probe(run.wc, { sameOriginOnly: true }), httpStatus } : { httpStatus, readable: false };
       if (!current()) return;
-      const cls = slots.classify(p || {}); const verdict = cls.state;
+      const cls = slots.classify(p); const verdict = cls.state;
       st.checks++; st.lastCheck = Date.now(); st.lastResult = verdict; st.stage = slots.journeyStage(p);
       if (verdict === 'challenge') { attention(`${cls.reason} Jiv stopped watching and will not solve or bypass it. Do not restart for a while.`); return stop(`Stopped: ${cls.reason}`, 'challenge'); }
       if (verdict === 'logged_out') { attention('You are logged out of the scheduling site. Jiv stopped watching. Log in yourself, then start again.'); return stop('Stopped: login page.', 'logged_out'); }
@@ -143,6 +146,12 @@ function createSlotMonitor(ctx) {
       st.failures = 0;
       const scan = await bridge.slotScan(run.wc);
       if (!current()) return;
+      // No dates or history from a missing, partial or contradictory read.
+      if (!scan || scan.readable === false || !Array.isArray(scan.calendars)) {
+        run.lastResult = run.stage = 'unreadable'; run.calendars = []; run.noSlots = false;
+        if (why !== 'dom') log('Calendar could not be read; availability is unknown.');
+        return pub();
+      }
       const c = cfg();
       const today = ctx.SMOKE ? undefined : slots.indiaDate();
       const matches = slots.findMatches(scan.calendars, c, { today });
