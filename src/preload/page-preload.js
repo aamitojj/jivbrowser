@@ -584,8 +584,9 @@ function syncAttrs() {
   return { synced: n };
 }
 const APP_ID = /\b(AA00[A-Z0-9]{6})\b/;
-function probe() {
-  const text = clean(document.body ? document.body.innerText : '').slice(0, 5000);
+function probe({ slotOnly = false } = {}) {
+  const bodyText = document.body ? document.body.innerText : '';
+  const text = slotOnly ? String(bodyText).replace(/\s+/g, ' ').trim().slice(0, 5000) : clean(bodyText);
   const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],.g-recaptcha,.h-captcha,.cf-turnstile,[data-sitekey],img[id*="captcha" i],input[name*="captcha" i]');
   const pw = [...document.querySelectorAll('input[type=password]')].some(isVisible);
   const m = APP_ID.exec(text);
@@ -620,7 +621,10 @@ function calLocation(box) {
   return '';
 }
 function slotCandidate(cell) {
-  const disabled = '[disabled],[aria-disabled="true"],[hidden],[inert],.ui-state-disabled,.ui-datepicker-unselectable,.ui-datepicker-other-month,.disabled,.unavailable,.booked,.sold-out,[data-available="false"]';
+  for (let n = cell; n; n = n.parentElement) {
+    if (Number(getComputedStyle(n).opacity) === 0) return false;
+  }
+  const disabled = '[disabled],[aria-disabled="true"],[aria-hidden="true"],[hidden],[inert],.ui-state-disabled,.ui-datepicker-unselectable,.ui-datepicker-other-month,.disabled,.unavailable,.booked,.sold-out,[data-available="false"]';
   return isVisible(cell) && !cell.closest(disabled) && !cell.closest('button[type="submit"],input[type="submit"]') &&
     !/\b(unavailable|not available|no appointments|sold out|fully booked|disabled)\b/i.test(cell.getAttribute('aria-label') || '');
 }
@@ -692,7 +696,7 @@ ipcRenderer.on('aib:cmd', async (_e, msg) => {
       case 'focus': result = msg.args.fid.startsWith(FRAME_TOKEN + ':') ? focusField(msg.args.fid) : null; break;
       case 'capture': result = capture(); break;
       case 'syncAttrs': result = syncAttrs(); break;
-      case 'probe': result = probe(); break;
+      case 'probe': result = probe(msg.args); break;
       case 'slotScan': result = slotScan(); break;
       case 'slotSelect': result = msg.args.ref.startsWith(FRAME_TOKEN + ':') ? await slotSelect(msg.args.ref) : null; break;
       case 'scroll': result = window === window.top ? scrollBy(msg.args && msg.args.dy) : null; break;
