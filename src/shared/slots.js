@@ -3,7 +3,7 @@
  * US visa appointment slot watcher logic (India). Pure functions, unit-tested.
  * Jiv Browser only reads the calendar page the user has open in their own logged-in tab.
  * It never books, never solves captchas, never calls hidden/internal APIs, never uses several
- * accounts or proxies. Automatic refresh is OFF by default because the scheduling site's Terms of
+ * accounts or proxies. Production automatic refresh is disabled because the scheduling site's Terms of
  * Use prohibit automated access (see usca.BOT_POLICY).
  */
 const POSTS = [
@@ -17,14 +17,14 @@ const SCHED_HOSTS = /(^|\.)(usvisascheduling\.com|ustraveldocs\.com|usvisa-info\
 
 const DEFAULTS = {
   enabled: false,
-  mode: 'passive', // 'passive' = only parse pages you load yourself; 'auto' = also reload the tab on a slow timer (opt-in)
+  mode: 'passive', // 'passive' = only parse pages you load yourself; 'auto' = legacy smoke-test settings (not available on live pages)
   acknowledged: false, // user accepted the ToS warning for 'auto'
   intervalMin: 30, minIntervalMin: 15, jitter: 0.3, maxChecksPerDay: 24, maxBackoffMin: 240,
   quietStart: '', quietEnd: '', // e.g. '00:30'..'05:00' local time: no auto reloads
   posts: ['NEW DELHI', 'MUMBAI', 'CHENNAI', 'HYDERABAD', 'KOLKATA'],
   from: '', to: '', // ISO dates
   wantOfc: true, wantInterview: true,
-  preselect: true, sound: true, desktop: true,
+  preselect: false, sound: true, desktop: true,
   webhook: { kind: 'none', url: '', chatId: '' }, // kind: none | webhook | telegram (token kept in encrypted secrets)
 };
 
@@ -82,7 +82,11 @@ function classify(probe = {}) {
   return { state: 'ok' };
 }
 
-const isIso = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+const isIso = (s) => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + 'T00:00:00Z');
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+};
 function inRange(date, from, to) { return isIso(date) && (!from || date >= from) && (!to || date <= to); }
 function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 
@@ -91,17 +95,21 @@ function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(
  * Returns matching slots sorted by date; OFC slots must be ≥1 day before the earliest wanted interview date when both are known.
  */
 function findMatches(calendars = [], cfg = DEFAULTS, { interviewDate } = {}) {
-  const out = [];
+  const out = []; const seen = new Set();
   for (const c of calendars) {
     const post = postFor(c.location) || null;
-    if (post && cfg.posts.length && !cfg.posts.includes(post)) continue;
+    if (!post || !cfg.posts.includes(post)) continue;
     const kind = c.kind || 'unknown';
+    if (!['ofc', 'interview'].includes(kind)) continue;
     if (kind === 'ofc' && !cfg.wantOfc) continue;
     if (kind === 'interview' && !cfg.wantInterview) continue;
     for (const d of c.dates || []) {
       if (!inRange(d.date, cfg.from, cfg.to)) continue;
       if (kind === 'ofc' && interviewDate && d.date > addDays(interviewDate, -1)) continue;
-      out.push({ kind, post: post || c.location || '', date: d.date, ref: d.ref || null, calendar: c.id || null });
+      const key = `${post}|${kind}|${d.date}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ kind, post, date: d.date, ref: d.ref || null, calendar: c.id || null });
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));
@@ -122,4 +130,13 @@ function budget(b = {}, now = new Date()) {
 /** Message for phone notifications: no personal data, only post/date. */
 function notifyText(m) { return `Jiv Browser: US visa ${m.kind === 'ofc' ? 'OFC/biometrics' : m.kind === 'interview' ? 'interview' : ''} slot seen at ${m.post || 'your post'} on ${m.date}. Open Jiv Browser and confirm it yourself.`.replace(/\s+/g, ' '); }
 
-module.exports = { POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
+function calendarState(scan, matches) {
+  if (!scan || scan.readable === false) return 'unreadable';
+  if (matches.length) return 'found';
+  if (scan.calendars?.some((c) => c.dates?.length && (!postFor(c.location) || !['ofc','interview'].includes(c.kind)))) return 'unverified';
+  if (scan.noSlots) return 'no_slots';
+  if (!scan.calendars?.length) return 'no_calendar';
+  return 'no_match';
+}
+
+module.exports = { calendarState, POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
