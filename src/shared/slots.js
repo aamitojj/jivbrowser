@@ -15,6 +15,36 @@ const POSTS = [
 ];
 const SCHED_HOSTS = /(^|\.)(usvisascheduling\.com|ustraveldocs\.com|usvisa-info\.com)$/i;
 
+const PORTAL_URL = 'https://www.usvisascheduling.com/';
+
+/** Restrict reads to authenticated-provider HTTPS origins, without URL credentials or custom ports. */
+function schedulingHost(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port && SCHED_HOSTS.test(u.hostname) ? u.hostname : null;
+  } catch { return null; }
+}
+
+/** Return a small local stage code, never page text, IDs or account information. */
+function journeyStage(probe = {}, scan = null) {
+  const state = classify(probe).state;
+  if (state !== 'ok') return state;
+  if (probe.readable === false) return 'unreadable';
+  const kinds = new Set((scan?.calendars || []).map(c => c.kind));
+  if (kinds.has('ofc') && kinds.has('interview')) return 'both_calendars';
+  if (kinds.has('ofc')) return 'ofc_calendar';
+  if (kinds.has('interview')) return 'interview_calendar';
+  if (scan?.noSlots) return 'no_slots';
+  const title = String(probe.title || '');
+  const text = String(probe.text || '');
+  if (/appointment confirmation|appointment summary/i.test(title) || /\bappointment confirmation\b/i.test(text)) return 'confirmation';
+  if (/\b(payment options|payment method|pay (the |your )?(visa|mrv) fee|fee receipt|payment receipt)\b/i.test(title+' '+text)) return 'payment';
+  if (/\b(ds-160 confirmation number|application details|applicant details|new application)\b/i.test(title+' '+text)) return 'application';
+  if (/\b(ofc appointment|biometrics appointment|schedule ofc)\b/i.test(title+' '+text)) return 'ofc_step';
+  if (/\b(consular appointment|schedule interview|interview appointment)\b/i.test(title+' '+text)) return 'interview_step';
+  return scan?.readable === false ? 'unreadable' : 'unknown';
+}
+
 const DEFAULTS = {
   enabled: false,
   mode: 'passive', // 'passive' = only parse pages you load yourself; 'auto' = legacy smoke-test settings (not available on live pages)
@@ -38,7 +68,8 @@ function sanitize(cfg = {}, { testMode = false } = {}) {
   c.jitter = Math.min(0.5, Math.max(0.1, Number(c.jitter) || DEFAULTS.jitter));
   c.maxChecksPerDay = Math.min(48, Math.max(1, Math.round(Number(c.maxChecksPerDay) || DEFAULTS.maxChecksPerDay)));
   c.posts = (Array.isArray(c.posts) ? c.posts : []).filter((p) => POSTS.some((x) => x.id === p));
-  if (!['passive', 'auto'].includes(c.mode)) c.mode = 'passive';
+  if (!['passive', 'auto'].includes(c.mode) || !testMode) c.mode = 'passive';
+  if (!testMode) c.preselect = false; // live scheduling is strictly read-only
   if (c.mode === 'auto' && !c.acknowledged) c.mode = 'passive';
   if (!['none', 'webhook', 'telegram'].includes(c.webhook.kind)) c.webhook.kind = 'none';
   if (c.webhook.kind === 'webhook' && !/^https:\/\//i.test(c.webhook.url) && !(testMode && /^http:\/\/127\.0\.0\.1/.test(c.webhook.url))) c.webhook.kind = 'none';
@@ -284,4 +315,4 @@ function slotInsights(cfg, history, now = Date.now(), cachedSnapshot = null) {
   return { waits, asOf, source:WAIT_SOURCE, cached:!!snapshot, ageDays, stale:ageDays>35, reports, history:rows.slice(0,20), pairs:pairs.slice(0,8), plan:p };
 }
 
-module.exports = { cleanWaitSnapshot, parseOfficialWaitHtml, WAIT_COLUMNS, WAIT_SOURCE, WAIT_AS_OF, cleanPlan, cleanHistory, recordHistory, slotInsights, indiaDate, calendarState, POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
+module.exports = { PORTAL_URL, schedulingHost, journeyStage, cleanWaitSnapshot, parseOfficialWaitHtml, WAIT_COLUMNS, WAIT_SOURCE, WAIT_AS_OF, cleanPlan, cleanHistory, recordHistory, slotInsights, indiaDate, calendarState, POSTS, DEFAULTS, SCHED_HOSTS, postFor, sanitize, nextDelayMs, inQuietHours, classify, findMatches, inRange, addDays, pairingNote, budget, notifyText };
