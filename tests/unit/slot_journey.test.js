@@ -28,12 +28,12 @@ function fakeMonitor(bridge, fetchFn=fetch) {
   vm.runInNewContext(source, { module: mod, require: (p) => p === 'electron' ? { Notification: { isSupported: () => false } } : p === '../shared/slots' ? slots : bridge, setTimeout, clearTimeout, URL, Date, AbortSignal, fetch:fetchFn });
   const wc = new EventEmitter();
   let url = 'https://www.usvisascheduling.com/calendar';
-  let reloads = 0; let paused=false; let destroyed=false;
+  let reloads = 0; let paused=false; let destroyed=false; let responseStatus=0;
   Object.assign(wc, { getURL: () => url, isDestroyed: () => destroyed, isLoading: () => false, reload: () => reloads++ });
   const settings = { slots: c };
   const events = [];
-  const mon = mod.exports.createSlotMonitor({ store: { getSettings: () => settings, saveSettings: () => {} }, getTab: (id) => id === 1 ? ({id:1,view:{webContents:wc}}) : null, isPaused:()=>paused, activeTab: () => ({ id: 1, view: { webContents: wc } }), win: () => null, send: (ch, data) => events.push({ ch, data }), activateTab: () => {} });
-  return { mon, wc, setURL: (u) => { url = u; }, reloads: () => reloads, pause:()=>{paused=true;}, destroy:()=>{destroyed=true;wc.emit('destroyed');}, events };
+  const mon = mod.exports.createSlotMonitor({ store: { getSettings: () => settings, saveSettings: () => {} }, getTab: (id) => id === 1 ? ({id:1,view:{webContents:wc}}) : null, isPaused:()=>paused, responseStatus:()=>responseStatus, activeTab: () => ({ id: 1, view: { webContents: wc } }), win: () => null, send: (ch, data) => events.push({ ch, data }), activateTab: () => {} });
+  return { mon, wc, setURL: (u) => { url = u; }, reloads: () => reloads, pause:()=>{paused=true;}, setStatus:(status)=>{responseStatus=status;}, destroy:()=>{destroyed=true;wc.emit('destroyed');}, events };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 test('production rejects auto reload; passive mode detects without reloading', async () => {
@@ -233,4 +233,69 @@ test('missing top-frame probe is unreadable and does not trigger calendar scan',
   let scans=0;
   const x=fakeMonitor({probe:async()=>({readable:false}),slotScan:async()=>{scans++; return {calendars:[]};}});
   x.mon.start(); await flush(); assert.equal(x.mon.status().lastResult,'unreadable'); assert.equal(scans,0); x.mon.stop();
+});
+
+test('security/availability classification handles title-only blocks, HTTP status, expiry and outages', () => {
+  const cases = [
+    [{hasCaptcha:true},'challenge'], [{text:'Access limitation'},'challenge'],
+    [{text:'Your account has been blocked'},'challenge'], [{text:'Too many login attempts'},'challenge'],
+    [{title:'Access Denied'},'challenge'], [{title:'403 Forbidden'},'challenge'], [{title:'429'},'challenge'],
+    [{text:'Your account has been temporarily suspended'},'challenge'], [{title:'Request blocked'},'challenge'],
+    [{httpStatus:403},'challenge'], [{httpStatus:429},'challenge'], [{httpStatus:451},'challenge'],
+    [{httpStatus:401},'logged_out'], [{text:'Your session has timed out'},'logged_out'],
+    [{title:'Sign-in required',text:'Please sign in again'},'logged_out'],
+    [{title:'503 Service Unavailable'},'error'], [{title:'504 Gateway Timeout'},'error'], [{httpStatus:500},'error'],
+    [{text:'There are no available appointments'},'ok'], [{title:'Interview calendar',httpStatus:200},'ok']
+  ];
+  for (const [probe,expected] of cases) assert.equal(slots.classify(probe).state,expected,JSON.stringify(probe));
+});
+test('HTTP denial and expiry stop before any calendar or page probe, even with stale dates', async () => {
+  for (const [http, expected] of [[403,'challenge'],[429,'challenge'],[401,'logged_out']]) {
+    let calls=0;
+    const x=fakeMonitor({probe:async()=>{calls++;return {};},slotScan:async()=>{calls++;return {readable:true,calendars:[calendar('Delhi','interview','2027-02-28')]};}});
+    x.setStatus(http);
+    x.mon.start(); await flush();
+    assert.equal(x.mon.status().stopKind,expected);
+    assert.equal(calls,0);
+    assert.equal(x.events.filter(e=>e.ch==='slots:found').length,0);
+  }
+});
+test('security title beats stale calendar, while contradictory unreadable payload never alerts or records', async()=>{
+  const a=fakeMonitor({probe:async()=>({title:'403 Forbidden',readable:true}),slotScan:async()=>({calendars:[calendar('Delhi','interview','2027-02-28')],readable:true})});
+  a.mon.start();await flush();assert.equal(a.mon.status().stopKind,'challenge');
+  assert.equal(a.events.filter(e=>e.ch==='slots:found').length,0);
+  const b=fakeMonitor({probe:async()=>({readable:true}),slotScan:async()=>({calendars:[calendar('Delhi','interview','2027-02-28')],readable:false})});
+  b.mon.start();await flush();assert.equal(b.mon.status().lastResult,'unreadable');
+  assert.equal(b.mon.status().insights.history.length,0);
+  assert.equal(b.events.filter(e=>e.ch==='slots:found').length,0);b.mon.stop();
+});
+test('bridge requires a successful top-frame read; same-origin child alone cannot yield availability',async()=>{
+  const ipcMain=new EventEmitter(); const mod={exports:{}};
+  const source=fs.readFileSync(path.join(__dirname,'../../src/main/bridge.js'),'utf8');
+  vm.runInNewContext(source,{module:mod,require:p=>p==='electron'?{ipcMain}:{isChallengeUrl:()=>false},setTimeout,clearTimeout,URL});
+  const url='https://www.usvisascheduling.com/calendar';
+  const frame=(result)=>({url,isDestroyed:()=>false,send(_ch,m){setImmediate(()=>ipcMain.emit('aib:res',{senderFrame:this},{reqId:m.reqId,result:result(m)}));}});
+  const top=frame(()=>null);
+  const child=frame(m=>m.cmd==='probe'?{url,isTop:true,text:'Interview calendar'}:{url,calendars:[calendar('Delhi','interview','2027-03-01')]});
+  top.framesInSubtree=[top,child];
+  const wc={mainFrame:top,getURL:()=>url};
+  assert.equal((await mod.exports.probe(wc,{sameOriginOnly:true})).readable,false);
+  const scan=await mod.exports.slotScan(wc);
+  assert.equal(scan.readable,false);assert.equal(scan.calendars.length,0);
+});
+test('preload source and bundle limit longer warning checks to slot-only probes and reject hidden ancestors',()=>{
+  for(const file of ['page-preload.js','page-preload.bundle.js']){
+    const source=fs.readFileSync(path.join(__dirname,'../../src/preload',file),'utf8');
+    const probe=source.slice(source.indexOf('function probe('),source.indexOf(file.endsWith('.bundle.js')?'var MONTHS':'const MONTHS',source.indexOf('function probe(')));
+    const window={};window.top=window;
+    const doc={body:{innerText:'x'.repeat(350)+' Access limitation'},title:'Calendar',querySelector:()=>null,querySelectorAll:()=>[]};
+    const p=vm.runInNewContext(probe+'\nprobe;', {document:doc,window,location:{href:'fixture'},clean:s=>s.slice(0,300),APP_ID:/AA00[A-Z0-9]{6}/,isVisible:()=>true});
+    assert.equal(p().text.length,300);assert.match(p({slotOnly:true}).text,/Access limitation/);
+    const candidate=source.slice(source.indexOf('function slotCandidate('),source.indexOf('/** Read visible selectable calendar dates',source.indexOf('function slotCandidate(')));
+    const fn=vm.runInNewContext(candidate+'\nslotCandidate;', {getComputedStyle:n=>({opacity:n.opacity}),isVisible:()=>true});
+    const parent={opacity:'0',parentElement:null};
+    const cell={opacity:'1',parentElement:parent,closest:()=>null,getAttribute:()=>''};
+    assert.equal(fn(cell),false);parent.opacity='1';assert.equal(fn(cell),true);
+    assert.match(candidate,/aria-hidden/);
+  }
 });
