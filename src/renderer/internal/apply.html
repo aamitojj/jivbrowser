@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JIV Apply</title><link rel="stylesheet" href="common.css"><link rel="stylesheet" href="apply.css"><link rel="stylesheet" href="hud.css"></head>
+<body><main class="apply-shell"><header><h1>JIV Apply</h1><p>Save your applicant details, track jobs and review form suggestions before filling.</p></header>
+<p id="message" role="status" aria-live="polite">Loading private workspace…</p>
+<section id="workspace" hidden>
+<section class="apply-panel"><h2>Applicant profile</h2><p>Stored locally with OS-backed encryption. Never sent to an AI provider by JIV Apply.</p><div id="profile" class="apply-grid"></div></section>
+<section class="apply-panel"><h2>Application tracker</h2><p>Record sponsorship evidence yourself; unknown is the default.</p><div id="jobs"></div><button id="add" type="button">Add job</button></section>
+<div class="apply-actions"><button id="save" type="button">Save changes</button><button id="reload" type="button">Reload saved data</button></div>
+<section class="apply-panel"><h2>Fill an application</h2><ol><li>Save your applicant profile.</li><li>Open the employer's HTTPS application page and enable AI-assisted mode.</li><li>Use the Job fill button, then select and review each suggested value.</li><li>Answer sponsorship, work authorisation and declarations yourself. Choose uploads individually and submit manually.</li></ol></section>
+</section></main><script src="apply.js"></script></body></html>
