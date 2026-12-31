@@ -78,6 +78,7 @@ const { createPopup } = require('./popup');
 const menus = require('./menus');
 const { createReader } = require('./reader');
 const { createItr } = require('./itr');
+const jobApply = require('./jobApply');
 const jivSearchLib = require('../shared/jivSearch');
 const { createJivSearchService } = require('./jivSearchService');
 const { createJivSearchHandlers } = require('./jivSearchHandlers');
@@ -1235,7 +1236,24 @@ async function scan() {
   return page;
 }
 
+let jobReview = null;
 async function plan({ instruction, mode } = {}) {
+  jobReview = null;
+  if (mode === 'job') {
+    const t = activeTab();
+    if (!t || !/^https:\/\//i.test(t.view.webContents.getURL())) throw new Error('Open an HTTPS job application page first.');
+    const { profile } = jobApply.createJobApply({ store, incognito: INCOGNITO }).get();
+    const page = await scan();
+    if (t !== activeTab() || page.url !== t.view.webContents.getURL()) throw new Error('The active page changed. Scan again.');
+    if (page.hasCaptcha || page.domain.level === 'danger' || page.domain.level === 'warn') throw new Error('Resolve the verification or domain warning yourself before using Job fill.');
+    const proposed = jobApply.suggestions(page.fields, profile);
+    jobReview = { t, page, ids: new Set(proposed.map(p => p.fid)) };
+    lastPlanKeys = new Map();
+    return { jobMode: true, plan: proposed, provider: 'JIV Apply · local matching', usedAI: false, warnings: [],
+      notes: 'Review each value. Sponsorship, eligibility and declarations are manual. Select the fields you want; JIV Apply never submits.',
+      unfilled: page.fields.filter(f => !f.value && !proposed.some(p => p.fid === f.fid)).map(f => ({ fid:f.fid,label:f.label,kind:f.kind,blocked:f.blocked })),
+      page: { url:page.url,title:page.title,hasCaptcha:page.hasCaptcha,finalButtons:page.buttons.filter(b => b.cls === 'final').map(b => b.text),navButtons:[] } };
+  }
   assertPageAi(activeTab(), 'form planning');
   const page = lastPage || await scan();
   const prov = mode === 'quick' ? null : activeProvider();
@@ -1283,6 +1301,12 @@ async function plan({ instruction, mode } = {}) {
 async function fill(items) {
   const t = activeTab(); if (!t) throw new Error('No tab');
   assertPageAi(t, 'form filling'); const tok = aiMode.token();
+  const isJob = Array.isArray(items) && items.some(i => i?.source === 'jiv-apply');
+  if (isJob) {
+    jobApply.createJobApply({ store, incognito: INCOGNITO }).get(); // re-check vault and privacy mode
+    if (!jobReview || jobReview.t !== t || jobReview.page !== lastPage || jobReview.page.url !== t.view.webContents.getURL() || items.some(i => i.source !== 'jiv-apply' || !jobReview.ids.has(i.fid))) throw new Error('The job form has changed. Run Job fill again.');
+    jobReview = null;
+  }
   const page = lastPage || await scan();
   // re-validate in main: the UI may have edited values
   const { ok, rejected } = safety.validatePlan(items, page.fields);
@@ -1295,7 +1319,7 @@ async function fill(items) {
   if (!aiMode.current(tok)) throw new aiModeLib.AiModeOffError('form filling');
   assertPageAi(t, 'form filling'); // a verification check that appeared meanwhile reports itself, not as "AI is off"
   const results = await bridge.fillPage(t.view.webContents, withState);
-  if (store.getSettings().useTemplates !== false) {
+  if (!isJob && store.getSettings().useTemplates !== false) {
     const filledOk = new Set(results.filter((r) => r.ok).map((r) => r.fid));
     const items = ok.filter((i) => filledOk.has(i.fid)).map((i) => ({ fid: i.fid, profileKey: i.profileKey || i.key || lastPlanKeys.get(i.fid) })).filter((i) => i.profileKey);
     if (items.length) store.saveTemplates(templates.remember(store.getTemplates(), page.url, page.fields, items));
@@ -1756,7 +1780,10 @@ function registerIpc() {
   handle('incognito:open', (url) => openIncognito(url));
   {
     const H = browserHandlers();
-    Object.assign(H, itrHandlers(), jivSearchHandlers(), torHandlers());
+    const apply = jobApply.createJobApply({ store, incognito: INCOGNITO });
+    Object.assign(H, itrHandlers(), jivSearchHandlers(), torHandlers(), {
+      'apply:get': () => apply.get(), 'apply:save': (a) => apply.save(a),
+    });
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
     internal.registerRouter({ isTab: isTabWc, handlers: H });
   }
