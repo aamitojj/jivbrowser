@@ -291,7 +291,7 @@ test('preload source and bundle limit longer warning checks to slot-only probes 
     const doc={body:{innerText:'x'.repeat(350)+' Access limitation'},title:'Calendar',querySelector:()=>null,querySelectorAll:()=>[]};
     const p=vm.runInNewContext(probe+'\nprobe;', {document:doc,window,location:{href:'fixture'},clean:s=>s.slice(0,300),APP_ID:/AA00[A-Z0-9]{6}/,isVisible:()=>true});
     assert.equal(p().text.length,300);assert.match(p({slotOnly:true}).text,/Access limitation/);
-    const candidate=source.slice(source.indexOf('function slotCandidate('),source.indexOf('/** Read visible selectable calendar dates',source.indexOf('function slotCandidate(')));
+    const candidate=source.slice(source.indexOf('function slotCandidate('),source.indexOf('function slotScan(',source.indexOf('function slotCandidate(')));
     const fn=vm.runInNewContext(candidate+'\nslotCandidate;', {getComputedStyle:n=>({opacity:n.opacity}),isVisible:()=>true});
     const parent={opacity:'0',parentElement:null};
     const cell={opacity:'1',parentElement:parent,closest:()=>null,getAttribute:()=>''};
