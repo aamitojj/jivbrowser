@@ -261,7 +261,11 @@ test('lock: PIN hash, lock/unlock, wrong PIN, cooldown', () => {
   const l = createLock(store);
   assert.ok(l.setPin({ pin: '12' }).error, 'too short');
   assert.ok(!l.setPin({ pin: '2468', enabled: true }).error);
-  assert.ok(!JSON.stringify(settings0).includes('2468'), 'PIN is not stored in clear');
+  // Random hex salts/hashes can contain the PIN digits by coincidence; verify the complete stored structure and derived hash instead.
+  const salt = settings0.lock.salt;
+  assert.match(salt, /^[0-9a-f]{32}$/);
+  const expectedHash = require('node:crypto').scryptSync('2468', Buffer.from(salt, 'hex'), 32).toString('hex');
+  assert.deepStrictEqual(settings0, { lock: { enabled: true, minutes: 10, salt, hash: expectedHash } }, 'only a salted scrypt hash and lock settings are stored, not the PIN');
   l.lockNow(); assert.ok(store.locked);
   assert.ok(l.unlock('1111').error);
   assert.ok(!l.unlock('2468').locked);
