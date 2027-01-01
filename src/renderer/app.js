@@ -118,7 +118,7 @@ function renderMode(m) {
   b.className = 'pill ' + (on ? 'mode-assisted' : 'mode-normal');
   b.textContent = on ? '✨ AI on' : '◯ Normal';
   b.setAttribute('aria-pressed', String(on));
-  b.title = on ? 'AI-assisted: Jiv answers when you ask. Click to switch to Normal (stops the agent, scans and the slot watcher).' : 'Normal browsing: Jiv AI is off. Click to turn on AI-assisted mode.';
+  b.title = on ? 'AI-assisted: Jiv answers when you ask. Click to switch to Normal (stops the agent and AI scans).' : 'Normal browsing: Jiv AI is off. Click to turn on AI-assisted mode.';
   b.setAttribute('aria-label', on ? 'AI mode: AI-assisted. Click to switch to Normal.' : 'AI mode: Normal. Click to turn on AI-assisted mode.');
   document.body.classList.toggle('ai-normal', !on);
   $('#ai-off').hidden = on;
@@ -130,7 +130,7 @@ async function setMode(mode) {
 $('#btn-fill').dataset.t = $('#btn-fill').title; $('#btn-agent').dataset.t = $('#btn-agent').title;
 $('#btn-mode').onclick = () => setMode(MODE.mode === 'assisted' ? 'normal' : 'assisted');
 $('#ai-off-enable').onclick = () => setMode('assisted');
-aib.on('aimode:changed', (m) => { const was = MODE.mode; renderMode(m); if (was !== MODE.mode) sys(MODE.mode === 'assisted' ? 'AI-assisted mode is on. Jiv answers when you ask; nothing runs on every page by itself.' : 'Normal mode: Jiv AI is off. The agent, form scanning, auto capture and the slot watcher were stopped. Jiv Trade orders and risk settings were not changed.'); });
+aib.on('aimode:changed', (m) => { const was = MODE.mode; renderMode(m); if (was !== MODE.mode) sys(MODE.mode === 'assisted' ? 'AI-assisted mode is on. Jiv answers when you ask; nothing runs on every page by itself.' : 'Normal mode: Jiv AI is off. The agent, AI form scanning and auto capture were stopped. The local visa slot finder and Jiv Trade controls work independently of AI.'); });
 aib.invoke('aimode:get').then(renderMode).catch(() => renderMode({ mode: 'normal' }));
 
 // ---------- tabs ----------

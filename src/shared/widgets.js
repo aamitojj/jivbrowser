@@ -96,7 +96,13 @@ function splitDateGroups(fields) {
   return [...groups.values()].filter((g) => [g.day, g.month, g.year].filter(Boolean).length >= 2);
 }
 
-function parseISO(v) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim()); return m ? { y: m[1], m: m[2], d: m[3] } : null; }
+function parseISO(v) {
+  const text = String(v || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m || Number(m[1]) === 0) return null;
+  const d = new Date(text + 'T00:00:00Z');
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === text ? { y: m[1], m: m[2], d: m[3] } : null;
+}
 
 /** Format an ISO date. Supports the formats returned by formatFromHint plus parts DD / MM / YYYY. */
 function formatDate(iso, fmt) {
@@ -125,9 +131,9 @@ function formatDate(iso, fmt) {
 /** Parse a formatted date back to ISO (used to drive calendar widgets). Returns null if it does not parse. */
 function parseDate(s, fmt) {
   const v = String(s || '').trim();
-  if (parseISO(v)) return v;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return parseISO(v) ? v : null;
   const monIdx = (t) => { const i = MON3.indexOf(String(t).slice(0, 3).toUpperCase()); return i < 0 ? null : i + 1; };
-  const iso = (y, m, d) => { y = Number(y); m = Number(m); d = Number(d); if (y < 100) y += y > 50 ? 1900 : 2000; if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null; return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; };
+  const iso = (y, m, d) => { y = Number(y); m = Number(m); d = Number(d); if (y < 100) y += y > 50 ? 1900 : 2000; if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null; const result = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; return parseISO(result) ? result : null; };
   let m;
   switch (fmt) {
     case 'MM/DD/YYYY': case 'MM-DD-YYYY': case 'MM/DD/YY': m = /^(\d{1,2})\D(\d{1,2})\D(\d{2,4})$/.exec(v); return m && iso(m[3], m[1], m[2]);
@@ -146,7 +152,7 @@ const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').tr
  */
 function datePartOption(options, part, iso) {
   const p = parseISO(iso); if (!p || !options) return null;
-  const opts = options.filter((o) => (o.value || o.label) && !/^(day|month|year|dd|mm|yyyy|select|--|-)/i.test(norm(o.label) || norm(o.value)) || /^\d+$/.test(o.value));
+  const opts = options.filter((o) => !o.disabled && ((o.value || o.label) && !/^(day|month|year|dd|mm|yyyy|select|--|-)/i.test(norm(o.label) || norm(o.value)) || /^\d+$/.test(o.value)));
   const eqNum = (x, n) => /^\d+$/.test(String(x).trim()) && Number(x) === Number(n);
   if (part === 'DD') return opts.find((o) => eqNum(o.value, p.d)) || opts.find((o) => eqNum(o.label, p.d)) || null;
   if (part === 'YYYY') return opts.find((o) => String(o.value).trim() === p.y) || opts.find((o) => String(o.label).trim() === p.y) || null;

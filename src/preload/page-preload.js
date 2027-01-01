@@ -240,7 +240,7 @@ async function fillSelect2(el, item) {
   const container = el.nextElementSibling && el.nextElementSibling.classList.contains('select2') ? el.nextElementSibling : null;
   const rendered = () => clean((container && container.querySelector('.select2-selection__rendered') || {}).textContent || '');
   const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-  if (!opt) return { fid: item.fid, ok: false, error: 'option not found' };
+  if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) return { fid: item.fid, ok: false, error: 'option not found' };
   const label = clean(opt.textContent);
   nativeSet(el, opt.value); fire(el, 'input'); fire(el, 'change');
   let ok = await waitFor(() => !container || normT(rendered()).includes(normT(label)), 600);
@@ -383,7 +383,7 @@ function extract() {
         g = { fid: idFor(el, 'g'), kind: 'radio', name: el.name, label: glabel || legend || el.name, section: legend, options: [], value: '', required: el.required, _els: [] };
         radios.set(key, g); fields.push(g);
       }
-      g.options.push({ value: el.value, label: labelFor(el) || el.value });
+      g.options.push({ value: el.value, label: labelFor(el) || el.value, disabled: el.disabled || el.matches(':disabled') });
       g._els.push(idFor(el, 'r'));
       if (el.checked) g.value = el.value;
       continue;
@@ -395,7 +395,7 @@ function extract() {
       disabled: !!el.disabled, readOnly: !!el.readOnly, maxLength: el.maxLength > 0 ? el.maxLength : undefined, pattern: el.getAttribute('pattern') || '',
       section: sectionFor(el), value: kind === 'checkbox' ? String(el.checked) : kind === 'contenteditable' ? clean(el.textContent) : (kind === 'password' ? '' : String(el.value || '').slice(0, 300)),
     };
-    if (kind === 'select') f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent) })).filter((o) => o.label || o.value);
+    if (kind === 'select') f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent), disabled: o.disabled || !!o.closest('optgroup[disabled]') })).filter((o) => o.label || o.value);
     if (widget) f.widget = widget;
     if (kind === 'combobox' && el.tagName !== 'INPUT') {
       f.value = clean(displayText(el)).slice(0, 300);
@@ -432,12 +432,19 @@ async function fillOne(item) {
     return { fid: item.fid, ok: false, error: 'element not found (page changed?) - scan again' };
   }
   const kind = kindOf(el);
+  const widget = widgetOf(el, kind);
+  const unavailable = (node) => node.disabled || node.matches(':disabled') || !!node.closest('[aria-disabled="true"],[inert]');
+  if (!kind || ['password', 'file'].includes(kind) || el.type === 'hidden' || (kind !== 'radio' && unavailable(el)) || (el.readOnly && widget !== 'datepicker')) {
+    return { fid: item.fid, ok: false, error: 'field is now protected, disabled or read-only; scan again' };
+  }
+  if (!isVisible(el) && !['radio', 'checkbox'].includes(kind) && widget !== 'select2') return { fid: item.fid, ok: false, error: 'field is no longer visible; scan again' };
+  let expected = String(item.value);
   try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
   if (kind === 'radio') {
     const name = el.name; const scope = el.form || el.getRootNode();
     const group = name ? [...scope.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`)] : [el];
     const target = group.find((r) => r.value === item.value) || group.find((r) => clean(labelFor(r)).toLowerCase() === String(item.value).toLowerCase());
-    if (!target) return { fid: item.fid, ok: false, error: 'option not found' };
+    if (!target || unavailable(target)) return { fid: item.fid, ok: false, error: 'option unavailable' };
     if (!target.checked) target.click();
     highlight(target.closest('label') || target, item.state || 'filled');
     return { fid: item.fid, ok: target.checked };
@@ -448,7 +455,6 @@ async function fillOne(item) {
     highlight(el, item.state || 'filled');
     return { fid: item.fid, ok: el.checked === want };
   }
-  const widget = widgetOf(el, kind);
   if (widget === 'select2') { const r = await fillSelect2(el, item); highlight(el.nextElementSibling || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
   if (widget === 'aria-combobox' || widget === 'mat-select') { const r = await fillAriaCombobox(el, item); highlight(el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
   if (widget === 'react-select') { const r = await fillReactSelect(el, item); highlight(reactSelectRoot(el) || el, r.ok ? (item.state || 'filled') : 'failed'); return r; }
@@ -457,7 +463,8 @@ async function fillOne(item) {
   fire(el, 'focus', FocusEvent); fire(el, 'focusin', FocusEvent);
   if (kind === 'select') {
     const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-    if (!opt) { highlight(el, 'failed'); return { fid: item.fid, ok: false, error: 'option not found' }; }
+    if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) { highlight(el, 'failed'); return { fid: item.fid, ok: false, error: 'option not found' }; }
+    expected = String(opt.value);
     nativeSet(el, opt.value);
     fire(el, 'input'); fire(el, 'change');
   } else if (kind === 'contenteditable') {
@@ -478,9 +485,9 @@ async function fillOne(item) {
   }
   fire(el, 'blur', FocusEvent); fire(el, 'focusout', FocusEvent);
   const got = kind === 'contenteditable' ? el.textContent : el.value;
-  const ok = kind === 'combobox' ? true : String(got) === String(item.value) || (kind === 'select');
+  const ok = el.isConnected && String(got) === expected;
   highlight(el, ok ? (item.state || 'filled') : 'failed');
-  return { fid: item.fid, ok, actual: kind === 'select' ? el.value : undefined, error: ok ? undefined : `page changed the value to "${String(got).slice(0, 60)}" (format?)` };
+  return { fid: item.fid, ok, actual: kind === 'select' ? el.value : undefined, error: ok ? undefined : 'page did not retain the requested value; review and scan again' };
 }
 
 const STYLE = { filled: '#16a34a', review: '#f59e0b', failed: '#dc2626', focus: '#2563eb' };
@@ -502,7 +509,8 @@ async function fill(items) {
   filling = true;
   const results = [];
   try {
-    for (const it of items) { results.push(await fillOne(it)); await sleep(40); }
+    for (const it of items) { if (!String(it.fid).startsWith(FRAME_TOKEN + ':')) continue;
+      try { results.push(await fillOne(it)); } catch { results.push({ fid: it.fid, ok: false, error: 'field could not be filled; review and scan again' }); } await sleep(40); }
   } finally { setTimeout(() => { filling = false; }, 500); }
   return results;
 }
@@ -584,8 +592,9 @@ function syncAttrs() {
   return { synced: n };
 }
 const APP_ID = /\b(AA00[A-Z0-9]{6})\b/;
-function probe() {
-  const text = clean(document.body ? document.body.innerText : '').slice(0, 5000);
+function probe({ slotOnly = false } = {}) {
+  const bodyText = document.body ? document.body.innerText : '';
+  const text = slotOnly ? String(bodyText).replace(/\s+/g, ' ').trim().slice(0, 5000) : clean(bodyText);
   const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],.g-recaptcha,.h-captcha,.cf-turnstile,[data-sitekey],img[id*="captcha" i],input[name*="captcha" i]');
   const pw = [...document.querySelectorAll('input[type=password]')].some(isVisible);
   const m = APP_ID.exec(text);
@@ -594,57 +603,85 @@ function probe() {
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 function isoOf(y, m0, d) { return `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; }
 function calKind(box) {
-  let t = '';
-  for (let n = box, i = 0; n && i < 6 && !t; n = n.parentElement, i++) { const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend,label,[data-kind]'); if (h) t = (n.getAttribute('data-kind') || '') + ' ' + h.textContent; }
-  t = t.toLowerCase();
-  if (/\bofc\b|biometric|applicant service|asc\b/.test(t)) return 'ofc';
-  if (/consular|interview|consulate|embassy/.test(t)) return 'interview';
+  for (let n = box, i = 0; n && i < 6; n = n.parentElement, i++) {
+    const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend,label');
+    const t = [n.getAttribute('data-kind'), n.getAttribute('aria-label'), h?.textContent].filter(Boolean).join(' ').toLowerCase();
+    const ofc = /\bofc\b|biometric|applicant service|asc\b/.test(t);
+    const interview = /consular|interview|consulate|embassy/.test(t);
+    if (ofc !== interview) return ofc ? 'ofc' : 'interview';
+  }
   return 'unknown';
 }
 function calLocation(box) {
+  const city = /\b(new\s*delhi|delhi|mumbai|bombay|chennai|madras|hyderabad|kolkata|calcutta)\b/i;
   for (let n = box, i = 0; n && i < 6; n = n.parentElement, i++) {
-    const sel = n.querySelector && n.querySelector('select');
-    if (sel && sel.selectedOptions && sel.selectedOptions[0] && sel.value) return clean(sel.selectedOptions[0].textContent);
+    const direct = n.getAttribute('data-location');
+    if (direct && city.test(direct)) return clean(direct);
+    const names = [...(n.querySelectorAll ? n.querySelectorAll('select') : [])].filter(isVisible)
+      .map((s) => s.value && s.selectedOptions?.[0]?.textContent).filter((t) => t && city.test(t));
+    const recognized = [...new Set(names.map((t) => city.exec(t)[0].toLowerCase().replace(/\s/g, '')))];
+    if (recognized.length === 1) return clean(names[0]);
+    if (recognized.length > 1) return '';
+    const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend');
+    if (h && city.test(h.textContent)) return clean(city.exec(h.textContent)[0]);
   }
-  const m = /(new delhi|mumbai|chennai|hyderabad|kolkata)/i.exec(document.body.innerText || ''); return m ? m[1] : '';
+  // Never infer the active city from an arbitrary mention elsewhere on the page.
+  return '';
 }
-/** Read visible, selectable dates from date-picker calendars on the page (read-only). */
+function slotCandidate(cell) {
+  for (let n = cell; n; n = n.parentElement) {
+    if (Number(getComputedStyle(n).opacity) === 0) return false;
+  }
+  const disabled = '[disabled],[aria-disabled="true"],[aria-hidden="true"],[hidden],[inert],.ui-state-disabled,.ui-datepicker-unselectable,.ui-datepicker-other-month,.disabled,.unavailable,.booked,.sold-out,[data-available="false"]';
+  return isVisible(cell) && !cell.closest(disabled) && !cell.closest('button[type="submit"],input[type="submit"]') &&
+    !/\b(unavailable|not available|no appointments|sold out|fully booked|disabled)\b/i.test(cell.getAttribute('aria-label') || '');
+}
+/** Read visible selectable calendar dates, never network endpoints or hidden data. */
 function slotScan() {
   const cals = new Map();
   const add = (cell, iso) => {
-    const box = cell.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]') || document.body;
-    let c = cals.get(box); if (!c) { c = { id: idFor(box, 'c'), kind: calKind(box), location: calLocation(box), dates: [] }; cals.set(box, c); }
+    if (!slotCandidate(cell) || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+    const date = new Date(iso + 'T00:00:00Z');
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso) return;
+    const box = cell.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]');
+    if (!box || !isVisible(box)) return;
+    let c = cals.get(box);
+    if (!c) { c = { id: idFor(box, 'c'), kind: calKind(box), location: calLocation(box), dates: [] }; cals.set(box, c); }
     if (!c.dates.some((d) => d.date === iso)) c.dates.push({ date: iso, ref: idFor(cell, 's') });
   };
   for (const td of document.querySelectorAll('td[data-handler="selectDay"]')) {
-    if (td.classList.contains('ui-state-disabled') || td.classList.contains('ui-datepicker-unselectable')) continue;
+    if (!td.hasAttribute('data-year') || !td.hasAttribute('data-month')) continue;
     const y = Number(td.getAttribute('data-year')); const m = Number(td.getAttribute('data-month')); const d = Number(clean(td.textContent));
-    if (y && m >= 0 && d) add(td.querySelector('a') || td, isoOf(y, m, d));
+    if (y && m >= 0 && m <= 11 && d >= 1 && d <= 31) add(td.querySelector('a,button') || td, isoOf(y, m, d));
   }
-  for (const g of document.querySelectorAll('[role=gridcell][data-date],[data-date].available,button[data-date]')) {
-    if (g.getAttribute('aria-disabled') === 'true' || g.disabled) continue;
-    const v = g.getAttribute('data-date'); if (/^\d{4}-\d{2}-\d{2}$/.test(v)) add(g, v);
+  for (const g of document.querySelectorAll('[role=gridcell][data-date],[data-date].available,button[data-date],[data-date][data-available="true"]')) {
+    const control = g.querySelector('button,a,[role=button]') || g;
+    const selectable = control.matches('button,a,[role=button],[tabindex="0"],.available,[data-available="true"]') || g.matches('.available,[data-available="true"]');
+    if (selectable) add(control, g.getAttribute('data-date'));
   }
-  for (const g of document.querySelectorAll('[role=gridcell][aria-label]')) {
-    if (g.getAttribute('aria-disabled') === 'true' || g.getAttribute('data-date')) continue;
+  for (const g of document.querySelectorAll('[role=gridcell][aria-label],button[aria-label]')) {
+    if (g.getAttribute('data-date') || !g.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]')) continue;
+    const control = g.querySelector('button,a,[role=button]') || g;
+    if (!control.matches('button,a,[role=button],[tabindex="0"],.available,[data-available="true"]')) continue;
     const m = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/.exec(g.getAttribute('aria-label'));
     if (!m) continue;
-    const mon = MONTHS.indexOf(String(m[2] || m[4]).toLowerCase()); if (mon < 0) continue;
-    add(g, isoOf(Number(m[3] || m[6]), mon, Number(m[1] || m[5])));
+    const mon = MONTHS.findIndex((x) => x === String(m[2] || m[4]).toLowerCase() || x.slice(0, 3) === String(m[2] || m[4]).toLowerCase());
+    if (mon >= 0 && slotCandidate(g)) add(control, isoOf(Number(m[3] || m[6]), mon, Number(m[1] || m[5])));
   }
   const noSlots = /no (available )?appointments? (are )?available|there are no available|currently no (dates|appointments)/i.test(document.body ? document.body.innerText : '');
   return { url: location.href, calendars: [...cals.values()], noSlots };
 }
-/** Pre-select a date (and the first time option nearby) so the user only has to confirm. Never clicks a final button. */
+/** Only preselect a date that is still visible and selectable in a fresh scan. Never confirms. */
 async function slotSelect(ref) {
+  const match = slotScan().calendars.flatMap((c) => c.dates).find((d) => d.ref === ref);
   const el = idToEl.get(ref);
-  if (!el || !el.isConnected) return { ok: false, error: 'slot cell not found - rescan' };
+  if (!match || !el || !slotCandidate(el)) return { ok: false, error: 'Date is no longer selectable; check the calendar again.' };
   el.scrollIntoView({ block: 'center' }); el.click(); highlight(el, 'review');
   await sleep(600);
   let time = null;
-  const sels = [...document.querySelectorAll('select')].filter((s) => isVisible(s) && /time/i.test(`${s.id} ${s.name} ${labelFor(s)}`));
+  const sels = [...document.querySelectorAll('select')].filter((s) => isVisible(s) && !s.disabled && /time/i.test(`${s.id} ${s.name} ${labelFor(s)}`));
   for (const s of sels) {
-    const o = [...s.options].find((x) => x.value && !x.disabled);
+    const o = [...s.options].find((x) => x.value && !x.disabled && /\d{1,2}:\d{2}/.test(x.textContent));
     if (o) { nativeSet(s, o.value); fire(s, 'input'); fire(s, 'change'); highlight(s, 'review'); time = clean(o.textContent); break; }
   }
   return { ok: true, time };
@@ -667,7 +704,7 @@ ipcRenderer.on('aib:cmd', async (_e, msg) => {
       case 'focus': result = msg.args.fid.startsWith(FRAME_TOKEN + ':') ? focusField(msg.args.fid) : null; break;
       case 'capture': result = capture(); break;
       case 'syncAttrs': result = syncAttrs(); break;
-      case 'probe': result = probe(); break;
+      case 'probe': result = probe(msg.args); break;
       case 'slotScan': result = slotScan(); break;
       case 'slotSelect': result = msg.args.ref.startsWith(FRAME_TOKEN + ':') ? await slotSelect(msg.args.ref) : null; break;
       case 'scroll': result = window === window.top ? scrollBy(msg.args && msg.args.dy) : null; break;

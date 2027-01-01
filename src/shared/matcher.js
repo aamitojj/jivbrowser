@@ -158,7 +158,7 @@ function variants(v) {
 function matchOption(options, desired) {
   if (!options || !options.length || desired == null || desired === '') return null;
   const vs = variants(desired);
-  const norm = options.map((o) => ({ o, v: normalize(o.value), l: normalize(o.label) }));
+  const norm = options.filter(o => !o.disabled).map((o) => ({ o, v: normalize(o.value), l: normalize(o.label) }));
   for (const x of norm) if (vs.includes(x.v) || vs.includes(x.l)) return x.o;
   for (const x of norm) if (x.l && vs.some((v) => v.length > 2 && (x.l.startsWith(v) || v.startsWith(x.l)))) return x.o;
   for (const x of norm) if (x.l && vs.some((v) => v.length > 3 && x.l.includes(v))) return x.o;
@@ -171,6 +171,7 @@ function valueFor(f, key, profile) {
   if (v == null || v === '') return null;
   if (/Date$|^dateOfBirth$/.test(key) || /date/i.test(key)) {
     if (parseISO(v)) {
+      if (!widgets.parseDate(v, 'YYYY-MM-DD')) return null;
       const fmt = dateFormatFor(f);
       // Day / Month / Year selects: match the option by number or month name ("3", "03", "Mar", "March")
       if (f.kind === 'select' && ['DD', 'MM', 'YYYY'].includes(fmt)) {

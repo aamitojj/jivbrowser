@@ -3,7 +3,7 @@
  * Global Normal / AI-assisted mode (main-process enforced). Pure: no Electron.
  *
  * - Normal (default on fresh install and after migration): no outbound AI request, no page reading by the Jiv
- *   Agent, no form scan/fill, no auto capture, no visa slot watcher, no DS-160 page helper. Ordinary browsing,
+ *   Agent, no form scan/fill, no auto capture, no DS-160 page helper. The explicitly started local visa calendar reader works without AI. Ordinary browsing,
  *   passwords, downloads, gestures and the separate Jiv Trade order/risk controls are untouched.
  * - AI-assisted: the user MAY ask Jiv; nothing runs on every page by itself.
  *
@@ -18,7 +18,7 @@ const MODES = Object.freeze(['normal', 'assisted']);
 // trading order/risk/Zerodha controls) works in Normal mode.
 const AI_CHANNELS = Object.freeze(new Set([
   'chat:send', 'agent:start', 'agent:resume', 'agent:respond', 'agent:scan', 'agent:plan', 'agent:fill', 'agent:click', 'agent:focus', 'itr:fill',
-  'capture:analyze', 'capture:refillPlan', 'slots:start', 'research:run', 'import:propose',
+  'capture:analyze', 'capture:refillPlan', 'research:run', 'import:propose',
   'providers:test', 'providers:testPlain', 'providers:listModels', 'aiBackup:testAll',
 ]));
 /** Channels that are AI only for some arguments (capture:arm(true) arms auto capture; arm(false) must always work). */
