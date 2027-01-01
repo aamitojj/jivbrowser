@@ -910,7 +910,7 @@ async function fillSelect2(el, item) {
   const container = el.nextElementSibling && el.nextElementSibling.classList.contains("select2") ? el.nextElementSibling : null;
   const rendered = () => clean((container && container.querySelector(".select2-selection__rendered") || {}).textContent || "");
   const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-  if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) return { fid: item.fid, ok: false, error: "option not found" };
+  if (!opt || opt.disabled || opt.closest("optgroup[disabled]")) return { fid: item.fid, ok: false, error: "option not found" };
   const label = clean(opt.textContent);
   nativeSet(el, opt.value);
   fire(el, "input");
@@ -1100,7 +1100,7 @@ function extract() {
         radios.set(key2, g);
         fields.push(g);
       }
-      g.options.push({ value: el.value, label: labelFor(el) || el.value, disabled: el.disabled || el.matches(':disabled') });
+      g.options.push({ value: el.value, label: labelFor(el) || el.value, disabled: el.disabled || el.matches(":disabled") });
       g._els.push(idFor(el, "r"));
       if (el.checked) g.value = el.value;
       continue;
@@ -1124,7 +1124,7 @@ function extract() {
       section: sectionFor(el),
       value: kind === "checkbox" ? String(el.checked) : kind === "contenteditable" ? clean(el.textContent) : kind === "password" ? "" : String(el.value || "").slice(0, 300)
     };
-    if (kind === "select") f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent), disabled: o.disabled || !!o.closest('optgroup[disabled]') })).filter((o) => o.label || o.value);
+    if (kind === "select") f.options = [...el.options].map((o) => ({ value: o.value, label: clean(o.textContent), disabled: o.disabled || !!o.closest("optgroup[disabled]") })).filter((o) => o.label || o.value);
     if (widget) f.widget = widget;
     if (kind === "combobox" && el.tagName !== "INPUT") {
       f.value = clean(displayText(el)).slice(0, 300);
@@ -1183,11 +1183,11 @@ async function fillOne(item) {
   }
   const kind = kindOf(el);
   const widget = widgetOf(el, kind);
-  const unavailable = (node) => node.disabled || node.matches(':disabled') || !!node.closest('[aria-disabled="true"],[inert]');
-  if (!kind || ['password', 'file'].includes(kind) || el.type === 'hidden' || (kind !== 'radio' && unavailable(el)) || (el.readOnly && widget !== 'datepicker')) {
-    return { fid: item.fid, ok: false, error: 'field is now protected, disabled or read-only; scan again' };
+  const unavailable = (node) => node.disabled || node.matches(":disabled") || !!node.closest('[aria-disabled="true"],[inert]');
+  if (!kind || ["password", "file"].includes(kind) || el.type === "hidden" || kind !== "radio" && unavailable(el) || el.readOnly && widget !== "datepicker") {
+    return { fid: item.fid, ok: false, error: "field is now protected, disabled or read-only; scan again" };
   }
-  if (!isVisible(el) && !['radio', 'checkbox'].includes(kind) && widget !== 'select2') return { fid: item.fid, ok: false, error: 'field is no longer visible; scan again' };
+  if (!isVisible(el) && !["radio", "checkbox"].includes(kind) && widget !== "select2") return { fid: item.fid, ok: false, error: "field is no longer visible; scan again" };
   let expected = String(item.value);
   try {
     el.scrollIntoView({ block: "center", behavior: "instant" });
@@ -1234,7 +1234,7 @@ async function fillOne(item) {
   fire(el, "focusin", FocusEvent);
   if (kind === "select") {
     const opt = [...el.options].find((o) => o.value === item.value) || [...el.options].find((o) => clean(o.textContent) === item.value);
-    if (!opt || opt.disabled || opt.closest('optgroup[disabled]')) {
+    if (!opt || opt.disabled || opt.closest("optgroup[disabled]")) {
       highlight(el, "failed");
       return { fid: item.fid, ok: false, error: "option not found" };
     }
@@ -1267,7 +1267,7 @@ async function fillOne(item) {
   const got = kind === "contenteditable" ? el.textContent : el.value;
   const ok = el.isConnected && String(got) === expected;
   highlight(el, ok ? item.state || "filled" : "failed");
-  return { fid: item.fid, ok, actual: kind === "select" ? el.value : void 0, error: ok ? void 0 : 'page did not retain the requested value; review and scan again' };
+  return { fid: item.fid, ok, actual: kind === "select" ? el.value : void 0, error: ok ? void 0 : "page did not retain the requested value; review and scan again" };
 }
 var STYLE = { filled: "#16a34a", review: "#f59e0b", failed: "#dc2626", focus: "#2563eb" };
 var saved = /* @__PURE__ */ new WeakMap();
@@ -1295,8 +1295,12 @@ async function fill(items) {
   const results = [];
   try {
     for (const it of items) {
-      if (!String(it.fid).startsWith(FRAME_TOKEN + ':')) continue;
-      try { results.push(await fillOne(it)); } catch { results.push({ fid: it.fid, ok: false, error: 'field could not be filled; review and scan again' }); }
+      if (!String(it.fid).startsWith(FRAME_TOKEN + ":")) continue;
+      try {
+        results.push(await fillOne(it));
+      } catch {
+        results.push({ fid: it.fid, ok: false, error: "field could not be filled; review and scan again" });
+      }
       await sleep(40);
     }
   } finally {
@@ -1436,85 +1440,94 @@ function isoOf(y, m0, d) {
 }
 function calKind(box) {
   for (let n = box, i = 0; n && i < 6; n = n.parentElement, i++) {
-    const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend,label');
-    const t = [n.getAttribute('data-kind'), n.getAttribute('aria-label'), h?.textContent].filter(Boolean).join(' ').toLowerCase();
+    const h = n.querySelector && n.querySelector("h1,h2,h3,h4,legend,label");
+    const t = [n.getAttribute("data-kind"), n.getAttribute("aria-label"), h?.textContent].filter(Boolean).join(" ").toLowerCase();
     const ofc = /\bofc\b|biometric|applicant service|asc\b/.test(t);
     const interview = /consular|interview|consulate|embassy/.test(t);
-    if (ofc !== interview) return ofc ? 'ofc' : 'interview';
+    if (ofc !== interview) return ofc ? "ofc" : "interview";
   }
-  return 'unknown';
+  return "unknown";
 }
 function calLocation(box) {
   const city = /\b(new\s*delhi|delhi|mumbai|bombay|chennai|madras|hyderabad|kolkata|calcutta)\b/i;
   for (let n = box, i = 0; n && i < 6; n = n.parentElement, i++) {
-    const direct = n.getAttribute('data-location');
+    const direct = n.getAttribute("data-location");
     if (direct && city.test(direct)) return clean(direct);
-    const names = [...(n.querySelectorAll ? n.querySelectorAll('select') : [])].filter(isVisible)
-      .map((s) => s.value && s.selectedOptions?.[0]?.textContent).filter((t) => t && city.test(t));
-    const recognized = [...new Set(names.map((t) => city.exec(t)[0].toLowerCase().replace(/\s/g, '')))];
+    const names = [...n.querySelectorAll ? n.querySelectorAll("select") : []].filter(isVisible).map((s) => s.value && s.selectedOptions?.[0]?.textContent).filter((t) => t && city.test(t));
+    const recognized = [...new Set(names.map((t) => city.exec(t)[0].toLowerCase().replace(/\s/g, "")))];
     if (recognized.length === 1) return clean(names[0]);
-    if (recognized.length > 1) return '';
-    const h = n.querySelector && n.querySelector('h1,h2,h3,h4,legend');
+    if (recognized.length > 1) return "";
+    const h = n.querySelector && n.querySelector("h1,h2,h3,h4,legend");
     if (h && city.test(h.textContent)) return clean(city.exec(h.textContent)[0]);
   }
-  // Never infer the active city from an arbitrary mention elsewhere on the page.
-  return '';
+  return "";
 }
 function slotCandidate(cell) {
   for (let n = cell; n; n = n.parentElement) {
     if (Number(getComputedStyle(n).opacity) === 0) return false;
   }
   const disabled = '[disabled],[aria-disabled="true"],[aria-hidden="true"],[hidden],[inert],.ui-state-disabled,.ui-datepicker-unselectable,.ui-datepicker-other-month,.disabled,.unavailable,.booked,.sold-out,[data-available="false"]';
-  return isVisible(cell) && !cell.closest(disabled) && !cell.closest('button[type="submit"],input[type="submit"]') &&
-    !/\b(unavailable|not available|no appointments|sold out|fully booked|disabled)\b/i.test(cell.getAttribute('aria-label') || '');
+  return isVisible(cell) && !cell.closest(disabled) && !cell.closest('button[type="submit"],input[type="submit"]') && !/\b(unavailable|not available|no appointments|sold out|fully booked|disabled)\b/i.test(cell.getAttribute("aria-label") || "");
 }
-/** Read visible selectable calendar dates, never network endpoints or hidden data. */
 function slotScan() {
-  const cals = new Map();
+  const cals = /* @__PURE__ */ new Map();
   const add = (cell, iso) => {
     if (!slotCandidate(cell) || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
-    const date = new Date(iso + 'T00:00:00Z');
+    const date = /* @__PURE__ */ new Date(iso + "T00:00:00Z");
     if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso) return;
-    const box = cell.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]');
+    const box = cell.closest(".ui-datepicker,[role=grid],table,.calendar,[data-calendar]");
     if (!box || !isVisible(box)) return;
     let c = cals.get(box);
-    if (!c) { c = { id: idFor(box, 'c'), kind: calKind(box), location: calLocation(box), dates: [] }; cals.set(box, c); }
-    if (!c.dates.some((d) => d.date === iso)) c.dates.push({ date: iso, ref: idFor(cell, 's') });
+    if (!c) {
+      c = { id: idFor(box, "c"), kind: calKind(box), location: calLocation(box), dates: [] };
+      cals.set(box, c);
+    }
+    if (!c.dates.some((d) => d.date === iso)) c.dates.push({ date: iso, ref: idFor(cell, "s") });
   };
   for (const td of document.querySelectorAll('td[data-handler="selectDay"]')) {
-    if (!td.hasAttribute('data-year') || !td.hasAttribute('data-month')) continue;
-    const y = Number(td.getAttribute('data-year')); const m = Number(td.getAttribute('data-month')); const d = Number(clean(td.textContent));
-    if (y && m >= 0 && m <= 11 && d >= 1 && d <= 31) add(td.querySelector('a,button') || td, isoOf(y, m, d));
+    if (!td.hasAttribute("data-year") || !td.hasAttribute("data-month")) continue;
+    const y = Number(td.getAttribute("data-year"));
+    const m = Number(td.getAttribute("data-month"));
+    const d = Number(clean(td.textContent));
+    if (y && m >= 0 && m <= 11 && d >= 1 && d <= 31) add(td.querySelector("a,button") || td, isoOf(y, m, d));
   }
   for (const g of document.querySelectorAll('[role=gridcell][data-date],[data-date].available,button[data-date],[data-date][data-available="true"]')) {
-    const control = g.querySelector('button,a,[role=button]') || g;
+    const control = g.querySelector("button,a,[role=button]") || g;
     const selectable = control.matches('button,a,[role=button],[tabindex="0"],.available,[data-available="true"]') || g.matches('.available,[data-available="true"]');
-    if (selectable) add(control, g.getAttribute('data-date'));
+    if (selectable) add(control, g.getAttribute("data-date"));
   }
-  for (const g of document.querySelectorAll('[role=gridcell][aria-label],button[aria-label]')) {
-    if (g.getAttribute('data-date') || !g.closest('.ui-datepicker,[role=grid],table,.calendar,[data-calendar]')) continue;
-    const control = g.querySelector('button,a,[role=button]') || g;
+  for (const g of document.querySelectorAll("[role=gridcell][aria-label],button[aria-label]")) {
+    if (g.getAttribute("data-date") || !g.closest(".ui-datepicker,[role=grid],table,.calendar,[data-calendar]")) continue;
+    const control = g.querySelector("button,a,[role=button]") || g;
     if (!control.matches('button,a,[role=button],[tabindex="0"],.available,[data-available="true"]')) continue;
-    const m = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/.exec(g.getAttribute('aria-label'));
+    const m = /(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/.exec(g.getAttribute("aria-label"));
     if (!m) continue;
     const mon = MONTHS.findIndex((x) => x === String(m[2] || m[4]).toLowerCase() || x.slice(0, 3) === String(m[2] || m[4]).toLowerCase());
     if (mon >= 0 && slotCandidate(g)) add(control, isoOf(Number(m[3] || m[6]), mon, Number(m[1] || m[5])));
   }
-  const noSlots = /no (available )?appointments? (are )?available|there are no available|currently no (dates|appointments)/i.test(document.body ? document.body.innerText : '');
+  const noSlots = /no (available )?appointments? (are )?available|there are no available|currently no (dates|appointments)/i.test(document.body ? document.body.innerText : "");
   return { url: location.href, calendars: [...cals.values()], noSlots };
 }
-/** Only preselect a date that is still visible and selectable in a fresh scan. Never confirms. */
 async function slotSelect(ref) {
   const match = slotScan().calendars.flatMap((c) => c.dates).find((d) => d.ref === ref);
   const el = idToEl.get(ref);
-  if (!match || !el || !slotCandidate(el)) return { ok: false, error: 'Date is no longer selectable; check the calendar again.' };
-  el.scrollIntoView({ block: 'center' }); el.click(); highlight(el, 'review');
+  if (!match || !el || !slotCandidate(el)) return { ok: false, error: "Date is no longer selectable; check the calendar again." };
+  el.scrollIntoView({ block: "center" });
+  el.click();
+  highlight(el, "review");
   await sleep(600);
   let time = null;
-  const sels = [...document.querySelectorAll('select')].filter((s) => isVisible(s) && !s.disabled && /time/i.test(`${s.id} ${s.name} ${labelFor(s)}`));
+  const sels = [...document.querySelectorAll("select")].filter((s) => isVisible(s) && !s.disabled && /time/i.test(`${s.id} ${s.name} ${labelFor(s)}`));
   for (const s of sels) {
     const o = [...s.options].find((x) => x.value && !x.disabled && /\d{1,2}:\d{2}/.test(x.textContent));
-    if (o) { nativeSet(s, o.value); fire(s, 'input'); fire(s, 'change'); highlight(s, 'review'); time = clean(o.textContent); break; }
+    if (o) {
+      nativeSet(s, o.value);
+      fire(s, "input");
+      fire(s, "change");
+      highlight(s, "review");
+      time = clean(o.textContent);
+      break;
+    }
   }
   return { ok: true, time };
 }
