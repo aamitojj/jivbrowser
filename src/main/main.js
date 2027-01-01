@@ -1781,7 +1781,8 @@ function registerIpc() {
   {
     const H = browserHandlers();
     const apply = jobApply.createJobApply({ store, incognito: INCOGNITO });
-    Object.assign(H, itrHandlers(), jivSearchHandlers(), torHandlers(), {
+    Object.assign(H, itrHandlers(), jivSearchHandlers(), torHandlers());
+    Object.assign(H, {
       'apply:get': () => apply.get(), 'apply:save': (a) => apply.save(a),
     });
     for (const [ch, fn] of Object.entries(H)) handle(ch, (a) => fn(a, null));
