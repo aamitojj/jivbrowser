@@ -346,3 +346,43 @@ body.ai-normal #composer, body.ai-normal #agent-panel .ag-goalrow, body.ai-norma
 .chat-guide-sections summary { cursor: pointer; font-weight: 600; }
 .chat-guide-sections ol { padding-inline-start: 22px; }
 .chat-guide-sections li + li { margin-top: 5px; }
+
+/* US visa journey — original guided layout; scoped to the appointment workspace */
+.visa-journey { --visa-ink:#213047; --visa-accent:#385a83; --visa-soft:#f1f5fa; color:var(--visa-ink); max-width:800px; margin:auto; display:grid; gap:14px; }
+.visa-journey .visa-hero { background:linear-gradient(135deg,#132e48,#426686); color:#fff; padding:24px; border-radius:18px; }
+.visa-journey .visa-hero h2 { font-size:27px; line-height:1.18; margin:8px 0; font-weight:650; }
+.visa-journey .visa-hero p { color:#e0eaf4; margin:0; }
+.visa-journey .visa-eyebrow { color:#d3e1f0; font-size:11px; font-weight:700; letter-spacing:.09em; }
+.visa-journey .visa-step { border:1px solid #dce4ee; border-radius:16px; padding:16px; display:grid; gap:12px; }
+.visa-journey .visa-step-head { display:flex; align-items:center; gap:10px; }
+.visa-journey .visa-step-head h3 { font-size:17px !important; margin:0 !important; }
+.visa-journey .visa-num { width:30px; height:30px; border-radius:50%; display:grid; place-items:center; background:#e6eef9; color:#294c74; font-weight:700; flex:none; }
+.visa-journey p { margin:0; line-height:1.5; }
+.visa-journey .visa-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:12px; }
+.visa-journey .visa-field { display:grid; gap:5px; font-weight:600; min-width:0; }
+.visa-journey .visa-field input,.visa-journey .visa-field select { width:100%; min-width:0; padding:9px; font-weight:400; }
+.visa-journey .visa-options,.visa-journey .visa-links { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.visa-journey .visa-option { display:flex; align-items:center; gap:7px; border:1px solid #dce4ee; padding:8px 11px; border-radius:10px; cursor:pointer; }
+.visa-journey .visa-option:has(input:checked) { background:var(--visa-soft); border-color:#7896bc; }
+.visa-journey input[type=checkbox] { accent-color:var(--visa-accent); margin:0; }
+.visa-journey .visa-action,.visa-journey .visa-links button { border-radius:10px; padding:10px 14px; width:fit-content; }
+.visa-journey .visa-action.primary { background:#385a83; border-color:#385a83; }
+.visa-journey .visa-advanced { border-top:1px solid #dce4ee; padding-top:10px; }
+.visa-journey details summary { cursor:pointer; font-weight:600; }
+.visa-journey .visa-advanced[open] > * + * { margin-top:10px; }
+.visa-journey .visa-status { padding:14px; border-radius:12px; background:var(--visa-soft); display:grid; gap:8px; }
+.visa-journey .visa-status-top,.visa-journey .visa-metrics { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.visa-journey .visa-dot { width:10px; height:10px; border-radius:50%; background:#8293a7; }
+.visa-journey .visa-dot.live { background:#188038; box-shadow:0 0 0 4px #d9eee0; }
+.visa-journey .visa-metrics,.visa-journey .visa-foot { color:#52637a; font-size:12px; }
+.visa-journey .visa-result { background:#fff; border:1px solid #dce4ee; border-radius:9px; padding:9px 12px; display:flex; gap:12px; flex-wrap:wrap; }
+.visa-journey .visa-error { color:#a12220; font-weight:600; }
+@media(max-width:520px) { .visa-journey .visa-hero { padding:17px; } .visa-journey .visa-hero h2 { font-size:22px; } .visa-journey .visa-step { padding:12px; } }
+.visa-journey .visa-insights { display:grid; gap:10px; min-width:0; }
+.visa-journey .visa-insights h4 { margin:8px 0 0; font-size:14px; }
+.visa-journey .visa-waits { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; }
+.visa-journey .visa-wait { border:1px solid #dce4ee; border-radius:12px; padding:12px; background:var(--visa-soft); display:grid; gap:5px; }
+.visa-journey .visa-wait strong { font-size:18px; font-weight:650; }
+.visa-journey .visa-wait b { font-size:11px; color:#52637a; }
+.visa-journey .visa-result small { width:100%; color:#52637a; }
+.visa-journey .visa-signal-list { display:grid; gap:6px; max-height:260px; overflow:auto; }

@@ -30,8 +30,8 @@ test('mode: fresh install and old settings start in Normal; assisted needs a rec
 });
 
 test('mode: IPC channel gate covers every AI route and leaves browser/trading/stop controls alone', () => {
-  for (const ch of ['chat:send', 'agent:start', 'agent:resume', 'agent:respond', 'agent:scan', 'agent:plan', 'agent:fill', 'agent:click', 'agent:focus', 'capture:analyze', 'capture:refillPlan', 'slots:start', 'research:run', 'import:propose', 'providers:test', 'providers:testPlain', 'providers:listModels', 'aiBackup:testAll']) assert.ok(M.requiresAssisted(ch, []), ch);
-  for (const ch of ['agent:stop', 'agent:pause', 'agent:status', 'slots:stop', 'capture:page', 'downloads:pause', 'downloads:keep', 'tabs:new', 'settings:save', 'providers:save', 'providers:delete', 'trading:open', 'trading:chatCancel', 'trading:kiteSaveKeys', 'aimode:set', 'aimode:get', 'ai:pull']) assert.ok(!M.requiresAssisted(ch, []), ch);
+  for (const ch of ['chat:send', 'agent:start', 'agent:resume', 'agent:respond', 'agent:scan', 'agent:plan', 'agent:fill', 'agent:click', 'agent:focus', 'capture:analyze', 'capture:refillPlan', 'research:run', 'import:propose', 'providers:test', 'providers:testPlain', 'providers:listModels', 'aiBackup:testAll']) assert.ok(M.requiresAssisted(ch, []), ch);
+  for (const ch of ['agent:stop', 'agent:pause', 'agent:status', 'slots:start', 'slots:stop', 'slots:read', 'slots:tabs', 'slots:open', 'slots:focus', 'capture:page', 'downloads:pause', 'downloads:keep', 'tabs:new', 'settings:save', 'providers:save', 'providers:delete', 'trading:open', 'trading:chatCancel', 'trading:kiteSaveKeys', 'aimode:set', 'aimode:get', 'ai:pull']) assert.ok(!M.requiresAssisted(ch, []), ch);
   assert.ok(M.requiresAssisted('capture:arm', [true])); assert.ok(!M.requiresAssisted('capture:arm', [false]), 'disarming always works');
   const main = read('src/main/main.js');
   // v0.9.0: the wrapper moved to src/main/ipcGate.js (behaviour tested in v090_ipc_gate.test.js – it refuses only in Normal mode)
@@ -73,7 +73,8 @@ test('mode: an aborted request never fails over to the next AI (no second outbou
 test('mode: main wiring — Normal stops automations; trading orders/risk untouched; no auto scan by default', () => {
   const main = read('src/main/main.js');
   const off = main.slice(main.indexOf('function onAiOff()'), main.indexOf('// ---------------- human-verification pause'));
-  for (const s of ['agentHost.stop()', 'slotMon.stop(', 'cap.arm(false)', 'clearInterval(ds160.timer)']) assert.ok(off.includes(s), s);
+  for (const s of ['agentHost.stop()', 'cap.arm(false)', 'clearInterval(ds160.timer)']) assert.ok(off.includes(s), s);
+  assert.ok(!off.includes('slotMon.stop('), 'independent local calendar reader stays running');
   const code = off.replace(/\/\/[^\n]*/g, '');
   for (const bad of ['trading', 'cancelOrder', 'executor', 'risk', 'clearStorageData', 'clearCache', 'setKey(', 'cookies']) assert.ok(!code.includes(bad), bad);
   assert.match(main, /if \(aiMode\.isAssisted\(\)\) onDs160Load/); assert.match(main, /if \(aiMode\.isAssisted\(\)\) runStartupResearch\(false\)/);

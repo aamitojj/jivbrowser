@@ -426,7 +426,7 @@ async function run(ctx) {
     let arow = 0; for (let i = 0; i < 20 && !arow; i++) { await sleep(200); arow = await uiEval("document.querySelectorAll('#modal-body table tr').length - 1"); }
     step('UI: audit log viewer lists entries', arow >= 10, { rows: arow });
     await uiEval("document.querySelector('#modal-close').click()");
-    for (const [route, re] of [['usca', /DS-160|Visitor visa/i], ['slots', /Terms of Use/i], ['capture', /Export/], ['security', /Profile lock/]]) {
+    for (const [route, re] of [['usca', /DS-160|Visitor visa/i], ['slots', /Your US visa journey[\s\S]*Connected visa calendar[\s\S]*Start watching selected tab[\s\S]*Read calendar now[\s\S]*does not bypass verification, refresh the official site automatically, reserve a slot or guarantee one/i], ['capture', /Export/], ['security', /Profile lock/]]) {
       await uiEval(`ROUTES.${route}()`); let txt = '';
       for (let i = 0; i < 20 && !re.test(txt); i++) { await sleep(200); txt = await uiEval("document.querySelector('#modal').hidden ? '' : document.querySelector('#modal-body').textContent"); }
       step(`UI: ${route} screen opens`, re.test(txt), txt.slice(0, 120));

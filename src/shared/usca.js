@@ -42,7 +42,7 @@ const SRC = {
 
 /** Official statements on automated access / bots (verbatim quotes, see research/US_Canada_Research.docx). */
 const BOT_POLICY = {
-  summary: 'The US visa scheduling site prohibits automated access (bots, crawlers, scripts), limits daily logins, and the US Mission in India has cancelled bot-made appointments and suspended the accounts. Jiv Browser therefore never books for you, and its automatic refresh is OFF by default.',
+  summary: 'The US visa scheduling site prohibits automated access (bots, crawlers, scripts), limits daily logins, and the US Mission in India has cancelled bot-made appointments and suspended the accounts. Jiv Browser therefore never books for you, and automatic refresh of the live scheduling portal is disabled.',
   quotes: [
     { who: 'usvisascheduling.com Terms of Use (Prohibited conduct)', url: SRC.schedulingTos, text: 'You may not access or use the website through automated means, including bots, crawlers, or scripts. The number of login attempts permitted per user each day is limited. Exceeding the limit may result in a temporary account suspension.' },
     { who: 'US Embassy India (X/Facebook, 26 Mar 2025)', url: SRC.botCancel, text: 'Consular Team India is canceling about 2000 visa appointments made by bots. We have zero tolerance for agents and fixers that violate our scheduling policies… cancelling these appointments and suspending the associated accounts\u2019 scheduling privileges.' },

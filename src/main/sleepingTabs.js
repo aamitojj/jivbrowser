@@ -9,7 +9,7 @@
  */
 const P = require('../shared/sleepingTabs');
 
-function createSleepingTabs({ tabs, ordered, activeTabId, getConfig, wcOf, snapshotTab, createTab, ipcMain, isTabSender, app, pushTabs, intervalMs = 60000, now = () => Date.now() }) {
+function createSleepingTabs({ tabs, ordered, activeTabId, busyTab = () => false, getConfig, wcOf, snapshotTab, createTab, ipcMain, isTabSender, app, pushTabs, intervalMs = 60000, now = () => Date.now() }) {
   const captureWaiters = new Map();
   let token = 0;
   let lastPressure = { level: 'normal', freeRatio: 1, browserMB: 0 };
@@ -54,7 +54,7 @@ function createSleepingTabs({ tabs, ordered, activeTabId, getConfig, wcOf, snaps
       try { audible = audible || wc.isCurrentlyAudible(); } catch { /* */ }
     } else if (t.sleepSnap) url = t.sleepSnap.url || '';
     return {
-      id: t.id, url, active: t.id === activeTabId(), pinned: !!t.pinned, neverSleep: !!t.neverSleep, sleeping: !wc,
+      id: t.id, url, active: t.id === activeTabId(), pinned: !!t.pinned, neverSleep: !!t.neverSleep || busyTab(t.id), sleeping: !wc,
       audible, mediaPlaying: !!t.mediaPlaying, dirtyForm: !!t.dirtyForm, beforeUnload: !!t.beforeUnload,
       loading, crashed, devTools, lastActive: t.lastActive || t.created, created: t.created,
     };
