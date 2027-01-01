@@ -15,11 +15,12 @@ const THEME_DIR = path.join(__dirname, '..', 'renderer', 'theme'); // v0.13 HUD 
 let themeOf = () => 'light';
 /** main.js tells us the live theme; jiv://<page>/hud.css is the HUD stylesheet in the HUD theme and empty otherwise. */
 function setThemeGetter(fn) { if (typeof fn === 'function') themeOf = fn; }
-const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr', 'search', 'tor'];
+const PAGES = ['settings', 'history', 'bookmarks', 'downloads', 'warning', 'reader', 'itr', 'search', 'tor', 'apply'];
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; font-src 'self'; connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 
 const ALLOW = {
+  apply: [/^apply:(get|save)$/],
   settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|shield|sleep|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tor:(config|setConfig|open)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
   history: [/^history:/, /^tabs:open$/, /^bookmarks:toggle$/],
   bookmarks: [/^bookmarks:/, /^tabs:open$/],

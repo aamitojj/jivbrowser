@@ -831,9 +831,11 @@ async function startFill(instruction, mode) {
     thinking.remove();
     if ($('#dock').classList.contains('collapsed')) setCollapsed(false);
     showReview(r);
-  } catch (e) { thinking.remove(); sys('Could not plan: ' + cleanErr(e) + (mode === 'quick' ? '' : ' · Falling back to built-in matching.'), true); if (mode !== 'quick') { state.busy = false; return startFill(instruction, 'quick'); } } finally { state.busy = false; }
+  } catch (e) { thinking.remove(); sys('Could not plan: ' + cleanErr(e) + (mode === 'quick' || mode === 'job' ? '' : ' · Falling back to built-in matching.'), true); if (mode !== 'quick' && mode !== 'job') { state.busy = false; return startFill(instruction, 'quick'); } } finally { state.busy = false; }
 }
 $('#btn-fill').onclick = () => startFill();
+$('#btn-job-fill').onclick = () => startFill(undefined, 'job');
+$('#btn-job-apply').onclick = () => aib.invoke('tabs:new', { url: 'jiv://apply' }).catch(e => sys(cleanErr(e), true));
 
 function showReview(r) {
   state.lastPlan = r;
@@ -845,7 +847,7 @@ function showReview(r) {
   const rows = [];
   const tbl = el('table', {}, el('tr', {}, el('th', { text: '✓' }), el('th', { text: 'Field' }), el('th', { text: 'Value' }), el('th', { text: 'Conf.' }), el('th', { text: 'Why' })));
   for (const p of r.plan) {
-    const cb = el('input', { type: 'checkbox', checked: (p.confidence ?? 1) >= 0.5 });
+    const cb = el('input', { type: 'checkbox', checked: !r.jobMode && (p.confidence ?? 1) >= 0.5 });
     let val;
     if (p.options && p.options.length) val = el('select', {}, p.options.map((o) => el('option', { value: o.value, selected: o.value === p.value || o.label === p.value, text: o.label || o.value })));
     else val = el('input', { type: 'text', value: p.value });
@@ -857,7 +859,7 @@ function showReview(r) {
   box.append(tbl);
   if (r.questions && r.questions.length) box.append(el('div', { class: 'note' }, el('b', { text: 'The AI needs your input: ' }), r.questions.map((q) => q.question).join(' · ')));
   const unf = (r.unfilled || []).filter((u) => !u.blocked);
-  if (unf.length) box.append(el('div', { class: 'note' }, `Not filled (${unf.length}): ${unf.map((u) => u.label || u.fid).slice(0, 15).join(', ')} `, el('button', { text: 'Ask me for missing details', onclick: () => startInterview() })));
+  if (unf.length && !r.jobMode) box.append(el('div', { class: 'note' }, `Not filled (${unf.length}): ${unf.map((u) => u.label || u.fid).slice(0, 15).join(', ')} `, el('button', { text: 'Ask me for missing details', onclick: () => startInterview() })));
   const blocked = (r.unfilled || []).filter((u) => u.blocked && u.kind !== 'file');
   if (blocked.length) box.append(el('div', { class: 'note', text: `🔒 You must fill these yourself: ${blocked.map((u) => `${u.label || u.fid} (${u.blocked})`).join(', ')}` }));
   const uploads = (r.unfilled || []).filter((u) => u.kind === 'file');
@@ -866,7 +868,8 @@ function showReview(r) {
   box.append(el('div', { class: 'rev-bar' },
     el('button', { class: 'primary', text: 'Fill selected', onclick: async () => {
       const items = rows.filter((x) => x.cb.checked).map((x) => ({ ...x.p, value: x.val.value, confidence: x.p.confidence }));
-      const res = await aib.invoke('agent:fill', items);
+      if (!items.length) { sys('Select at least one proposed field first.'); return; }
+      let res; try { res = await aib.invoke('agent:fill', items); } catch (e) { sys(cleanErr(e), true); return; }
       const ok = res.results.filter((x) => x.ok).length; const bad = res.results.filter((x) => !x.ok);
       box.hidden = true;
       const acts = r.page.navButtons.slice(0, 2).map((b) => el('button', { text: `Go: ${b.text}`, onclick: () => clickNav(b.bid) }));
