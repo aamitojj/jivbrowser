@@ -13,6 +13,7 @@
 
 const FINAL_ACTION = /\b(submit|send|pay|payment|purchase|buy|checkout|check out|place order|order now|confirm|finali[sz]e|complete (application|order|payment)|sign( and submit)?|e-?sign|declare|i agree and submit|book now|apply now|proceed to pay(ment)?|make payment|validate and submit|lodge|transmit|envoyer|soumettre|valider|payer|absenden|einreichen|bezahlen|enviar|pagar)\b/i;
 const NAV_ACTION = /\b(next|continue|save|save and continue|proceed|forward|add (another|more)|back|previous)\b/i;
+const MANUAL_DECLARATION = /\b(?:i (?:certify|declare|attest|swear|consent|agree)|(?:electronic|digital|applicant|typed) signature|signature of (?:the )?applicant|sign(?:ing)? (?:the )?declaration|legal declaration|terms and conditions)\b/i;
 const CARD_FIELD = /(card ?number|cc-?num|cvv|cvc|security code|expiry month|exp(iry)? date.*card|cardholder|iban|routing number|bank account)/i;
 const CAPTCHA_HINT = /(recaptcha|hcaptcha|turnstile|captcha|arkose|funcaptcha|geetest)/i;
 // One-time codes (SMS/e-mail/authenticator) are as secret as passwords: never read to or typed by the AI.
@@ -62,6 +63,7 @@ function fieldBlockedReason(f) {
   if (isCardField(f)) return 'payment fields are never filled by the AI';
   if (isOtpField(f)) return 'one-time / verification codes must be entered by you';
   if (CAPTCHA_HINT.test([f.name, f.id, f.label].join(' '))) return 'CAPTCHA fields must be solved by you';
+  if (MANUAL_DECLARATION.test([f.label, f.name, f.id, f.ariaLabel].filter(Boolean).join(' '))) return 'declarations, consent and signatures must be completed by you';
   if (f.disabled) return 'field is disabled/read-only';
   // read-only text inputs are allowed only when they belong to a calendar widget (picked via its calendar UI)
   if (f.readOnly && f.widget !== 'datepicker') return 'field is disabled/read-only';
@@ -85,9 +87,11 @@ function validatePlan(plan, fields) {
     if (typeof value === 'boolean') value = value ? 'true' : 'false';
     if (value == null) { rejected.push({ item, reason: 'no value' }); continue; }
     value = String(value);
-    if (value.length > 4000) { rejected.push({ item, reason: 'value too long' }); continue; }
+    if (value.length > 4000 || (Number(f.maxLength) > 0 && value.length > Number(f.maxLength))) { rejected.push({ item, reason: 'value too long for this field' }); continue; }
+    if (f.kind === 'checkbox' && !['true', 'false'].includes(value)) { rejected.push({ item, reason: 'checkbox requires a true/false value' }); continue; }
+    if (f.type === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !require('./widgets').parseDate(value, 'YYYY-MM-DD'))) { rejected.push({ item, reason: 'invalid calendar date' }); continue; }
     if ((f.kind === 'select' || f.kind === 'radio') && f.options && f.options.length &&
-        !f.options.some((o) => o.value === value || o.label === value)) {
+        !f.options.some((o) => !o.disabled && (o.value === value || o.label === value))) {
       rejected.push({ item, reason: 'value is not one of the field options' }); continue;
     }
     seen.add(item.fid);

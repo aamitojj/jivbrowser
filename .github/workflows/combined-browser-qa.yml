@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   browser:
-    if: github.head_ref == 'qa/browser-combined-checks'
+    if: github.head_ref == 'qa/browser-combined-checks' || (github.head_ref == 'integration/jiv-v0150' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:

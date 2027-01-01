@@ -26,9 +26,11 @@ For select/radio fields "value" must be exactly one option label or value from t
 For dates use the format the field shows (placeholder/label); if unknown use YYYY-MM-DD.
 For yes/no security questions (criminal record, overstay, etc.) only answer when the profile clearly says so; otherwise ask.`;
 
-function compactField(f) {
+function compactField(f, { profile = {}, shareValues = false } = {}) {
   const o = { fid: f.fid, kind: f.kind, label: f.label };
-  for (const k of ['type', 'name', 'placeholder', 'section', 'required', 'maxLength', 'value', 'autocomplete']) if (f[k] !== undefined && f[k] !== '' && f[k] !== false) o[k] = f[k];
+  for (const k of ['type', 'name', 'placeholder', 'section', 'required', 'maxLength', 'autocomplete']) if (f[k] !== undefined && f[k] !== '' && f[k] !== false) o[k] = f[k];
+  const value = chatFieldValue(f, { profile, shareValues });
+  if (value) o.value = value;
   if (f.options && f.options.length) o.options = f.options.slice(0, 80).map((x) => (x.label === x.value ? x.label : `${x.label} [${x.value}]`));
   return o;
 }
@@ -45,7 +47,7 @@ function profileForPrompt(profile, shareValues) {
 }
 
 function buildFillMessages({ fields, page, profile, kbContext, shareValues, userInstruction }) {
-  const fieldJson = JSON.stringify(fields.slice(0, 150).map(compactField));
+  const fieldJson = JSON.stringify(fields.slice(0, 150).map(f => compactField(f, { profile, shareValues })));
   return [
     { role: 'system', content: `${SYSTEM_RULES}\n\n${FILL_SCHEMA}` },
     { role: 'user', content: [
@@ -63,15 +65,17 @@ function buildFillMessages({ fields, page, profile, kbContext, shareValues, user
 function resolveItem(item, field, profile) {
   if (!field) return { ...item };
   let value = item.value;
-  if (item.profileKey && profile[item.profileKey] != null && profile[item.profileKey] !== '') {
-    const local = valueFor(field, item.profileKey, profile);
-    if (local != null) value = local;
+  if (item.profileKey) {
+    // A claimed profile value must actually exist and map to this field; never trust an invented substitute.
+    const known = PROFILE_FIELDS.some(f => f.key === item.profileKey);
+    if (!known || profile[item.profileKey] == null || profile[item.profileKey] === '') return { ...item, value: null };
+    value = valueFor(field, item.profileKey, profile);
   }
   if ((field.kind === 'select' || field.kind === 'radio') && value != null && field.options) {
     const opt = field.options.find((o) => o.value === value || o.label === value) || matchOption(field.options, value);
     value = opt ? opt.value : value;
   }
-  if (field.kind === 'checkbox' && value != null) value = /^(true|yes|1|checked|on)$/i.test(String(value)) ? 'true' : 'false';
+  if (field.kind === 'checkbox' && value != null) { if (/^(true|yes|1|checked|on)$/i.test(String(value))) value = 'true'; else if (/^(false|no|0|unchecked|off)$/i.test(String(value))) value = 'false'; else value = null; }
   return { ...item, value };
 }
 
@@ -95,24 +99,30 @@ async function planFill({ fields, page = {}, profile = {}, kb, provider, apiKey,
     const kbContext = guideKey ? kb.contextForGuide(guideKey) : '';
     const share = shareValues ?? isLocalProvider(provider);
     const messages = buildFillMessages({ fields, page, profile, kbContext, shareValues: share, userInstruction });
-    const res = await chatImpl(provider, apiKey, messages, {
-      json: true, fetch, task: { kind: 'fill', fields, profileForMock: profile, valuesShared: share },
-    });
-    const parsed = parseJsonLoose(res.text);
-    if (!parsed) warnings.push('The AI reply was not valid JSON; using built-in matching only.');
-    else {
-      usedAI = true;
-      const fills = Array.isArray(parsed) ? parsed : (parsed.fills || []);
-      ai = fills.map((it) => ({ ...resolveItem(it, byId.get(it && it.fid), profile), source: 'ai', label: byId.get(it && it.fid)?.label }));
-      questions = (parsed.questions || []).filter((q) => q && byId.has(q.fid)).map((q) => ({ fid: q.fid, label: byId.get(q.fid).label, question: String(q.question || '').slice(0, 500) }));
-      notes = typeof parsed.notes === 'string' ? parsed.notes.slice(0, 1500) : '';
+    try {
+      const res = await chatImpl(provider, apiKey, messages, {
+        json: true, fetch, task: { kind: 'fill', fields, profileForMock: profile, valuesShared: share },
+      });
+      const parsed = parseJsonLoose(res?.text);
+      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed) && parsed.fills != null && !Array.isArray(parsed.fills))) warnings.push('The AI reply was not a valid fill plan; using built-in matching only.');
+      else {
+        usedAI = true;
+        const fills = Array.isArray(parsed) ? parsed : (parsed.fills || []);
+        ai = fills.filter(it => it && typeof it === 'object' && !Array.isArray(it)).map(it => ({ ...resolveItem(it, byId.get(it.fid), profile), source: 'ai', label: byId.get(it.fid)?.label }));
+        questions = (Array.isArray(parsed.questions) ? parsed.questions : []).filter(q => q && byId.has(q.fid)).map(q => ({ fid: q.fid, label: byId.get(q.fid).label, question: String(q.question || '').slice(0, 500) }));
+        notes = typeof parsed.notes === 'string' ? parsed.notes.slice(0, 1500) : '';
+      }
+    } catch (e) {
+      if (e?.name === 'AbortError' || e?.code === 'AI_MODE_OFF' || e?.code === 'ABORT_ERR' || e?.aborted) throw e;
+      warnings.push('The AI provider was unavailable; using built-in matching. Review all suggestions before filling.');
     }
   }
 
   // merge: AI wins unless its confidence is clearly lower than the heuristic match
   const merged = new Map();
   for (const h of heur) merged.set(h.fid, h);
-  for (const a of ai) {
+  const aiValidation = validatePlan(ai, fields);
+  for (const a of aiValidation.ok) {
     const h = merged.get(a.fid);
     if (!h || (a.confidence ?? 0.5) >= (h.confidence ?? 0) - 0.15) merged.set(a.fid, { ...a, agreesWithHeuristic: h ? h.value === a.value : undefined });
   }
@@ -120,7 +130,7 @@ async function planFill({ fields, page = {}, profile = {}, kb, provider, apiKey,
   // preserve page order
   const order = new Map(fields.map((f, i) => [f.fid, i]));
   ok.sort((a, b) => order.get(a.fid) - order.get(b.fid));
-  return { plan: ok, rejected, questions, notes, warnings, usedAI };
+  return { plan: ok, rejected: [...aiValidation.rejected, ...rejected], questions, notes, warnings, usedAI };
 }
 
 const CHAT_SYSTEM = `You are Jiv, the conversational assistant in Jiv Browser. Answer general questions directly. You can also explain pages, analyse attached files, guide the user through browser features and help prepare forms.
