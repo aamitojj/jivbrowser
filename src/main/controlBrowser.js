@@ -78,7 +78,9 @@ function createControlBrowser(ctx) {
       if (!active) throw new Error('Open the application in JIV first.');
       if (tabs.has(active.id)) { const entry = tabs.get(active.id); ensure(entry, scope, { loading: true }); return describe(entry); }
       if (tabs.size >= 12) throw new Error('Controlled tab limit reached.');
-      const wc = ctx.getWc(active.id); const url = checkSite(wc.getURL(), scope);
+      const wc = ctx.getWc(active.id);
+      if (!wc || wc.isDestroyed()) throw new Error('Open an active application tab in JIV first.');
+      const url = checkSite(wc.getURL(), scope);
       if (ctx.challenge(active.id, wc)) throw new Error('Human verification required. Complete it yourself.');
       if (!await ctx.approve('Share this existing tab', url, clean(wc.getTitle()) + '\nVisible page content will be shared with the external client for this session.')) throw new Error('User declined.');
       scope.check();
