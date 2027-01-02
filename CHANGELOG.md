@@ -1,3 +1,15 @@
+## 0.15.0 — 2 Jan 2027
+
+### External browser control
+- Opt-in, authenticated local MCP and CLI browser control without an inference API key. Share an existing JIV tab or open a controlled one; revoke access or let the session expire.
+- Pick CVs, cover letters and supporting documents into a session-only tray. Identify file inputs, including hidden file inputs, check format/size hints and changes, and select approved documents using native Electron upload support.
+- Report the selected filenames and inspect portal messages without mistaking browser selection for confirmed server acceptance. Review required fields and recover from changed pages or uncertain uploads.
+- Keep per-upload approval, site scope, authentication and final form submission under user control. Hosted ChatGPT requires a separately configured authorized MCP connection.
+
+### AI usage
+- Record provider-reported and estimated token usage separately by provider, model and feature; distinguish unknown usage and external tool calls.
+- Add local unit tests and a Windows Electron upload smoke test using a synthetic document and local test portal.
+
 ## 0.14.0 — 11 Dec 2026
 
 ### Privacy Shield
