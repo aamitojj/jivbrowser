@@ -10,7 +10,8 @@ const pending = new Map(); // reqId -> {results:[], expected, resolve, timer}
 
 ipcMain.on('aib:res', (e, msg) => {
   const p = pending.get(msg && msg.reqId);
-  if (!p) return;
+  if (!p || e.sender !== p.wc || !p.frames.has(e.senderFrame) || p.answered.has(e.senderFrame)) return;
+  p.answered.add(e.senderFrame);
   p.results.push({ ...msg, frame: e.senderFrame });
   if (p.results.length >= p.expected) finish(msg.reqId);
 });
@@ -21,12 +22,12 @@ function finish(reqId) {
 }
 
 /** Send a command to every frame of a webContents and collect replies (frames that don't answer are skipped). */
-function broadcast(wc, cmd, args = {}, timeoutMs = 4000) {
+function broadcast(wc, cmd, args = {}, timeoutMs = 4000, sameOriginOnly = false) {
   // Human-verification frames (Cloudflare Turnstile etc.) have no Jiv content script and are never sent commands.
-  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => (!f.isDestroyed || !f.isDestroyed()) && (f === wc.mainFrame || !isChallengeUrl(frameUrl(f)))) : [];
+  const frames = wc.mainFrame ? wc.mainFrame.framesInSubtree.filter((f) => (!f.isDestroyed || !f.isDestroyed()) && (f === wc.mainFrame || (!isChallengeUrl(frameUrl(f)) && (!sameOriginOnly || originOf(frameUrl(f)) === originOf(wc.getURL()))))) : [];
   const reqId = nextId++;
   return new Promise((resolve) => {
-    pending.set(reqId, { results: [], expected: frames.length, resolve, timer: setTimeout(() => finish(reqId), timeoutMs) });
+    pending.set(reqId, { wc, frames: new Set(frames), answered: new Set(), results: [], expected: frames.length, resolve, timer: setTimeout(() => finish(reqId), timeoutMs) });
     let sent = 0;
     for (const f of frames) { try { f.send('aib:cmd', { reqId, cmd, args }); sent++; } catch { /* frame gone */ } }
     const p = pending.get(reqId); if (p) p.expected = sent;
@@ -36,15 +37,15 @@ function broadcast(wc, cmd, args = {}, timeoutMs = 4000) {
 
 async function extractPage(wc) {
   const replies = await broadcast(wc, 'extract');
-  const top = replies.find((r) => r.result && r.result.isTop) || replies[0];
+  const topOrigin = originOf(wc.getURL());
   const page = { url: wc.getURL(), title: wc.getTitle(), fields: [], buttons: [], headings: '', textSample: '', hasCaptcha: false, frames: [] };
   for (const r of replies) {
     if (!r.result) continue;
     let origin = ''; try { origin = new URL(r.result.url).origin; } catch { /* ignore */ }
-    const sameOrigin = top && top.result && (() => { try { return new URL(top.result.url).origin === origin; } catch { return false; } })();
+    const sameOrigin = !!topOrigin && origin === topOrigin && originOf(frameUrl(r.frame)) === topOrigin;
     page.frames.push({ token: r.result.frameToken, url: r.result.url, isTop: r.result.isTop, sameOrigin });
     // Skip cross-origin child frames (ads, payment widgets, captcha) for safety
-    if (!r.result.isTop && !sameOrigin) { if (r.result.hasCaptcha) page.hasCaptcha = true; if (/captcha|turnstile/i.test(r.result.url)) page.hasCaptcha = true; continue; }
+    if (!sameOrigin) { if (r.result.hasCaptcha) page.hasCaptcha = true; if (/captcha|turnstile/i.test(r.result.url)) page.hasCaptcha = true; continue; }
     page.fields.push(...r.result.fields.map((f) => ({ ...f, frameUrl: r.result.isTop ? undefined : r.result.url })));
     page.buttons.push(...r.result.buttons);
     page.headings += (page.headings ? ' | ' : '') + r.result.headings;

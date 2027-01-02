@@ -163,6 +163,11 @@ function datePartOption(options, part, iso) {
 
 // ---------- file uploads ----------
 const DOC_HINTS = [
+  { docType: 'resume', re: /\bcv\b|curriculum vitae|r[eé]sum[eé]/ },
+  { docType: 'cover_letter', re: /cover[ _-]?letter/ },
+  { docType: 'supporting_statement', re: /supporting[ _-]?(statement|document)|selection criteria|personal statement/ },
+  { docType: 'reference', re: /reference[ _-]?letter|referee|employment reference/ },
+  { docType: 'qualification', re: /qualification|certificate|transcript|registration certificate/ },
   { docType: 'passport_photo', re: /photo|photograph|picture|selfie|facial image/ },
   { docType: 'passport', re: /passport|travel document|bio ?data/ },
   { docType: 'bank_statement', re: /bank|financial|funds|statement/ },
@@ -185,7 +190,7 @@ function parseAccept(accept) {
   const parts = String(accept || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   return { exts: parts.filter((p) => p.startsWith('.')).map((p) => p.slice(1)), mimes: parts.filter((p) => p.includes('/')) };
 }
-const EXT_MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+const EXT_MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', rtf: 'application/rtf', txt: 'text/plain', csv: 'text/csv', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 /** Hints for one file field: {accept:{exts,mimes}, maxBytes, docType, label}. */
 function fileHints(f) {
   const text = `${f.label || ''} ${f.hint || ''} ${f.name || ''} ${f.id || ''}`;
@@ -197,6 +202,7 @@ function fileHints(f) {
     if (/\bpdf\b/.test(n)) exts.push('pdf');
     if (/\bjpe?g\b/.test(n)) exts.push('jpg', 'jpeg');
     if (/\bpng\b/.test(n)) exts.push('png');
+    for (const e of ['docx', 'doc', 'rtf', 'txt', 'csv', 'xlsx']) if (new RegExp('\\b' + e + '\\b').test(n)) exts.push(e);
     accept = { exts, mimes: [] };
   }
   return { accept, maxBytes: sizeLimitFrom(text), docType: d ? d.docType : null, label: f.label || '', multiple: !!f.multiple };
