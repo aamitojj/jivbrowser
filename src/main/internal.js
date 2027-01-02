@@ -20,7 +20,7 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 
 const ALLOW = {
-  settings: [/^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|shield|sleep|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tor:(config|setConfig|open)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
+  settings: [/^control:(status|start|stop)$/, /^usage:status$/, /^(settings|search|passwords|sites|clear|importer|bookmarks|history|extensions|browser|downloads|adblock|shield|sleep|default|theme|startup|autofill|spell|incognito|google|pwimport):/, /^itr:(status|setAutoCheck|checkUpdates)$/, /^jivsearch:(config|setConfig|setKey|clearHistory|clearCache)$/, /^tor:(config|setConfig|open)$/, /^tabs:open$/, /^jiv:openAiSettings$/],
   history: [/^history:/, /^tabs:open$/, /^bookmarks:toggle$/],
   bookmarks: [/^bookmarks:/, /^tabs:open$/],
   downloads: [/^downloads:/],

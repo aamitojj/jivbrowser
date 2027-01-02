@@ -266,15 +266,15 @@ async function runStream(f, url, req, opts, onLine) {
       const r = onLine(line);
       if (!r) continue;
       if (r.error) throw streamError(r.error, text);
-      if (r.usage) usage = r.usage;
+      if (r.usage) usage = { ...(usage || {}), ...r.usage };
       if (r.text) emit(r.text);
       if (r.done) break;
     }
   } catch (e) {
-    if (e instanceof ProviderError) { e.partial = text; throw e; }
+    if (e instanceof ProviderError) { e.partial = text; e.usage = usage; throw e; }
     const pe = new ProviderError(`${url.replace(/key=[^&]+/, 'key=***')}: ${e.cause?.code || e.message}`, 0);
     if (opts.signal && opts.signal.aborted) pe.aborted = true; else pe.timeout = /timeout/i.test(String(e.message || ''));
-    pe.partial = text; throw pe;
+    pe.partial = text; pe.usage = usage; throw pe;
   }
   return { text, usage, toolCalls: [] };
 }
@@ -283,6 +283,7 @@ const sseData = (line) => (line.startsWith('data:') ? line.slice(5).trim() : nul
 const streamers = {
   async openai(p, key, messages, opts, f) {
     const body = { model: p.model, messages: oaMessages(messages), temperature: opts.temperature ?? 0.1, stream: true };
+    if (/^https:\/\/api\.openai\.com\/v1\/?$/.test(p.baseUrl)) body.stream_options = { include_usage: true };
     if (opts.maxTokens) body.max_tokens = opts.maxTokens;
     const headers = key ? { authorization: `Bearer ${key}` } : {};
     if (p.id === 'openrouter' || p.presetId === 'openrouter') { headers['HTTP-Referer'] = 'https://localhost/jiv-browser'; headers['X-Title'] = 'Jiv Browser'; }
@@ -302,7 +303,7 @@ const streamers = {
       const d = sseData(line); if (!d) return null; if (d === '[DONE]') return { done: true };
       let j; try { j = JSON.parse(d); } catch { return null; }
       if (j.error) return { error: j.error };
-      const ch = j.choices && j.choices[0]; return { text: (ch && ch.delta && ch.delta.content) || '' };
+      const ch = j.choices && j.choices[0]; return { text: (ch && ch.delta && ch.delta.content) || '', usage: j.usage };
     });
   },
   async anthropic(p, key, messages, opts, f) {
@@ -314,6 +315,7 @@ const streamers = {
       let j; try { j = JSON.parse(d); } catch { return null; }
       if (j.type === 'error') return { error: j.error || { message: 'error' } };
       if (j.type === 'message_stop') return { done: true };
+      if (j.type === 'message_start' && j.message?.usage) return { usage: j.message.usage };
       if (j.type === 'content_block_delta' && j.delta && j.delta.type === 'text_delta') return { text: j.delta.text || '' };
       if (j.type === 'message_delta' && j.usage) return { usage: j.usage };
       return null;

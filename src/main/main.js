@@ -35,6 +35,14 @@ const slotsLib = require('../shared/slots');
 const { createSlotMonitor } = require('./slotMonitor');
 const { createCapture } = require('./captureMain');
 const { createAgentHost } = require('./agentHost');
+const { createControlBridge, parseOrigins } = require('./controlBridge');
+const { createControlBrowser } = require('./controlBrowser');
+const externalGuard = require('../shared/guard');
+const { createTokenUsage } = require('../shared/tokenUsage');
+let controlBridge = null; let tokenUsage = null;
+function measuredChat(p, key, messages, opts) {
+  return tokenUsage.track(providers.chat, p, key, messages, opts);
+}
 const { createTrading } = require('./trading/host');
 const { KITE_MAIN_CHANNELS } = require('../shared/trading/kiteChannels');
 const { describeSecretStore } = require('../shared/secretStore');
@@ -411,6 +419,7 @@ function createTab(url, opts = {}) {
   wc.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') { t.crashed = true; pushTabs(); send('notice', { level: 'warn', text: `A tab crashed (${d.reason}). Reload it to try again.` }); } });
   wc.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
+    if (input.key === 'Escape' && controlBridge?.status().enabled) controlBridge.stop();
     if (input.key === 'Escape' && agentHost && agentHost.running()) { agentHost.stop(); send('notice', { level: 'info', text: 'Jiv Agent stopped (Esc).' }); }
     if (input.key === 'Escape' && findState.tabId) { stopFind(); send('find:close', null); }
     // Ctrl+Tab never reaches the app menu while a page has focus on some platforms
@@ -845,6 +854,18 @@ function browserHandlers() {
   const b = () => bset();
   const ses = () => session.fromPartition(PARTITION);
   const H = {
+    'control:status': () => controlBridge ? controlBridge.status() : { enabled: false, unavailable: true },
+    'control:stop': () => controlBridge?.stop() || { enabled: false },
+    'control:start': async (o = {}) => {
+      if (!controlBridge || store.locked || aiMode.isAssisted() || !win?.isVisible()) throw new Error('External control requires an unlocked, visible normal browser window with built-in AI off.');
+      const origins = parseOrigins(o.origins);
+      const result = await dialog.showMessageBox(win, { type: 'warning', title: 'Enable JIV external control?', message: 'Authorize access for 30 minutes?',
+        detail: 'A paired external client can open and read tabs at:\n' + origins.join('\n') + '\nVisible page content may be shared with that client. ' + (o.interactive === true ? 'Every fill, click or screenshot requires your local approval. ' : 'Form actions and screenshots are disabled. ') + 'Press Escape or Stop to revoke access.',
+        buttons: ['Cancel', 'Enable'], defaultId: 0, cancelId: 0 });
+      if (result.response !== 1) return { enabled: false, cancelled: true };
+      return controlBridge.start({ origins: origins.join(' '), interactive: o.interactive === true });
+    },
+    'usage:status': () => INCOGNITO ? { rows: [], unavailable: true } : tokenUsage.status(),
     'browser:get': () => publicBset(),
     'browser:save': (p) => publicBset(saveBset(p)),
     'browser:info': () => ({ version: app.getVersion(), chrome: process.versions.chrome, electron: process.versions.electron, v8: process.versions.v8, node: process.versions.node, userAgent: ses().getUserAgent(), platform: process.platform, arch: process.arch, incognito: INCOGNITO, profileShared: !!store.profileShared, userData: app.getPath('userData'), downloadsDir: b().downloads.dir || app.getPath('downloads'), adblock: netPolicy.adblockInfo(), passwordsEncrypted: store.encryptionMode }),
@@ -1171,7 +1192,7 @@ function router() {
   if (!aiRouter) {
     aiRouter = createFailover({
       getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id), presets: providers.PRESETS,
-      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return providers.chat(p, key, msgs, smokeFetch(opts)); },
+      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return measuredChat(p, key, msgs, smokeFetch(opts)); },
       loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
       onActivity: (tasks) => { send('ai:activity', tasks); trading?.aiActivity?.(tasks); },
       onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
@@ -1201,7 +1222,7 @@ async function testProvider(p) {
   const t0 = Date.now();
   try {
     p = await ensureModel(p);
-    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000 }));
+    const r = await measuredChat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000, usageFeature: 'provider-test' }));
     const reply = String(r.text || '').trim();
     if (!reply) throw new Error('The model returned no text. Try a different chat model.');
     router().markOk(p.id);
@@ -1889,7 +1910,7 @@ function registerIpc() {
   handle('providers:test', async (id) => {
     const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
     const t0 = Date.now();
-    let r; try { r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000 }); } catch (e) { router().markFailure(p, e); throw e; }
+    let r; try { r = await measuredChat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000, usageFeature: 'provider-test' }); } catch (e) { router().markFailure(p, e); throw e; }
     router().markOk(p.id);
     return { ok: true, ms: Date.now() - t0, reply: r.text.slice(0, 100) };
   });
@@ -2082,12 +2103,16 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape' && controlBridge?.status().enabled) controlBridge.stop(); });
   if (INCOGNITO) win.on('page-title-updated', (e) => e.preventDefault()); // keep "(Tor)" / "(Incognito)" in the window title
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.on('resize', layout);
+  win.on('minimize', () => { if (controlBridge?.status().enabled) controlBridge.stop(); });
+  win.on('hide', () => { if (controlBridge?.status().enabled) controlBridge.stop(); });
   win.on('enter-full-screen', () => send('fullscreen', { window: true }));
   win.on('leave-full-screen', () => send('fullscreen', { window: false, html: htmlFullscreen }));
   win.on('close', (e) => {
+    if (controlBridge?.status().enabled) controlBridge.stop();
     saveSessionNow();
     const cfg = downloadPowerPolicy.sanitize((bset().downloadPower) || {}, downloadPowerPolicy.defaults());
     const act = downloadPowerPolicy.closeAction({ continueInTray: cfg.continueInTray && !INCOGNITO, isQuiting, hasTray: !!(downloadTray && downloadTray.get()) });
@@ -2213,12 +2238,13 @@ app.whenReady().then(async () => {
   if (!process.env.AIB_USERDATA) migrated = migrateLegacy(app.getPath('userData'), path.join(app.getPath('appData'), 'Visa AI Browser'));
   store = INCOGNITO ? new IncognitoStore(app.getPath('userData'), safeStorage) : new Store(app.getPath('userData'), safeStorage);
   data = new BrowserData(store, { ephemeral: INCOGNITO });
+  tokenUsage = createTokenUsage(INCOGNITO ? {} : { load: () => store.readJson('ai-token-usage.json', []), save: (rows) => store.writeJson('ai-token-usage.json', rows) });
   if (!SMOKE && !INCOGNITO) { const s0 = store.getSettings(); if (!s0.aiMode) { s0.autoScanOnNavigate = false; s0.aiMode = aiModeLib.migrate(null); store.saveSettings(s0); } } // upgrade: start in Normal, no automatic page scans
   aiMode = aiModeLib.createAiMode({ load: () => (TOR ? { mode: 'normal' } : SMOKE ? { mode: 'assisted', consentAt: '2026-01-01T00:00:00.000Z' } : store.getSettings().aiMode), save: (m) => { if (SMOKE || TOR) return; const s = store.getSettings(); s.aiMode = m; store.saveSettings(s); } });
   aiMode.onNormal(() => onAiOff());
   if (TOR) { const set0 = aiMode.set; aiMode.set = (m, o) => { if (m === 'assisted') throw new Error('AI is not available in Tor windows. Use a normal window for Jiv’s AI features.'); return set0(m, o); }; }
   mascotState.aiMode = aiMode.get().mode;
-  aiMode.onChange((m) => { send('aimode:changed', m); setMascot({ aiMode: m.mode }); if (trading && trading.aiModeChanged) { try { trading.aiModeChanged(m); } catch { /* ignore */ } } });
+  aiMode.onChange((m) => { if (controlBridge?.status().enabled) controlBridge.stop(); send('aimode:changed', m); setMascot({ aiMode: m.mode }); if (trading && trading.aiModeChanged) { try { trading.aiModeChanged(m); } catch { /* ignore */ } } });
   A = makeActions();
   if (!INCOGNITO) { try { for (const d of fs.readdirSync(os.tmpdir())) if (/^jiv-incognito-/.test(d)) { const p = path.join(os.tmpdir(), d); if (Date.now() - fs.statSync(p).mtimeMs > 12 * 3600e3) fs.rmSync(p, { recursive: true, force: true }); } } catch { /* ignore */ } }
   updater = new Updater({ getSettings: () => store.getSettings(), send, win: () => win });
@@ -2235,8 +2261,40 @@ app.whenReady().then(async () => {
   }
   setupSession();
   files.configure({ langs: normLangs(store.getSettings().ocrLangs), cacheDir: app.getPath('userData'), rasterize });
-  lock = createLock(store, (st) => { send('lock:status', st); pushMascot(); });
+  lock = createLock(store, (st) => { if (st.locked && controlBridge?.status().enabled) controlBridge.stop(); send('lock:status', st); pushMascot(); });
   lock.startTimer();
+  if (!INCOGNITO && !SMOKE) {
+    const browserControl = createControlBrowser({
+      bridge, getWc: (id) => wcOf(tabs.get(id)), createTab: () => createTab('about:blank', { background: true }),
+      focus: (id) => activate(id), close: (id) => closeTab(id),
+      capture: async (wc) => {
+        let img = await wc.capturePage(); const size = img.getSize();
+        if (size.width > 1280) img = img.resize({ width: 1280 });
+        const bytes = img.toJPEG(75); if (!bytes.length || bytes.length > 3 * 1024 * 1024) throw new Error('Screenshot is unavailable or too large.');
+        return bytes.toString('base64');
+      },
+      danger: (url) => externalGuard.siteVerdict(url, kb.data, store.getSettings()).level === 'lookalike',
+      challenge: (id) => { const t = tabs.get(id); if (!t) return true; refreshChallenge(t); return challenges.paused(id); },
+      approve: async (action, url, detail) => {
+        if (!win || win.isDestroyed() || !win.isVisible() || store.locked || detail.length > 3500) return false;
+        const r = await dialog.showMessageBox(win, { type: 'warning', title: 'JIV external control', message: action,
+          detail: new URL(url).origin + '\n\n' + detail, buttons: ['Cancel', 'Allow once'], defaultId: 0, cancelId: 0 });
+        return r.response === 1;
+      },
+    });
+    let wasEnabled = false;
+    controlBridge = createControlBridge({
+      execute: browserControl.execute, onStop: browserControl.stop,
+      allowed: () => !store.locked && !aiMode.isAssisted() && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
+      onChange: (st) => {
+        if (st.enabled !== wasEnabled) {
+          wasEnabled = st.enabled;
+          send('notice', { level: 'info', text: st.enabled ? 'External control enabled. Press Escape to stop.' : 'External control stopped.' });
+          if (win && !win.isDestroyed()) win.setTitle(st.enabled ? 'Jiv Browser — External control active (Esc to stop)' : 'Jiv Browser');
+        }
+      },
+    });
+  }
   slotMon = createSlotMonitor({ isPaused: (tabId) => challenges.paused(tabId) || !(aiMode && aiMode.isAssisted()), store, win: () => win, getTab: (id) => tabs.get(id), activeTab, activateTab: (id) => activate(id), send: (ch, p) => { send(ch, p); if (ch === 'slots:found') setMascot({ state: 'needs-you', note: 'Slot found!' }); }, SMOKE });
   uploader = createUploader({ win: () => win, activeTab, getLastPage: () => lastPage, scan, files, smoke: SMOKE, audit: (e) => { try { store.appendAudit(e); send('audit:changed', null); } catch { /* ignore */ } } });
   cap = createCapture({ store, win: () => win, activeTab, scan, activeProvider, providers: aiProviders, SMOKE, send });
@@ -2262,7 +2320,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => { if (isQuiting || !(downloadTray && downloadTray.get())) app.quit(); });
 app.on('second-instance', (_e, argv) => { if (!win) return; if (win.isMinimized()) win.restore(); win.focus(); for (const u of argvUrls(argv)) createTab(u); });
-app.on('before-quit', () => { isQuiting = true; try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { downloads && downloads.shutdownEngines(); } catch { /* ignore */ } try { data && data.flush(); } catch { /* ignore */ } });
+app.on('before-quit', () => { isQuiting = true; if (controlBridge?.status().enabled) controlBridge.stop(); try { if (downloadPower) downloadPower.release(); } catch { /* ignore */ } try { if (downloadTray) downloadTray.destroy(); } catch { /* ignore */ } try { if (trading) trading.stop(); } catch { /* ignore */ } saveSessionNow(); try { downloads && downloads.shutdownEngines(); } catch { /* ignore */ } try { data && data.flush(); } catch { /* ignore */ } });
 app.on('will-quit', () => { if (torMgr) torMgr.killNow(); files.clear(); files.shutdown(); try { globalShortcut.unregisterAll(); } catch { /* ignore */ } });
 process.on('exit', () => { if (torMgr) torMgr.killNow(); if (incognitoTmp) { try { fs.rmSync(incognitoTmp, { recursive: true, force: true }); } catch { /* best effort; cleaned on next normal start */ } } });
 app.on('web-contents-created', (_e, wc) => {

@@ -643,6 +643,72 @@ async function aboutSection() {
     row('User agent', i.userAgent), row('Profile path', i.userData), row('Updates', 'Jiv Browser does not update itself. Install a new version to update Chromium.')));
 }
 
+// ---------------- External control and token accounting ----------------
+function controlSection() {
+  const statusLine = h('div', { class: 'sub', role: 'status', text: 'Checking session…' });
+  const origins = h('input', { type: 'text', placeholder: 'https://example.com, https://your-site.com', 'aria-label': 'Approved website origins' });
+  const interactive = h('input', { type: 'checkbox', checked: false });
+  const credential = h('input', { type: 'text', readOnly: true, 'aria-label': 'Session pairing credential' });
+  const secret = h('div', { class: 'row', hidden: true }, h('div', { class: 'grow' }, h('div', { text: 'Pairing credential (shown once)' }), credential,
+    h('div', { class: 'sub', text: 'Use as an Authorization: Bearer credential in a trusted native MCP client. Select and copy it manually; do not share it in chat.' })));
+  const start = h('button', { class: 'primary', text: 'Start 30-minute session', onclick: async () => {
+    start.disabled = true;
+    const r = await safe(api('control:start', { origins: origins.value, interactive: interactive.checked }));
+    if (r?.token) { credential.value = r.token; secret.hidden = false; secret.style.removeProperty('display'); }
+    await refresh();
+  } });
+  const stop = h('button', { text: 'Stop and revoke access', disabled: true, onclick: async () => {
+    await safe(api('control:stop')); credential.value = ''; secret.hidden = true; await refresh();
+  } });
+  const usage = h('div', { class: 'card' });
+  const range = h('select', { 'aria-label': 'Token accounting period' }, h('option', { value: 'today', text: 'Today (UTC)' }), h('option', { value: 'all', text: 'Last 90 days' }));
+  range.onchange = () => refreshUsage();
+  const fmt = n => Number(n || 0).toLocaleString();
+  async function refresh() {
+    const st = await safe(api('control:status'));
+    if (!st) return;
+    start.disabled = !!(st.enabled || st.busy || st.unavailable);
+    stop.disabled = !st.enabled;
+    if (!st.enabled) { credential.value = ''; secret.hidden = true; }
+    statusLine.textContent = st.unavailable ? 'Unavailable in Incognito, Tor or test windows.' : st.enabled
+      ? 'Active · ' + st.endpoint + ' · expires ' + new Date(st.expiresAt).toLocaleTimeString() + ' · ' + st.calls + ' tool calls · ' + st.origins.join(', ')
+      : 'Disconnected · no external client can control JIV.';
+  }
+  async function refreshUsage() {
+    const st = await safe(api('usage:status'));
+    if (!st) return;
+    if (st.unavailable) { usage.textContent = 'Usage history is not available in private windows.'; return; }
+    const rows = st.rows.filter(r => range.value === 'all' || r.day === st.today);
+    const sum = (k) => rows.reduce((n, r) => n + (r[k] || 0), 0);
+    const grouped = new Map();
+    for (const r of rows) {
+      const key = JSON.stringify([r.providerId, r.model, r.feature]);
+      const item = grouped.get(key) || { provider: r.provider, model: r.model, feature: r.feature, requests: 0, reportedInput: 0, reportedOutput: 0, reportedTotal: 0, estimatedInput: 0, estimatedOutput: 0, unknownRequests: 0 };
+      for (const k of ['requests', 'reportedInput', 'reportedOutput', 'reportedTotal', 'estimatedInput', 'estimatedOutput', 'unknownRequests']) item[k] += r[k] || 0;
+      grouped.set(key, item);
+    }
+    usage.textContent = '';
+    usage.append(row('Provider-reported tokens', fmt(sum('reportedTotal')) + ' total · ' + fmt(sum('reportedInput')) + ' known input · ' + fmt(sum('reportedOutput')) + ' known output'),
+      row('Estimated tokens', fmt(sum('estimatedInput') + sum('estimatedOutput')) + ' total · separate from provider-reported counts'),
+      row('Requests', fmt(sum('requests')) + ' attempts · ' + fmt(sum('failed')) + ' failed · ' + fmt(sum('unknownRequests')) + ' without usage data'));
+    if (st.storageError) usage.append(h('div', { class: 'warnbox', text: 'Usage is currently in memory; writing the local history failed.' }));
+    for (const r of [...grouped.values()].sort((a, b) => (b.reportedTotal + b.estimatedInput + b.estimatedOutput) - (a.reportedTotal + a.estimatedInput + a.estimatedOutput)).slice(0, 100)) {
+      usage.append(row(r.provider + ' / ' + r.model, r.feature + ' · ' + fmt(r.requests) + ' requests · reported ' + fmt(r.reportedTotal) + ' · estimated ' + fmt(r.estimatedInput + r.estimatedOutput) + ' · unknown ' + fmt(r.unknownRequests)));
+    }
+    if (!rows.length) usage.append(row('No usage recorded yet', 'Use a connected AI model to start counting.'));
+  }
+  const panel = section('control', 'External control and AI usage',
+    card(row('External control session', 'Connect an approved MCP client without an AI provider key. Switch JIV to Normal mode first.'),
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', { class: 'field' }, h('span', { class: 'sub', text: 'Approved website origins (comma-separated)' }), origins))),
+      h('div', { class: 'row' }, h('label', {}, interactive, ' Allow clicks, form filling and screenshots with local confirmation')),
+      h('div', { class: 'row' }, statusLine), h('div', { class: 'row' }, start, stop), secret,
+      h('div', { class: 'row sub', text: 'Only session-created tabs are accessible. Press Escape to stop. The local endpoint is not public; connecting ChatGPT requires a separately configured, authorized MCP tunnel or connector.' })),
+    h('h2', { text: 'AI token usage' }), card(row('Period', 'Provider-reported and estimated counts are kept separately. External chat tokens are not supplied by MCP and cannot be measured by JIV.', range, h('button', { text: 'Refresh', onclick: refreshUsage }))), usage);
+  refresh(); refreshUsage();
+  const timer = setInterval(() => { if (!panel.isConnected) { clearInterval(timer); return; } if (!document.hidden && panel.classList.contains('on')) { refresh(); refreshUsage(); } }, 3000);
+  return panel;
+}
+
 // ---------------- page plumbing ----------------
 const ALIAS = { gestures: 'gestures', adblock: 'shield', fingerprint: 'shield', sleeping: 'sleep', engine: 'downloads', google: 'you', pwimport: 'autofill', passwords: 'autofill', clear: 'privacy', import: 'you', cookies: 'privacy', sites: 'privacy', security: 'privacy' };
 function show(id) {
@@ -655,7 +721,7 @@ function show(id) {
 }
 async function build() {
   B = await api('browser:get');
-  const parts = await Promise.all([youSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), torSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), shieldSection(), sleepSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
+  const parts = await Promise.all([youSection(), controlSection(), autofillSection(), privacySection(), appearanceSection(), searchSection(), jivSearchSection(), torSection(), defaultSection(), startupSection(), languagesSection(), downloadsSection(), extensionsSection(), shieldSection(), sleepSection(), shortcutsSection(), gesturesSection(), itrSection(), resetSection(), aboutSection()]);
   main.textContent = '';
   if (B.tor) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in a Tor window. Browser settings changed here last only until this Tor window closes, and some are locked for privacy (no passwords, extensions, history or AI). Tor bridge settings are saved for the next Tor window.' }));
   else if (B.incognito) main.append(h('div', { class: 'warnbox incog-banner', text: 'You are in an Incognito window. Changes here also apply to normal windows, except the profile switch below.' }));

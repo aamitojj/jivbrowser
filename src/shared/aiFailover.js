@@ -11,6 +11,7 @@
  */
 
 const { tierOf } = require('./aiKeys');
+const { normalizeUsage } = require('./tokenUsage');
 const { normalizeFeatures, featureIsCustom, orderForFeature, ctxTokensFor, estimateTokens, fitMessages, resumeMessages } = require('./aiRouting');
 
 const RANK_BY_PRESET = { gemini: 0, groq: 1, mistral: 2, openrouter: 3 };
@@ -248,9 +249,7 @@ function createFailover(d) {
   };
   const reservations = new Map();
   function addUsage(id, at, usage, fallback) {
-    const total = usage?.total_tokens ?? usage?.totalTokenCount;
-    const input = usage?.prompt_tokens ?? usage?.input_tokens ?? usage?.promptTokenCount;
-    const output = usage?.completion_tokens ?? usage?.output_tokens ?? usage?.candidatesTokenCount;
+    const { total, input, output } = normalizeUsage(usage);
     const valid = (n) => Number.isFinite(n) && n >= 0;
     const daily = dailyUsage(id);
     if (daily.day !== new Date(at).toISOString().slice(0, 10)) return;
@@ -389,7 +388,7 @@ function createFailover(d) {
         const b = blocked(p) || paced(p, now());
         if (b) { skipped.push({ p, b }); continue; }
         const before = task.partial; let emitted = false;
-        const o = { ...base };
+        const o = { ...base, usageFeature: opts.feature || 'browser' };
         let sendMsgs = before ? resumeMessages(messages, before) : messages;
         const win = ctxTokensFor(p, isLocal); const fit = fitMessages(sendMsgs, win - (o.maxTokens || 1024));
         sendMsgs = fit.messages;
@@ -427,7 +426,7 @@ function createFailover(d) {
           last = e;
           const cls = markFailure(p, e, opts.signal);
           task.hops.push({ id: p.id, ok: false, kind: cls.kind });
-          if (emitted || e?.partial) addUsage(p.id, at, null, inputEstimate + estimateTokens({ content: e?.partial || task.partial.slice(before.length) }));
+          if (emitted || e?.partial || e?.usage) addUsage(p.id, at, e?.usage, inputEstimate + estimateTokens({ content: e?.partial || task.partial.slice(before.length) }));
           if (cls.kind === 'error' || cls.kind === 'limit' || cls.kind === 'key') recordPerformance(p, activityRow.feature, false, 0);
           persist();
           if (cls.kind === 'abort') throw e;
