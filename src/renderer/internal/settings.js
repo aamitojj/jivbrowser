@@ -660,6 +660,13 @@ function controlSection() {
   const stop = h('button', { text: 'Stop and revoke access', disabled: true, onclick: async () => {
     await safe(api('control:stop')); credential.value = ''; secret.hidden = true; await refresh();
   } });
+  const docList = h('div', { class: 'sub', text: 'Start an interactive session to choose application documents.' });
+  const pickDocs = h('button', { text: 'Choose documents…', disabled: true, onclick: async () => {
+    pickDocs.disabled = true; await safe(api('control:pickDocuments')); await refresh();
+  } });
+  const clearDocs = h('button', { text: 'Clear document tray', disabled: true, onclick: async () => {
+    await safe(api('control:clearDocuments')); await refresh();
+  } });
   const usage = h('div', { class: 'card' });
   const range = h('select', { 'aria-label': 'Token accounting period' }, h('option', { value: 'today', text: 'Today (UTC)' }), h('option', { value: 'all', text: 'Last 90 days' }));
   range.onchange = () => refreshUsage();
@@ -669,6 +676,16 @@ function controlSection() {
     if (!st) return;
     start.disabled = !!(st.enabled || st.busy || st.unavailable);
     stop.disabled = !st.enabled;
+    pickDocs.disabled = clearDocs.disabled = !(st.enabled && st.interactive && !st.busy);
+    if (!st.enabled || !st.interactive) docList.textContent = 'Start an interactive session to choose application documents.';
+    else if (!st.busy) {
+      const docs = await safe(api('control:documents'));
+      if (Array.isArray(docs)) {
+        docList.textContent = '';
+        if (!docs.length) docList.textContent = 'No documents selected.';
+        for (const doc of docs) docList.append(h('div', { text: doc.name + ' · ' + Math.ceil(doc.size / 1024) + ' KB' + (doc.docType ? ' · ' + doc.docType.replace(/_/g, ' ') : '') }));
+      }
+    }
     if (!st.enabled) { credential.value = ''; secret.hidden = true; }
     statusLine.textContent = st.unavailable ? 'Unavailable in Incognito, Tor or test windows.' : st.enabled
       ? 'Active · ' + st.endpoint + ' · expires ' + new Date(st.expiresAt).toLocaleTimeString() + ' · ' + st.calls + ' tool calls · ' + st.origins.join(', ')
@@ -701,9 +718,10 @@ function controlSection() {
   const panel = section('control', 'External control and AI usage',
     card(row('External control session', 'Connect an approved MCP client without an AI provider key. Switch JIV to Normal mode first.'),
       h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', { class: 'field' }, h('span', { class: 'sub', text: 'Approved website origins (comma-separated)' }), origins))),
-      h('div', { class: 'row' }, h('label', {}, interactive, ' Allow clicks, form filling and screenshots with local confirmation')),
+      h('div', { class: 'row' }, h('label', {}, interactive, ' Allow application form actions, document uploads, existing-tab sharing and screenshots with local confirmation')),
       h('div', { class: 'row' }, statusLine), h('div', { class: 'row' }, start, stop), secret,
-      h('div', { class: 'row sub', text: 'Only session-created tabs are accessible. Press Escape to stop. The local endpoint is not public; connecting ChatGPT requires a separately configured, authorized MCP tunnel or connector.' })),
+      h('div', { class: 'row sub', text: 'Only session-created or explicitly shared tabs are accessible. Press Escape to stop. The local endpoint is not public; connecting ChatGPT requires a separately configured, authorized MCP tunnel or connector.' })),
+    h('h2', { text: 'Application documents' }), card(row('Session document tray', 'Choose your CV, cover letter and supporting files once. The external client sees names and sizes, never local paths or document contents. Each website upload requires approval. The tray is cleared when the session ends.'), docList, h('div', { class: 'row' }, pickDocs, clearDocs)),
     h('h2', { text: 'AI token usage' }), card(row('Period', 'Provider-reported and estimated counts are kept separately. External chat tokens are not supplied by MCP and cannot be measured by JIV.', range, h('button', { text: 'Refresh', onclick: refreshUsage }))), usage);
   refresh(); refreshUsage();
   const timer = setInterval(() => { if (!panel.isConnected) { clearInterval(timer); return; } if (!document.hidden && panel.classList.contains('on')) { refresh(); refreshUsage(); } }, 3000);

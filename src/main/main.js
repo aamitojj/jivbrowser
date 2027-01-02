@@ -852,12 +852,15 @@ function browserHandlers() {
   const ses = () => session.fromPartition(PARTITION);
   const H = {
     'control:status': () => controlBridge ? controlBridge.status() : { enabled: false, unavailable: true },
+    'control:documents': () => controlBridge?.runLocal('jiv_documents_list'),
+    'control:pickDocuments': () => controlBridge?.runLocal('jiv_documents_pick'),
+    'control:clearDocuments': () => controlBridge?.runLocal('jiv_documents_clear'),
     'control:stop': () => controlBridge?.stop() || { enabled: false },
     'control:start': async (o = {}) => {
       if (!controlBridge || store.locked || aiMode.isAssisted() || !win?.isVisible()) throw new Error('External control requires an unlocked, visible normal browser window with built-in AI off.');
       const origins = parseOrigins(o.origins);
       const result = await dialog.showMessageBox(win, { type: 'warning', title: 'Enable JIV external control?', message: 'Authorize access for 30 minutes?',
-        detail: 'A paired external client can open and read tabs at:\n' + origins.join('\n') + '\nVisible page content may be shared with that client. ' + (o.interactive === true ? 'Every fill, click or screenshot requires your local approval. ' : 'Form actions and screenshots are disabled. ') + 'Press Escape or Stop to revoke access.',
+        detail: 'A paired external client can open and read tabs at:\n' + origins.join('\n') + '\nVisible page content may be shared with that client. ' + (o.interactive === true ? 'Sharing an existing tab, filling fields, clicking, screenshots and selecting documents for a website require your local approval. A portal may upload documents immediately when selected. ' : 'Form actions, document sharing and screenshots are disabled. ') + 'Press Escape or Stop to revoke access.',
         buttons: ['Cancel', 'Enable'], defaultId: 0, cancelId: 0 });
       if (result.response !== 1) return { enabled: false, cancelled: true };
       return controlBridge.start({ origins: origins.join(' '), interactive: o.interactive === true });
@@ -2264,7 +2267,13 @@ app.whenReady().then(async () => {
   if (!INCOGNITO && !SMOKE) {
     const browserControl = createControlBrowser({
       bridge, getWc: (id) => wcOf(tabs.get(id)), createTab: () => createTab('about:blank', { background: true }),
-      focus: (id) => activate(id), close: (id) => closeTab(id),
+      focus: (id) => activate(id), close: (id) => closeTab(id), activeTab,
+      pickFiles: async () => {
+        if (!win || win.isDestroyed() || !win.isVisible() || store.locked) throw new Error('Browser window unavailable.');
+        const result = await dialog.showOpenDialog(win, { title: 'Choose documents to share with this external control session',
+          properties: ['openFile', 'multiSelections'], filters: [{ name: 'Application documents', extensions: require('./controlDocuments').EXTENSIONS }] });
+        return result.canceled ? [] : result.filePaths;
+      },
       capture: async (wc) => {
         let img = await wc.capturePage(); const size = img.getSize();
         if (size.width > 1280) img = img.resize({ width: 1280 });
@@ -2274,7 +2283,7 @@ app.whenReady().then(async () => {
       danger: (url) => externalGuard.siteVerdict(url, kb.data, store.getSettings()).level === 'lookalike',
       challenge: (id) => { const t = tabs.get(id); if (!t) return true; refreshChallenge(t); return challenges.paused(id); },
       approve: async (action, url, detail) => {
-        if (!win || win.isDestroyed() || !win.isVisible() || store.locked || detail.length > 3500) return false;
+        if (!win || win.isDestroyed() || !win.isVisible() || store.locked || detail.length > 12000) return false;
         const r = await dialog.showMessageBox(win, { type: 'warning', title: 'JIV external control', message: action,
           detail: new URL(url).origin + '\n\n' + detail, buttons: ['Cancel', 'Allow once'], defaultId: 0, cancelId: 0 });
         return r.response === 1;
