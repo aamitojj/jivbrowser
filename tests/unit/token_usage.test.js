@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createTokenUsage, normalizeUsage } = require('../../src/shared/tokenUsage');
-const { chat } = require('../../src/shared/providers');
+const { chat, setUsageTracker } = require('../../src/shared/providers');
 test('normalizes OpenAI, Anthropic cached input, Gemini thinking, Ollama metadata without double counting', () => {
   assert.deepEqual(normalizeUsage({ prompt_tokens: 8, completion_tokens: 3, total_tokens: 11 }), { input: 8, output: 3, total: 11 });
   assert.deepEqual(normalizeUsage({ input_tokens: 4, cache_read_input_tokens: 20, cache_creation_input_tokens: 2, output_tokens: 3 }), { input: 26, output: 3, total: 29 });
@@ -41,4 +41,18 @@ test('streaming Anthropic retains input and final output counts; OpenAI requests
     return stream([{ choices: [{ delta: { content: 'ok' } }] }, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 1, total_tokens: 8 } }]);
   } });
   assert.equal(normalizeUsage(o.usage).total, 8);
+});
+
+test('provider boundary tracks one attempt and exposes provisional stream estimate without double counting', async () => {
+  const usage = createTokenUsage();
+  const p = { id: 'a', name: 'A', model: 'model', type: 'openai', baseUrl: 'https://api.openai.com/v1' };
+  setUsageTracker(usage);
+  let inFlight = [];
+  try {
+    const r = await chat(p, 'key', [{ role: 'user', content: 'hi' }], { usageFeature: 'browser', onToken: () => {
+      inFlight = usage.status().active;
+    }, fetch: async () => new Response('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\ndata: [DONE]\n\n') });
+    assert.equal(r.text, 'hello'); assert.equal(inFlight.length, 1); assert.ok(inFlight[0].estimatedOutput > 0); assert.equal(usage.status().active.length, 0);
+    assert.equal(usage.status().rows[0].requests, 1); assert.equal(usage.status().rows[0].reportedTotal, 7);
+  } finally { setUsageTracker(null); }
 });

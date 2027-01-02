@@ -40,9 +40,6 @@ const { createControlBrowser } = require('./controlBrowser');
 const externalGuard = require('../shared/guard');
 const { createTokenUsage } = require('../shared/tokenUsage');
 let controlBridge = null; let tokenUsage = null;
-function measuredChat(p, key, messages, opts) {
-  return tokenUsage.track(providers.chat, p, key, messages, opts);
-}
 const { createTrading } = require('./trading/host');
 const { KITE_MAIN_CHANNELS } = require('../shared/trading/kiteChannels');
 const { describeSecretStore } = require('../shared/secretStore');
@@ -1192,7 +1189,7 @@ function router() {
   if (!aiRouter) {
     aiRouter = createFailover({
       getSettings: () => store.getSettings(), saveSettings: (s) => store.saveSettings(s), getKey: (id) => store.getKey(id), presets: providers.PRESETS,
-      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return measuredChat(p, key, msgs, smokeFetch(opts)); },
+      isLocal: (p) => providers.isLocalProvider(p), chatImpl: (p, key, msgs, opts) => { aiMode.assert('AI request'); if (opts && opts.signal && opts.signal.aborted) throw Object.assign(new aiModeLib.AiModeOffError('AI request'), { name: 'AbortError', aborted: true }); return providers.chat(p, key, msgs, smokeFetch(opts)); },
       loadState: () => store.readJson('ai-cooldowns.json', {}), saveState: (st) => store.writeJson('ai-cooldowns.json', st),
       onActivity: (tasks) => { send('ai:activity', tasks); trading?.aiActivity?.(tasks); },
       onSwitch: (n) => { send('ai:switched', n); if (trading && trading.aiSwitched) trading.aiSwitched(n); },
@@ -1222,7 +1219,7 @@ async function testProvider(p) {
   const t0 = Date.now();
   try {
     p = await ensureModel(p);
-    const r = await measuredChat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000, usageFeature: 'provider-test' }));
+    const r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], smokeFetch({ maxTokens: 256, timeoutMs: 60000, usageFeature: 'provider-test' }));
     const reply = String(r.text || '').trim();
     if (!reply) throw new Error('The model returned no text. Try a different chat model.');
     router().markOk(p.id);
@@ -1910,7 +1907,7 @@ function registerIpc() {
   handle('providers:test', async (id) => {
     const p = store.getSettings().providers.find((x) => x.id === id); if (!p) throw new Error('not found');
     const t0 = Date.now();
-    let r; try { r = await measuredChat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000, usageFeature: 'provider-test' }); } catch (e) { router().markFailure(p, e); throw e; }
+    let r; try { r = await providers.chat(p, store.getKey(p.id), [{ role: 'user', content: 'Reply with the single word: OK' }], { maxTokens: 10, timeoutMs: 60000, usageFeature: 'provider-test' }); } catch (e) { router().markFailure(p, e); throw e; }
     router().markOk(p.id);
     return { ok: true, ms: Date.now() - t0, reply: r.text.slice(0, 100) };
   });
@@ -2239,6 +2236,7 @@ app.whenReady().then(async () => {
   store = INCOGNITO ? new IncognitoStore(app.getPath('userData'), safeStorage) : new Store(app.getPath('userData'), safeStorage);
   data = new BrowserData(store, { ephemeral: INCOGNITO });
   tokenUsage = createTokenUsage(INCOGNITO ? {} : { load: () => store.readJson('ai-token-usage.json', []), save: (rows) => store.writeJson('ai-token-usage.json', rows) });
+  providers.setUsageTracker(tokenUsage);
   if (!SMOKE && !INCOGNITO) { const s0 = store.getSettings(); if (!s0.aiMode) { s0.autoScanOnNavigate = false; s0.aiMode = aiModeLib.migrate(null); store.saveSettings(s0); } } // upgrade: start in Normal, no automatic page scans
   aiMode = aiModeLib.createAiMode({ load: () => (TOR ? { mode: 'normal' } : SMOKE ? { mode: 'assisted', consentAt: '2026-01-01T00:00:00.000Z' } : store.getSettings().aiMode), save: (m) => { if (SMOKE || TOR) return; const s = store.getSettings(); s.aiMode = m; store.saveSettings(s); } });
   aiMode.onNormal(() => onAiOff());

@@ -18,7 +18,7 @@ function estimateInput(messages, tools) {
 }
 function createTokenUsage({ load = () => [], save = () => {}, now = Date.now } = {}) {
   let rows = load(); if (!Array.isArray(rows)) rows = [];
-  let saveError = false;
+  let saveError = false; let seq = 0; const active = new Map();
   function record(provider, messages, opts, result, error) {
     if (!provider || provider.type === 'mock') return;
     const day = new Date(now()).toISOString().slice(0, 10);
@@ -48,15 +48,26 @@ function createTokenUsage({ load = () => [], save = () => {}, now = Date.now } =
     try { save(rows); saveError = false; } catch { saveError = true; }
   }
   async function track(chat, p, key, messages, opts = {}) {
-    let result;
-    try { result = await chat(p, key, messages, opts); }
-    catch (error) { record(p, messages, opts, null, error); throw error; }
-    record(p, messages, opts, result, null);
-    return result;
+    if (!p || p.type === 'mock') return chat(p, key, messages, opts);
+    const id = ++seq;
+    const pending = { provider: String(p.name || p.type).slice(0, 160), model: String(p.model || p.deployment || 'unknown').slice(0, 160),
+      feature: String(opts.usageFeature || 'browser').slice(0, 40), estimatedInput: estimateInput(messages, opts.tools), estimatedOutput: 0 };
+    active.set(id, pending);
+    let chars = 0;
+    const wireOpts = typeof opts.onToken === 'function' ? { ...opts, onToken: text => {
+      chars += String(text || '').length; pending.estimatedOutput = Math.ceil(chars / 3.6); opts.onToken(text);
+    } } : opts;
+    try {
+      const result = await chat(p, key, messages, wireOpts);
+      record(p, messages, opts, result, null);
+      return result;
+    } catch (error) {
+      record(p, messages, opts, null, error); throw error;
+    } finally { active.delete(id); }
   }
   function status() {
     const today = new Date(now()).toISOString().slice(0, 10);
-    return { today, storageError: saveError, rows: rows.map(r => ({ ...r })), retentionDays: 90 };
+    return { today, storageError: saveError, rows: rows.filter(r => r.day >= new Date(now() - 89 * 86400000).toISOString().slice(0, 10)).map(r => ({ ...r })), active: [...active.values()].map(r => ({ ...r })), retentionDays: 90 };
   }
   return { track, status };
 }

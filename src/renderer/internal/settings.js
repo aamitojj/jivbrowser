@@ -691,6 +691,7 @@ function controlSection() {
     usage.append(row('Provider-reported tokens', fmt(sum('reportedTotal')) + ' total · ' + fmt(sum('reportedInput')) + ' known input · ' + fmt(sum('reportedOutput')) + ' known output'),
       row('Estimated tokens', fmt(sum('estimatedInput') + sum('estimatedOutput')) + ' total · separate from provider-reported counts'),
       row('Requests', fmt(sum('requests')) + ' attempts · ' + fmt(sum('failed')) + ' failed · ' + fmt(sum('unknownRequests')) + ' without usage data'));
+    for (const r of st.active || []) usage.append(row('In progress: ' + r.provider + ' / ' + r.model, r.feature + ' · ~' + fmt(r.estimatedInput + r.estimatedOutput) + ' estimated tokens so far (not included in completed totals)'));
     if (st.storageError) usage.append(h('div', { class: 'warnbox', text: 'Usage is currently in memory; writing the local history failed.' }));
     for (const r of [...grouped.values()].sort((a, b) => (b.reportedTotal + b.estimatedInput + b.estimatedOutput) - (a.reportedTotal + a.estimatedInput + a.estimatedOutput)).slice(0, 100)) {
       usage.append(row(r.provider + ' / ' + r.model, r.feature + ' · ' + fmt(r.requests) + ' requests · reported ' + fmt(r.reportedTotal) + ' · estimated ' + fmt(r.estimatedInput + r.estimatedOutput) + ' · unknown ' + fmt(r.unknownRequests)));

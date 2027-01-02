@@ -375,7 +375,7 @@ const modelListers = {
  * @param {Array<{role:string,content:string}>} messages
  * @param {object} opts {json, temperature, maxTokens, timeoutMs, signal, task, fetch}
  */
-async function chat(provider, apiKey, messages, opts = {}) {
+async function rawChat(provider, apiKey, messages, opts = {}) {
   const a = adapters[provider.type];
   if (!a) throw new ProviderError(`Unknown provider type ${provider.type}`);
   if (provider.type !== 'mock' && !provider.model && provider.type !== 'azure') throw new ProviderError('No model selected for this provider. Open Settings and pick a model.');
@@ -387,6 +387,13 @@ async function chat(provider, apiKey, messages, opts = {}) {
   const r = await a(provider, key, messages, opts, f);
   if (typeof opts.onToken === 'function' && r && r.text) { try { opts.onToken(r.text); } catch { /* UI only */ } }
   return r;
+}
+// The main process installs its local aggregate ledger once. Pure tests and standalone
+// adapters remain uninstrumented by default; every real adapter attempt passes this boundary.
+let usageTracker = null;
+function setUsageTracker(tracker) { usageTracker = tracker; }
+function chat(provider, apiKey, messages, opts = {}) {
+  return usageTracker ? usageTracker.track(rawChat, provider, apiKey, messages, opts) : rawChat(provider, apiKey, messages, opts);
 }
 /** v0.7.3: pasted keys often carry spaces, line breaks, quotes or a 'Bearer ' prefix – Gemini answers those with 400 API_KEY_INVALID. */
 function cleanKey(k) { if (k == null) return k; return String(k).replace(/[\s\u200b\ufeff]+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^Bearer(?=[A-Za-z0-9])/i, '').replace(/^["'`]+|["'`]+$/g, ''); }
@@ -410,4 +417,4 @@ function parseJsonLoose(text) {
   return null;
 }
 
-module.exports = { streamers, cleanKey, PRESETS, chat, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };
+module.exports = { streamers, cleanKey, PRESETS, chat, setUsageTracker, listModels, parseJsonLoose, isLocalProvider, isLocalUrl, ProviderError, httpJson, trimSlash };
